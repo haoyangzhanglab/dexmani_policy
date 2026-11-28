@@ -19,7 +19,7 @@ def prepare_resume(
     checkpoint = load_checkpoint(source)
     cfg = OmegaConf.create(checkpoint.effective_config)
     if "action_repeat" not in cfg.agent:
-        raise ValueError("Cannot resume training: checkpoint is missing agent.action_repeat")
+        cfg.agent.action_repeat = 1
     if total_steps is not None:
         cfg.training.loop.total_train_steps = positive_int(total_steps, "total_steps")
     if checkpoint.global_step >= cfg.training.loop.total_train_steps:
