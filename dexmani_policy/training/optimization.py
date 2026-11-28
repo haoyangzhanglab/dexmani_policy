@@ -126,18 +126,36 @@ class EMA:
             ema_tensor.copy_(tensor)
 
 
-def build_scheduler(optimizer, name, num_warmup_steps, num_training_steps, *, state=None):
-    from diffusers.optimization import get_scheduler as diffusion_scheduler
+def build_scheduler(
+    optimizer: torch.optim.Optimizer,
+    name: str,
+    num_warmup_steps: int,
+    num_training_steps: int,
+    *,
+    lr_min: float | None = None,
+    state: dict | None = None,
+) -> torch.optim.lr_scheduler.LambdaLR:
+    if type(num_warmup_steps) is not int or num_warmup_steps < 0:
+        raise ValueError("Scheduler warmup steps must be a nonnegative integer")
+    # LambdaLR takes its first step during construction using the current budget.
+    last_epoch = state["last_epoch"] - 1 if state is not None else -1
+    if name == "cosine_with_min_lr":
+        from transformers.optimization import get_cosine_with_min_lr_schedule_with_warmup
 
-    scheduler = diffusion_scheduler(
-        name, optimizer=optimizer, num_warmup_steps=num_warmup_steps,
-        num_training_steps=num_training_steps,
-    )
+        if lr_min is None or not 0 <= lr_min < optimizer.defaults["lr"] < float("inf"):
+            raise ValueError("training.lr_min must satisfy 0 <= lr_min < optimizer.lr < inf")
+        if num_warmup_steps >= num_training_steps:
+            raise ValueError("Scheduler warmup steps must be less than total updates for cosine_with_min_lr")
+        scheduler = get_cosine_with_min_lr_schedule_with_warmup(
+            optimizer, num_warmup_steps, num_training_steps, last_epoch=last_epoch, min_lr=lr_min,
+        )
+    else:
+        from diffusers.optimization import get_scheduler as diffusion_scheduler
+
+        scheduler = diffusion_scheduler(
+            name, optimizer=optimizer, num_warmup_steps=num_warmup_steps,
+            num_training_steps=num_training_steps, last_epoch=last_epoch,
+        )
     if state is not None:
-        scheduler.load_state_dict(state)
-        # LambdaLR state does not capture the budget held by its new closures.
-        rates = [base * fn(scheduler.last_epoch) for base, fn in zip(scheduler.base_lrs, scheduler.lr_lambdas)]
-        for group, rate in zip(optimizer.param_groups, rates):
-            group["lr"] = rate
-        scheduler._last_lr = rates
+        scheduler.load_state_dict({**state, "_last_lr": scheduler.get_last_lr()})
     return scheduler

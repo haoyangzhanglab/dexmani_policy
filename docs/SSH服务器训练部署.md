@@ -57,7 +57,7 @@ ssh "$HOST" "tmux -L dexmani_policy send-keys -t '=$SESSION:' C-c"
 bash scripts/remote/train_remote.sh "${REMOTE[@]}" --resume
 ```
 
-延长训练预算时，在命令末尾加 `-- --total-steps 150000`。训练退出后可取回结果，加 `--dry-run` 可预览，加 `--with-wandb` 可同时取回 W&B 数据。
+需要把总预算设为 150,000 次 optimizer updates 时，在命令末尾加 `-- --total-steps 150000`。续训从保存的步数开始使用新预算对应的学习率。训练退出后可取回结果，加 `--dry-run` 可预览，加 `--with-wandb` 可同时取回 W&B 数据。
 
 ```bash
 LOCAL_RUN=experiments/train/dp3/pick_apple_messy/run01

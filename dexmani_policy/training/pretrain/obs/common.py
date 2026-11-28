@@ -193,6 +193,7 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
         restore_optimizer(optimizer, checkpoint.optimizer_state)
     scheduler = build_scheduler(
         optimizer, cfg.training.lr_scheduler, cfg.training.lr_warmup_steps, total,
+        lr_min=cfg.training.get("lr_min"),
         state=checkpoint.scheduler_state if resuming else None,
     )
     del checkpoint

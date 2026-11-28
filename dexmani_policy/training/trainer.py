@@ -147,7 +147,8 @@ class PolicyTrainer:
 
         self.scheduler = build_scheduler(
             self.optimizer, cfg.training.lr_scheduler, cfg.training.lr_warmup_steps,
-            self.total_train_steps, state=checkpoint.scheduler_state if checkpoint is not None else None,
+            self.total_train_steps, lr_min=cfg.training.get("lr_min"),
+            state=checkpoint.scheduler_state if checkpoint is not None else None,
         )
         self.updates_per_epoch = (
             self.batches_per_epoch + self.gradient_accumulation_steps - 1

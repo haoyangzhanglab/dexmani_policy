@@ -69,8 +69,6 @@ def validate_config(cfg):
         raise ValueError("training.max_grad_norm must be finite and nonnegative")
     for name in ("total_train_steps", "log_interval_steps", "gradient_accumulation_steps"):
         positive_int(cfg.training.loop[name], f"training.loop.{name}")
-    if cfg.training.lr_warmup_steps < 0:
-        raise ValueError("training.lr_warmup_steps must be nonnegative")
 
     if cfg.optimizer.get("obs_lr") is not None and cfg.optimizer.obs_lr < 0:
         raise ValueError("optimizer.obs_lr must be non-negative (0 freezes obs_encoder parameters)")

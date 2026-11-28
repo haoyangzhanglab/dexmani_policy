@@ -78,12 +78,15 @@ agent:
 
 optimizer:
   lr: 1.0e-4
-  weight_decay: 1.0e-3
-  betas: [0.95, 0.999]
+  weight_decay: 1.0e-8
+  betas: [0.9, 0.95]
   obs_lr: 1.0e-4
-  obs_weight_decay: 1.0e-6
+  obs_weight_decay: 1.0e-8
 
 training:
+  lr_scheduler: cosine_with_min_lr
+  lr_min: 5.0e-7
+  lr_warmup_steps: 5000
   use_compile: true
 
 eval:
