@@ -91,6 +91,7 @@ class R3D(DiffusionPolicy):
         use_aux_ee: bool = False,
         aux_loss_weight: float = 1.0,
         clip_sample: bool = True,
+        action_repeat: int = 1,
     ) -> None:
         if use_aux_ee:
             if action_dim != self.joint_dim + self.ee_dim:
@@ -130,6 +131,7 @@ class R3D(DiffusionPolicy):
             num_inference_steps=num_inference_steps,
             prediction_type=prediction_type,
             clip_sample=clip_sample,
+            action_repeat=action_repeat,
         )
 
         super().__init__(

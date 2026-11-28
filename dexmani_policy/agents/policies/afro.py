@@ -61,6 +61,7 @@ class AFRO(DiffusionPolicy):
         num_inference_steps: int = 10,
         prediction_type: str = "sample",
         clip_sample: bool = True,
+        action_repeat: int = 1,
     ) -> None:
         if action_dim != 19:
             raise ValueError("AFRO uses XYZ and arm7+hand12 state/actions")
@@ -73,7 +74,10 @@ class AFRO(DiffusionPolicy):
             down_dims, kernel_size, n_groups, cond_predict_scale, horizon=horizon,
         )
 
-        decoder = Diffusion(backbone, num_training_steps, num_inference_steps, prediction_type, clip_sample)
+        decoder = Diffusion(
+            backbone, num_training_steps, num_inference_steps, prediction_type, clip_sample,
+            action_repeat=action_repeat,
+        )
 
         super().__init__(obs_encoder, decoder, horizon, n_obs_steps, n_action_steps, action_dim)
 

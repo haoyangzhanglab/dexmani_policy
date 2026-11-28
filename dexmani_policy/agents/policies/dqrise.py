@@ -71,6 +71,7 @@ class DQRISE(Policy):
         num_inference_steps: int = 10,
         time_sample_mode: str = "beta",
         time_shift_alpha: float = 3.0,
+        action_repeat: int = 4,
     ) -> None:
         if action_dim != 19:
             raise ValueError("DQ-RISE requires joint action=7+12")
@@ -105,6 +106,7 @@ class DQRISE(Policy):
         action_decoder = RectifiedFlow(
             model=backbone,
             num_inference_steps=num_inference_steps,
+            action_repeat=action_repeat,
             time_sample_mode=time_sample_mode,
             time_shift_alpha=time_shift_alpha,
         )

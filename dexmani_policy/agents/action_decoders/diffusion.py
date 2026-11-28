@@ -7,7 +7,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from diffusers.schedulers.scheduling_ddim import DDIMScheduler
 
-from dexmani_policy.common.config import validate_ddim_steps
+from dexmani_policy.common.config import positive_int, validate_ddim_steps
 
 from .sampling.rtc import guided_ddim, rtc_enabled
 
@@ -20,8 +20,10 @@ class Diffusion(nn.Module):
         num_inference_steps: int = 10,
         prediction_type: str = "sample",
         clip_sample: bool = True,
+        action_repeat: int = 1,
     ) -> None:
         super().__init__()
+        self.action_repeat = positive_int(action_repeat, "action_repeat")
         self.num_inference_steps = validate_ddim_steps(
             num_inference_steps, "num_inference_steps", num_training_steps=num_training_steps,
         )
@@ -45,7 +47,10 @@ class Diffusion(nn.Module):
 
     @property
     def effective_config(self) -> dict:
-        return {"num_training_steps": self.noise_scheduler.config.num_train_timesteps}
+        return {
+            "num_training_steps": self.noise_scheduler.config.num_train_timesteps,
+            "action_repeat": self.action_repeat,
+        }
 
     def _training_prediction(
         self, cond: torch.Tensor, samples: torch.Tensor,
@@ -85,6 +90,9 @@ class Diffusion(nn.Module):
         *,
         log_metrics: bool = True,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        if self.action_repeat > 1:
+            cond = cond.repeat_interleave(self.action_repeat, dim=0)
+            actions = actions.repeat_interleave(self.action_repeat, dim=0)
         pred, target = self._training_prediction(cond, actions)
         loss_dict = {}
         # Each group retains its own mean before applying its explicit weight.

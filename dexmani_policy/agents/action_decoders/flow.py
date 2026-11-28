@@ -19,10 +19,15 @@ def interpolate_flow(noise, target, timestep):
 class _FlowDecoder(nn.Module):
     target_t_sample_mode: str | None = None
 
-    def __init__(self, model: nn.Module, num_inference_steps: int):
+    def __init__(self, model: nn.Module, num_inference_steps: int, action_repeat: int):
         super().__init__()
         self.model = model
         self.num_inference_steps = positive_int(num_inference_steps, "num_inference_steps")
+        self.action_repeat = positive_int(action_repeat, "action_repeat")
+
+    @property
+    def effective_config(self) -> dict:
+        return {"action_repeat": self.action_repeat}
 
     def _sampling_velocity(self, cond, timesteps):
         # Backbones may bind extra forward arguments once for a multi-step rollout.
@@ -92,8 +97,9 @@ class RectifiedFlow(_FlowDecoder):
         *,
         time_sample_mode: str = "beta",
         time_shift_alpha: float = 3.0,
+        action_repeat: int = 4,
     ) -> None:
-        super().__init__(model, num_inference_steps)
+        super().__init__(model, num_inference_steps, action_repeat)
         if time_sample_mode not in {"beta", "uniform", "shifted_uniform"}:
             raise ValueError(f"Unsupported RectifiedFlow time sampling mode: {time_sample_mode}")
 
@@ -108,6 +114,9 @@ class RectifiedFlow(_FlowDecoder):
         *,
         log_metrics: bool = True,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        if self.action_repeat > 1:
+            cond = cond.repeat_interleave(self.action_repeat, dim=0)
+            actions = actions.repeat_interleave(self.action_repeat, dim=0)
         xt, t, target_v = self.sample_training_pair(actions)
         pred_v = self.model(x=xt, timestep=t, context=cond)
         loss = F.mse_loss(pred_v.float(), target_v.float())
@@ -143,8 +152,9 @@ class ConsistencyFlow(_FlowDecoder):
         t_sample_mode_for_consistency: str = "discrete",
         dt_sample_mode_for_consistency: str = "uniform",
         target_t_sample_mode: str = "relative",
+        action_repeat: int = 1,
     ) -> None:
-        super().__init__(model, num_inference_steps)
+        super().__init__(model, num_inference_steps, action_repeat)
         if not 0 < flow_batch_ratio < 1:
             raise ValueError("flow_batch_ratio must be between 0 and 1")
         if target_t_sample_mode not in {"relative", "absolute"}:
@@ -239,10 +249,9 @@ class ConsistencyFlow(_FlowDecoder):
         cond: torch.Tensor,
         actions: torch.Tensor,
         *,
-        ema_decoder: nn.Module,
+        ema_decoder: "ConsistencyFlow",
         log_metrics: bool = True,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        ema_model = ema_decoder.model
         batch_size = actions.shape[0]
 
         if batch_size < 2:
@@ -253,11 +262,16 @@ class ConsistencyFlow(_FlowDecoder):
 
         flow_batch_size = max(1, min(batch_size - 1, int(batch_size * self.flow_batch_ratio)))
 
-        flow_targets = self.sample_flow_targets(actions[:flow_batch_size])
+        flow_actions, consistency_actions = actions[:flow_batch_size], actions[flow_batch_size:]
+        if self.action_repeat > 1:
+            flow_actions = flow_actions.repeat_interleave(self.action_repeat, dim=0)
+            consistency_actions = consistency_actions.repeat_interleave(self.action_repeat, dim=0)
+            # The flow group is already first, so one repeat serves student and teacher.
+            cond = cond.repeat_interleave(self.action_repeat, dim=0)
+
+        flow_targets = self.sample_flow_targets(flow_actions)
         consistency_targets = self.sample_consistency_targets(
-            actions[flow_batch_size:],
-            cond[flow_batch_size:],
-            ema_model,
+            consistency_actions, cond[len(flow_actions):], ema_decoder.model,
         )
 
         pred = self.model(
@@ -266,8 +280,7 @@ class ConsistencyFlow(_FlowDecoder):
             target_t=torch.cat([flow_targets["target_t"], consistency_targets["target_t"]]),
             context=cond,
         )
-        pred_flow = pred[:flow_batch_size]
-        pred_consistency = pred[flow_batch_size:]
+        pred_flow, pred_consistency = pred.split([len(flow_actions), len(consistency_actions)])
 
         loss_flow = F.mse_loss(pred_flow.float(), flow_targets["vt_target"].float())
         loss_consistency = F.mse_loss(pred_consistency.float(), consistency_targets["vt_target"].float())

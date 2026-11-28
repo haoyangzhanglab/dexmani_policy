@@ -87,6 +87,7 @@ class InteractionFlow(Policy):
         num_inference_steps: int = 10,
         time_sample_mode: str = "beta",
         time_shift_alpha: float = 3.0,
+        action_repeat: int = 4,
     ) -> None:
         interaction_encoder = HandObjectInteractionEncoder(
             pc_dim=pc_dim, num_points=num_points, patch_config=patch_config,
@@ -108,6 +109,7 @@ class InteractionFlow(Policy):
             action_decoder=InteractionRectifiedFlow(
                 model=backbone,
                 num_inference_steps=num_inference_steps,
+                action_repeat=action_repeat,
                 time_sample_mode=time_sample_mode,
                 time_shift_alpha=time_shift_alpha,
             ),

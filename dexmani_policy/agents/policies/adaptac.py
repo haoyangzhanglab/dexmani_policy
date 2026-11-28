@@ -107,6 +107,7 @@ class AdapTac(DiffusionPolicy):
         force_predictor_config: dict | None = None,
         fusion_num_heads: int = 8,
         fusion_dropout: float = 0.1,
+        action_repeat: int = 1,
     ) -> None:
         if action_dim != 19:
             raise ValueError("AdapTac requires 19D joint state/actions")
@@ -140,6 +141,7 @@ class AdapTac(DiffusionPolicy):
             num_inference_steps,
             prediction_type="epsilon",
             clip_sample=clip_sample,
+            action_repeat=action_repeat,
         )
 
         super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, n_action_steps, action_dim)

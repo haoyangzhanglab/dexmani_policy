@@ -54,6 +54,8 @@ bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episod
 | `afro` / `cordvip` | 分别从场景变化和手物交互学习观测表征 |
 | `adaptac` | 用未来接触力引导动作生成 |
 
+训练参数 `agent.action_repeat` 指定每个已编码观测和动作目标采样几组独立的噪声与时间步。FlowMatch、InteractionFlow、SAT、DQ-RISE、DexLatent 默认取 4，其余策略默认取 1。例如，给 DP3 训练命令追加 `agent.action_repeat=4`，原始 batch 为 128 时，观测编码器处理 128 个窗口，动作 Decoder 计算 512 组目标并对损失取均值。每次 optimizer 更新使用的示教窗口数仍由 batch size 和梯度累积决定。
+
 InteractionFlow 的观测字段与动作窗口见[方法说明](docs/InteractionFlow模型架构.md)，训练、续训和评测命令见[运行](docs/InteractionFlow模型架构.md#运行)。EMA 默认开启，用于权重平均与评测，也可通过 `training.use_ema=false` 关闭。
 
 ## 修改实验

@@ -88,21 +88,21 @@ flowchart TD
 
 Scene、State 和 Interaction 使用相同的观测窗口。展平的 `[B*T,...]` 观测一次性执行 `encode_scene()`，再将同帧 Scene Tokens、Scene Points 与完整观测传入 `encode_interaction()`，不重复编码场景。每帧六个 Interaction Tokens 保持 Wrist、Thumb、Index、Middle、Ring、Little 顺序；StateEncoder 一次性编码完整 `[B*T,19]` 关节历史，并恢复为 `[B,T,192]`，沿用原有 limits 归一化。
 
-Packed Condition 顺序为 Scene、State、Interaction，计数为 `(T*num_scene_tokens, T, T*6)`，默认 `[B,270,192]`，仅用于 Policy 与 Decoder 传递数据。Scene `[B,256,768]` 与 State `[B,2,768]` 分别投影、加入同一个 `context_frame_pos_embed` 并独立归一化，再按 Scene、State 顺序组成 `[B,258,768]` Global Observation Context。Interaction Context 为 `[B,12,768]`，作为第二路独立 Attention Memory。
+Packed Condition 顺序为 Scene、State、Interaction，计数为 `(T*num_scene_tokens, T, T*6)`，默认 `[B,270,192]`，仅用于 Policy 与 Decoder 传递数据。动作专家接收 N 个窗口，训练取 `N = B × action_repeat`，推理取 `N = B`。Scene `[N,256,768]` 与 State `[N,2,768]` 分别投影、加入同一个 `context_frame_pos_embed` 并独立归一化，再按 Scene、State 顺序组成 `[N,258,768]` Global Observation Context。Interaction Context 为 `[N,12,768]`，作为第二路独立 Attention Memory。
 
-Interaction 先恢复 `[B,T,6,192]`，投影到768维，再广播加入独立的 `[1,T,1,768]` Frame Embedding 和 `[1,1,6,768]` Role Embedding，归一化后展平。两路 Frame Embedding 均零初始化，Role Embedding 沿用标准差0.02的正态初始化。
+Interaction 先恢复 `[N,T,6,192]`，投影到768维，再广播加入独立的 `[1,T,1,768]` Frame Embedding 和 `[1,1,6,768]` Role Embedding，归一化后展平。两路 Frame Embedding 均零初始化，Role Embedding 沿用标准差0.02的正态初始化。
 
 动作专家保持8层、768维、8 heads、MLP ratio 4。每层顺序为 Self-Attention、Global Cross-Attention、Interaction Cross-Attention、FFN，每个子层均为 Pre-Norm、AdaLN 和 Gated Residual。Interaction Query 来自 Global Residual 更新后的 Hidden States；两路 Cross-Attention 拥有独立 Q/K/V/O 和 Softmax。每层12组 Shift/Scale/Gate 仅由 Flow Timestep Embedding 生成；State 只通过 Global Context 注入。AdaLN 与 Velocity 输出层保持零初始化，Attention 输出投影沿用 Xavier 初始化。
 
 两路 Cross-Attention 默认开启 `qk_norm`，Q/K 在每个 head 内做 LayerNorm，Value 和 SDPA 缩放不变；缓存 Key 只在准备 K/V 时归一化一次。Flow 时间特征使用共享的 π₀ 连续 Sin/Cos 编码，周期为0.004至4.0，相位和三角函数均用 FP32 计算，接入原有 Mish Time MLP。训练、普通推理和预计算 AdaLN 共用此路径。[公共设置与公式](手部动作表示.md#flow-matching-的公共设置)
 
-16个时间动作 Tokens 的输入输出仍为 `[B,16,19]`，Hidden States 为 `[B,16,768]`。
+16 个动作 token 的输入输出形状为 `[N,16,19]`，Hidden States 为 `[N,16,768]`。
 
 ## 动作窗口与训练目标
 
 默认观测历史为 t−1、t，动作窗口包含历史对齐位置 t−1 及 t 至 t+14。Policy 返回后 15 步动作，执行器每轮执行前 8 步。Dataset 在回合边界重复首尾帧进行 Padding。
 
-InteractionFlow 直接复用 `Policy.compute_loss()` 和 `RectifiedFlow.compute_loss()`。观测与动作归一化后，`RectifiedFlow.sample_training_pair()` 采样高斯噪声及 Flow 时间。默认每个样本从 `0.999 * Beta(1.0, 1.5)` 采样一个时间，16 个动作位置共用该时间。
+InteractionFlow 直接复用 `Policy.compute_loss()` 和 `RectifiedFlow.compute_loss()`。Policy 对原始 batch 编码一次。Decoder 沿 batch 维重复编码后的 context 和动作目标，默认每个窗口生成 4 组训练目标。每组独立采样高斯噪声和服从 `0.999 * Beta(1.0, 1.5)` 的 Flow 时间，组内 16 个动作位置共用该时间。
 
 ```python
 loss = F.mse_loss(pred_velocity.float(), target_velocity.float())
@@ -141,6 +141,7 @@ bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episod
 | `training.use_ema` | `true` | 可选的 EMA 权重平均与评测 |
 | `training.use_compile` | `true` | 编译训练用 Action Backbone |
 | `training.use_bfloat16` | `false` | 默认 FP32；显式开启才使用 BF16 autocast 训练 |
+| `agent.action_repeat` | `4` | 每个示教窗口的独立训练目标数 |
 | `agent.num_inference_steps` | `10` | Euler 积分次数 |
 | `agent.qk_norm` | `true` | 两路 Cross-Attention 的 Q/K LayerNorm |
 

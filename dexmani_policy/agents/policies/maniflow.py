@@ -85,6 +85,7 @@ class ManiFlow(Policy):
         t_sample_mode_for_consistency: str = "discrete",
         dt_sample_mode_for_consistency: str = "uniform",
         target_t_sample_mode: str = "relative",
+        action_repeat: int = 1,
     ) -> None:
 
         obs_encoder = ManiFlowEncoder(
@@ -116,6 +117,7 @@ class ManiFlow(Policy):
         action_decoder = ConsistencyFlow(
             model=backbone,
             num_inference_steps=num_inference_steps,
+            action_repeat=action_repeat,
             denoise_timesteps=denoise_timesteps,
             flow_batch_ratio=flow_batch_ratio,
             t_sample_mode_for_flow=t_sample_mode_for_flow,

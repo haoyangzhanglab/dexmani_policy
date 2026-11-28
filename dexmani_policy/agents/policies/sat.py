@@ -42,6 +42,7 @@ class SAT(Policy):
         time_sample_mode: str = "beta",
         time_shift_alpha: float = 3.0,
         backbone_type: Literal["ditx", "dit"] = "ditx",
+        action_repeat: int = 4,
     ) -> None:
         if action_dim != 19 or hidden_dim % 4:
             raise ValueError("SAT requires joint action_dim=19 and hidden_dim divisible by 4")
@@ -78,6 +79,7 @@ class SAT(Policy):
         action_decoder = RectifiedFlow(
             model=backbone,
             num_inference_steps=num_inference_steps,
+            action_repeat=action_repeat,
             time_sample_mode=time_sample_mode,
             time_shift_alpha=time_shift_alpha,
         )

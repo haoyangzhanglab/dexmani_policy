@@ -40,6 +40,7 @@ class FlowMatch(Policy):
         time_sample_mode: str = "beta",
         time_shift_alpha: float = 3.0,
         factorized: bool = False,
+        action_repeat: int = 4,
     ) -> None:
         if action_dim != 19:
             raise ValueError("FlowMatch requires joint action=7+12")
@@ -75,6 +76,7 @@ class FlowMatch(Policy):
         action_decoder = RectifiedFlow(
             model=backbone,
             num_inference_steps=num_inference_steps,
+            action_repeat=action_repeat,
             time_sample_mode=time_sample_mode,
             time_shift_alpha=time_shift_alpha,
         )

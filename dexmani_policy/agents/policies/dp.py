@@ -80,6 +80,7 @@ class DP(DiffusionPolicy):
         cond_predict_scale: bool = True,
         clip_sample: bool = True,
         center_rotvec: bool = False,
+        action_repeat: int = 1,
     ) -> None:
         obs_encoder = DPEncoder(
             rgb_backbone_name,
@@ -107,6 +108,7 @@ class DP(DiffusionPolicy):
             num_inference_steps,
             prediction_type,
             clip_sample=clip_sample,
+            action_repeat=action_repeat,
         )
 
         super().__init__(

@@ -85,6 +85,7 @@ class DP3(DiffusionPolicy):
         cond_predict_scale: bool = True,
         clip_sample: bool = True,
         center_rotvec: bool = False,
+        action_repeat: int = 1,
     ) -> None:
         obs_encoder = DP3Encoder(
             encoder_type,
@@ -115,6 +116,7 @@ class DP3(DiffusionPolicy):
             num_inference_steps,
             prediction_type,
             clip_sample=clip_sample,
+            action_repeat=action_repeat,
         )
 
         super().__init__(

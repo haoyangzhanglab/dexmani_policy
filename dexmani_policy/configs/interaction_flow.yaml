@@ -37,6 +37,7 @@ dataloader:
   drop_last: true
 
 agent:
+  action_repeat: 4
   _target_: dexmani_policy.agents.policies.interaction_flow.InteractionFlow
   action_dim: null
   state_dim: 19
