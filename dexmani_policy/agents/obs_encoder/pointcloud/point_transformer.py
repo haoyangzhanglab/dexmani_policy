@@ -211,9 +211,6 @@ class PointTransformerEncoder(nn.Module):
     def fps_random_config(self) -> dict:
         return self.patch_encoder.fps_random_config
 
-    def forward(self, pointcloud: torch.Tensor) -> dict[str, torch.Tensor]:
+    def forward(self, pointcloud: torch.Tensor) -> torch.Tensor:
         patches = self.patch_encoder(pointcloud)
-        return {
-            "tokens": self.spatial_encoder(patches["tokens"], patches["xyz"]),
-            "xyz": patches["xyz"],
-        }
+        return self.spatial_encoder(patches["tokens"], patches["xyz"])

@@ -12,13 +12,19 @@ from dexmani_policy.common.io_util import atomic_path, cleanup_on_exit
 
 
 class ExperimentLogger:
-    def __init__(self, cfg, *, resuming: bool = False):
+    def __init__(self, cfg, *, resume_step: int | None = None):
         workspace = cfg.workspace
         self.output_dir = Path(workspace.output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         with ExitStack() as resources:
-            self.metrics_file = (self.output_dir / "metrics.jsonl").open("a", buffering=1, encoding="utf-8")
+            self.metrics_file = (self.output_dir / "metrics.jsonl").open("a+b")
             resources.enter_context(cleanup_on_exit(self.metrics_file.close))
+            if resume_step is not None:
+                self.metrics_file.seek(0)
+                while line := self.metrics_file.readline():
+                    if not line.endswith(b"\n") or json.loads(line)["step"] > resume_step:
+                        self.metrics_file.truncate(self.metrics_file.tell() - len(line))
+                        break
             self.wandb_run = None
             wandb_cfg = workspace.get("wandb_cfg")
             if workspace.get("wandb_enabled", True) and wandb_cfg is not None:
@@ -30,7 +36,7 @@ class ExperimentLogger:
                     dir=str(self.output_dir), id=uuid.uuid4().hex, resume="never", **wandb_cfg
                 )
                 resources.enter_context(cleanup_on_exit(self.wandb_run.finish))
-            if not resuming:
+            if resume_step is None:
                 with atomic_path(self.output_dir / "config.yaml") as temporary:
                     OmegaConf.save(cfg, temporary, resolve=True)
             if self.wandb_run is not None:
@@ -39,7 +45,9 @@ class ExperimentLogger:
 
     def log(self, data: dict[str, Any], step: int):
         record = {"step": step, **data}
-        self.metrics_file.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
+        line = json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n"
+        self.metrics_file.write(line.encode("utf-8"))
+        self.metrics_file.flush()
         if self.wandb_run is not None:
             self.wandb_run.log(data, step=step)
 

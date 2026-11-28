@@ -3,7 +3,7 @@ from math import isfinite, prod
 import hydra
 import torch
 from omegaconf import open_dict
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Sampler
 
 from dexmani_policy.common.config import (
     FIXED_OBSERVATION_SHAPES,
@@ -134,7 +134,7 @@ def build_dataset(cfg):
     return dataset, {"field_dims": dims, "control_dt_s": dt}
 
 
-def close_data_loader(loader, iterator=None):
+def close_data_loader(loader, iterator):
     # Persistent workers survive early exits until their iterator is shut down.
     iterator = loader._iterator if iterator is None else iterator
     loader._iterator = None
@@ -142,17 +142,46 @@ def close_data_loader(loader, iterator=None):
         iterator._shutdown_workers()
 
 
+class EpochWindowSampler(Sampler[int]):
+    def __init__(self, size, *, seed, shuffle):
+        self.size = size
+        self.seed = seed
+        self.shuffle = shuffle
+        self.epoch = self.start = 0
+
+    def set_epoch(self, epoch, start):
+        self.epoch, self.start = epoch, start
+
+    def __iter__(self):
+        if self.shuffle:
+            generator = torch.Generator().manual_seed(self.seed + self.epoch)
+            order = torch.randperm(self.size, generator=generator)
+            return iter(order[self.start:].tolist())
+        return iter(range(self.start, self.size))
+
+    def __len__(self):
+        return self.size - self.start
+
+
 def build_train_loader(cfg, dataset):
     options = dict(cfg.dataloader)
     if options["num_workers"] == 0:
         options["persistent_workers"] = False
         options.pop("prefetch_factor", None)
-    loader = DataLoader(dataset, **options)
+    sampler = EpochWindowSampler(len(dataset), seed=cfg.training.seed, shuffle=options.pop("shuffle", False))
+    loader = DataLoader(dataset, sampler=sampler, **options)
     if len(loader) == 0:
         raise ValueError(
             "Training DataLoader is empty; check dataset length, batch_size and drop_last"
         )
     return loader
+
+
+def epoch_batch_groups(loader, step, updates_per_epoch, accumulation):
+    epoch, update = divmod(step, updates_per_epoch)
+    loader.sampler.set_epoch(epoch, update * accumulation * loader.batch_size)
+    remaining = len(loader)
+    return epoch, (min(accumulation, remaining - i) for i in range(0, remaining, accumulation))
 
 
 def record_data_processing(cfg, dataset, *, dexjoco=False):

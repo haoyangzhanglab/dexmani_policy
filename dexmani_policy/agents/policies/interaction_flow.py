@@ -30,7 +30,7 @@ class InteractionObservationEncoder(nn.Module):
         return self.interaction_encoder.effective_config
 
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-        scene_tokens, scene_points, _ = self.interaction_encoder.encode_scene(obs)
+        scene_tokens, scene_points = self.interaction_encoder.encode_scene(obs)
         interaction = self.interaction_encoder.encode_interaction(
             obs, scene_tokens, scene_points,
         )

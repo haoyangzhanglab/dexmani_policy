@@ -60,7 +60,7 @@ class HandObjectInteractionEncoder(RGBPointSceneEncoder):
 
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
         """Return six wrist-first interaction tokens [B, 6, 192]."""
-        scene_tokens, scene_points, _ = self.encode_scene(obs)
+        scene_tokens, scene_points = self.encode_scene(obs)
         return self.encode_interaction(obs, scene_tokens, scene_points)
 
     def encode_interaction(

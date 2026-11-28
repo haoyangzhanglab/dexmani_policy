@@ -58,7 +58,7 @@ class RGBPointSceneEncoder(nn.Module):
             },
         }
 
-    def encode_scene(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def encode_scene(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
         points = preprocess_point_cloud(
             obs["point_cloud"], self.num_points,
             self.patch_encoder.fps_random_config, training=self.training,
@@ -71,7 +71,7 @@ class RGBPointSceneEncoder(nn.Module):
         )
         tokens = self.rgb_fusion(patches["tokens"], image_grid, projection)
         centers = patches["xyz"]
-        return self.spatial_encoder(tokens, centers), centers, projection.valid
+        return self.spatial_encoder(tokens, centers), centers
 
 
 class RGBPointObservationEncoder(RGBPointSceneEncoder):
@@ -113,7 +113,7 @@ class RGBPointObservationEncoder(RGBPointSceneEncoder):
         }
 
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-        spatial, _, _ = self.encode_scene(obs)
+        spatial, _ = self.encode_scene(obs)
         joint = self.joint_encoder(obs["joint_state"]).unsqueeze(1)
         spatial = spatial + self.token_type_embedding[:, :1].to(spatial.dtype)
         joint = joint + self.token_type_embedding[:, 1:].to(joint.dtype)

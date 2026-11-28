@@ -1,5 +1,5 @@
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from math import isfinite
 from pathlib import Path
 from typing import Any, cast
@@ -22,6 +22,7 @@ from dexmani_policy.training.config import check_fresh_output, load_config
 from dexmani_policy.training.data import (
     build_train_loader,
     close_data_loader,
+    epoch_batch_groups,
     fit_observation_normalizer,
     record_data_processing,
     record_training_data,
@@ -42,35 +43,27 @@ from dexmani_policy.training.runtime import lock_run_directory, training_signals
 def open_run(method, argv=None):
     parser = argparse.ArgumentParser(description=f"Pretrain the {method} observation encoder")
     parser.add_argument("--config", help="Config name or relative path under dexmani_policy/configs")
-    parser.add_argument("--output-dir")
     parser.add_argument("--resume-from", metavar="RUN_DIR", help="Resume the run's checkpoints/latest.pt")
     parser.add_argument("--device")
     parser.add_argument("--num-workers", type=int)
     parser.add_argument("--log-interval", type=int)
-    parser.add_argument("--zarr-path")
     parser.add_argument("--no-wandb", action="store_true")
     parser.add_argument("--max-updates", type=int)
-    parser.add_argument("overrides", nargs="*")
-    args = parser.parse_args(argv)
+    parser.add_argument("overrides", nargs="*", help="Fresh run overrides, e.g. zarr_path=... workspace.output_dir=...")
+    args = parser.parse_intermixed_args(argv)
     resuming = args.resume_from is not None
-    if resuming:
-        if (args.config is not None or args.output_dir is not None
-                or args.zarr_path is not None or args.overrides):
-            parser.error("Resume uses the saved recipe and Zarr. Data and recipe options are fresh-only")
+    if resuming and (args.config is not None or args.overrides):
+        parser.error("Resume uses the saved recipe and Zarr. Data and recipe options are fresh-only")
 
-    checkpoint = None
-    with ExitStack() as resources:
+    directory = args.resume_from
+    if not resuming:
+        cfg = load_config(args.config or f"pretrain/obs/{method}", args.overrides)
+        directory = cfg.workspace.output_dir
+    with lock_run_directory(directory, create=not resuming) as directory:
+        checkpoint = None
         if resuming:
-            directory = resources.enter_context(lock_run_directory(args.resume_from))
             checkpoint = load_checkpoint(directory / "checkpoints/latest.pt")
             cfg = OmegaConf.create(checkpoint.effective_config)
-        else:
-            cfg = load_config(args.config or f"pretrain/obs/{method}", args.overrides)
-            if args.zarr_path is not None:
-                cfg.zarr_path = cfg.dataset.zarr_path = args.zarr_path
-            output = args.output_dir if args.output_dir is not None else cfg.workspace.output_dir
-            directory = resources.enter_context(lock_run_directory(output, create=True))
-
         cfg.workspace.output_dir = str(directory)
         if args.no_wandb:
             with open_dict(cfg):
@@ -81,7 +74,7 @@ def open_run(method, argv=None):
             cfg.dataloader.num_workers = args.num_workers
         if args.log_interval is not None:
             cfg.training.loop.log_interval_steps = args.log_interval
-        yield cfg, checkpoint, args
+        yield cfg, checkpoint, args.max_updates
 
 
 def export_encoder(checkpoint, output_path):
@@ -206,7 +199,7 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
         return loss, metrics, count
 
     iterator = None
-    logger = ExperimentLogger(cfg, resuming=resuming)
+    logger = ExperimentLogger(cfg, resume_step=step if resuming else None)
     with cleanup_on_exit(logger.close), cleanup_on_exit(lambda: close_data_loader(loader, iterator)):
         print(f"[{type(model).__name__}] samples={len(dataset)}, batches_per_epoch={batches_per_epoch}, "
               f"batch={cfg.dataloader.batch_size}, accumulation={accumulation}, total_updates={total}")
@@ -214,10 +207,9 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
             initial_step = step
             while step < stop_step:
                 model.train()
+                current_epoch, groups = epoch_batch_groups(loader, step, updates_per_epoch, accumulation)
                 iterator = iter(loader)
-                for group_start in range(0, batches_per_epoch, accumulation):
-                    current_epoch = step // updates_per_epoch
-                    group_size = min(accumulation, batches_per_epoch - group_start)
+                for group_size in groups:
                     record = (
                         step == initial_step
                         or (step + 1) % cfg.training.loop.log_interval_steps == 0

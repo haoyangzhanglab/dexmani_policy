@@ -1,5 +1,4 @@
 import copy
-import os
 from functools import partial
 from itertools import islice
 from pathlib import Path
@@ -19,7 +18,7 @@ from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
 from dexmani_policy.training import initialization
 from dexmani_policy.training.config import check_fresh_output, normalize_output_dir, validate_config
 from dexmani_policy.training.data import (
-    build_dataset, build_train_loader, close_data_loader, record_data_processing,
+    build_dataset, build_train_loader, close_data_loader, epoch_batch_groups, record_data_processing,
     record_training_data, validate_resume_data,
 )
 from dexmani_policy.training.logging import (
@@ -34,11 +33,6 @@ from dexmani_policy.training.runtime import training_signals
 def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTrainer":
     cfg = copy.deepcopy(cfg)
     output_dir = normalize_output_dir(cfg)
-    with open_dict(cfg):
-        remote_source = os.environ.get("DEXMANI_POLICY_REMOTE_SOURCE")
-        cfg.pop("remote_source", None)
-        if remote_source is not None:
-            cfg.remote_source = remote_source
     warm_start = cfg.initialization.policy if checkpoint is None else None
     validate_config(cfg)
     model_checkpoint = checkpoint
@@ -117,14 +111,11 @@ class PolicyTrainer:
         ema_model = None
         ema_updater = None
         if cfg.training.use_ema:
-            # Raw weights are ready; restore EMA independently before compile.
             ema_model = copy.deepcopy(model)
-
-        if checkpoint is not None and ema_model is not None:
-            if checkpoint.ema_model_state is None:
-                raise ValueError("Resume checkpoint is missing EMA state")
-            ema_model.load_weights(checkpoint.ema_model_state, device)
-        if ema_model is not None:
+            if checkpoint is not None:
+                if checkpoint.ema_model_state is None:
+                    raise ValueError("Resume checkpoint is missing EMA state")
+                ema_model.load_weights(checkpoint.ema_model_state, device)
             # Bind tensors after checkpoint assignment and device migration.
             ema_updater = hydra.utils.instantiate(cfg.ema, model=model, ema_model=ema_model)
 
@@ -138,7 +129,6 @@ class PolicyTrainer:
         self.gradient_accumulation_steps = cfg.training.loop.gradient_accumulation_steps
         self.max_grad_norm = cfg.training.max_grad_norm
         self.use_bfloat16 = cfg.training.use_bfloat16
-        self.batches_per_epoch = len(self.train_loader)
         self.global_step = 0
 
         if checkpoint is not None:
@@ -151,7 +141,7 @@ class PolicyTrainer:
             state=checkpoint.scheduler_state if checkpoint is not None else None,
         )
         self.updates_per_epoch = (
-            self.batches_per_epoch + self.gradient_accumulation_steps - 1
+            len(self.train_loader) + self.gradient_accumulation_steps - 1
         ) // self.gradient_accumulation_steps
         self.trainable_parameters = [
             param for group in self.optimizer.param_groups for param in group["params"]
@@ -162,14 +152,14 @@ class PolicyTrainer:
 
         print_param_count(model)
         print_training_recipe(self.cfg, updates_per_epoch=self.updates_per_epoch)
-        self.logger = ExperimentLogger(cfg, resuming=checkpoint is not None)
+        self.logger = ExperimentLogger(cfg, resume_step=self.global_step if checkpoint is not None else None)
         self.checkpoint_dir = self.logger.output_dir / "checkpoints"
 
     def compile_models(self):
         if self.cfg.training.use_compile:
             mode = self.cfg.training.compile_mode
             self.model.compile_backbone(mode=mode)
-            if self.model.requires_ema_for_loss:
+            if self.ema_model is not None and self.model.requires_ema_for_loss:
                 self.ema_model.compile_backbone(mode=mode)
 
     def close(self):
@@ -254,10 +244,13 @@ class PolicyTrainer:
         if self.global_step >= self.total_train_steps:
             return
         if self.global_step:
-            epoch = self.global_step // self.updates_per_epoch
-            print(f"Resuming at step {self.global_step}, logical epoch {epoch}")
+            print(f"Resuming at step {self.global_step}, logical epoch {self.global_step // self.updates_per_epoch}")
 
         initial_step = self.global_step
+        action_group = next(
+            group for group in self.optimizer.param_groups
+            if any(name.startswith("action_decoder.") for name in group["param_names"])
+        )
         self.model.train()
         self.optimizer.zero_grad(set_to_none=True)
         with training_signals() as stop, tqdm(
@@ -274,20 +267,18 @@ class PolicyTrainer:
                 cleanup_on_exit(lambda: close_data_loader(self.train_loader, iterator)),
             ):
                 while self.global_step < stop_step:
-                    num_batches = self.batches_per_epoch
+                    epoch, groups = epoch_batch_groups(
+                        self.train_loader, self.global_step, self.updates_per_epoch, self.gradient_accumulation_steps,
+                    )
                     iterator = iter(self.train_loader)
-                    for group_start in range(
-                        0, num_batches, self.gradient_accumulation_steps
-                    ):
-                        epoch = self.global_step // self.updates_per_epoch
-                        group_size = min(self.gradient_accumulation_steps, num_batches - group_start)
+                    for group_size in groups:
                         record_group = (
                             self.global_step == initial_step
                             or (self.global_step + 1) % self.log_interval_steps == 0
                             or self.global_step + 1 == stop_step
                         )
                         finite_loss, group_metrics = self._backward_group(iterator, group_size, log_metrics=record_group)
-                        lr = self.optimizer.param_groups[0]["lr"]
+                        lr = action_group["lr"]
                         grad_norm = self.optimizer_step(finite_loss)
                         self.global_step += 1
                         pbar.update(1)

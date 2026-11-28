@@ -60,7 +60,7 @@ class AdapTacEncoder(nn.Module):
             training=self.training,
         )
         visual, tactile = self.interaction(
-            self.pc_encoder(pc)["tokens"], self.tactile_encoder(obs[self.tactile_encoder.input_key]),
+            self.pc_encoder(pc), self.tactile_encoder(obs[self.tactile_encoder.input_key]),
         )
         visual = self.visual_projection(visual.mean(dim=1))
         tactile = self.tactile_projection(tactile.flatten(1))

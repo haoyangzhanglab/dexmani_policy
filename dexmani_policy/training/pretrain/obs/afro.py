@@ -167,11 +167,11 @@ class AFRO(nn.Module):
 def main(argv=None):
     from dexmani_policy.training.pretrain.obs.common import open_run, train
 
-    with open_run("afro", argv) as (cfg, checkpoint, args):
+    with open_run("afro", argv) as (cfg, checkpoint, max_updates):
         if cfg.training.loop.gradient_accumulation_steps != 1:
             raise ValueError("AFRO VICReg requires accumulation=1")
         train(
-            cfg, lambda _dataset: AFRO(cfg.normalization), checkpoint=checkpoint, max_updates=args.max_updates,
+            cfg, lambda _dataset: AFRO(cfg.normalization), checkpoint=checkpoint, max_updates=max_updates,
             before_optimizer_step=AFRO.update_teacher,
         )
 
