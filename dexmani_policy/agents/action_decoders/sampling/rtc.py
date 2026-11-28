@@ -4,8 +4,6 @@ import math
 
 import torch
 
-from .time_sampling import euler_time_grid
-
 
 def rtc_enabled(prefix, action_shape, offset, beta):
     if prefix is None:
@@ -96,34 +94,19 @@ def guided_ddim(
     return sample
 
 
-@torch.inference_mode(False)
-@torch.no_grad()
-def guided_flow(
-    decoder, cond, action_shape, prefix, *, delay, offset, beta, steps,
-    generator=None, target_t_sample_mode=None,
-):
-    cond = cond.detach().clone()
-    prefix = prefix.to(device=cond.device, dtype=torch.float32).detach()
-    weights = soft_mask(prefix.shape[1], delay, device=cond.device)[None, :, None]
-    sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
-    dt = 1.0 / steps
-    timesteps = euler_time_grid(steps, sample)
+def rtc_flow_velocity(velocity, timesteps, prefix, delay, offset, beta):
+    prefix = prefix.to(device=timesteps.device, dtype=torch.float32).detach()
+    weights = soft_mask(prefix.shape[1], delay, device=timesteps.device)[None, :, None]
     # Official RTC coefficient; clipping also resolves the t=0 singularity.
-    guidance = ((timesteps.square() + (1 - timesteps).square()) / (timesteps * (1 - timesteps)))
+    guidance = (timesteps.square() + (1 - timesteps).square()) / (timesteps * (1 - timesteps))
     guidance = guidance.clamp(max=beta)
 
-    model_kwargs = {}
-    context_kv = decoder.model.prepare_context_kv(cond) if not decoder.training and steps > 1 else None
-
-    for timestep, strength in zip(timesteps, guidance):
-        t = timestep.expand(action_shape[0])
-        if target_t_sample_mode is not None:
-            model_kwargs["target_t"] = torch.full_like(t, dt) if target_t_sample_mode == "relative" else t + dt
+    def guided_velocity(sample, index, timestep):
         with torch.enable_grad():
             sample.requires_grad_(True)
-            velocity = decoder.model(x=sample, timestep=t, context=cond, context_kv=context_kv, **model_kwargs)
-            denoised = sample + (1 - timestep) * velocity
+            prediction = velocity(sample, index, timestep)
+            denoised = sample + (1 - timestep) * prediction
             correction = prefix_correction(denoised, sample, prefix, weights, offset)
-        sample = sample + dt * (velocity + strength * correction)
+        return prediction + guidance[index] * correction
 
-    return sample
+    return guided_velocity

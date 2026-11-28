@@ -45,12 +45,20 @@ def module_parameter_group(module: nn.Module, *, lr: float, weight_decay: float)
 class Policy(nn.Module):
     required_identity_fields: frozenset[str] = frozenset()
     required_limits_fields: frozenset[str] = frozenset()
-    uses_ddim: bool = False
     supported_action_keys: tuple[str, ...] = ("action", "action_ee")
     supports_rtc: bool = False
 
+    @staticmethod
+    def validate_inference_steps(steps: int, agent_config: dict) -> int:
+        """Validate a checkpoint's sampling budget before constructing the model."""
+        return positive_int(steps, "inference_steps")
+
+    @property
+    def inference_metadata(self) -> dict:
+        return {}
+
     @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None, resuming=False):
+    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
         """Build and initialize on CPU before the trainer binds optimizer/EMA parameters."""
         from dexmani_policy.training.initialization import create_policy, initialize_policy
 
@@ -109,6 +117,14 @@ class Policy(nn.Module):
         self.load_state_dict(state_dict, strict=True, assign=True)
         self.to(device=device, dtype=torch.float32)
         self.normalizer.validate()
+
+    def load_for_inference(self, state_dict: dict, device: str | torch.device) -> None:
+        self.load_weights(state_dict, device)
+        self.eval()
+        for module in self.modules():
+            prepare = getattr(module, "prepare_for_inference", None)
+            if prepare is not None:
+                prepare()
 
     @property
     def requires_ema_for_loss(self) -> bool:

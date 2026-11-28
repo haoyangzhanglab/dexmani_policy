@@ -6,7 +6,8 @@ from torch import nn
 from dexmani_policy.agents.action_decoders.backbones.unet1d import ConditionalUNet1D
 from dexmani_policy.agents.action_decoders.diffusion import Diffusion
 from dexmani_policy.agents.obs_encoder.interaction.correspondence import ContactCoordinationEncoder
-from dexmani_policy.agents.policies.base import Policy, module_parameter_group
+from dexmani_policy.agents.policies.base import module_parameter_group
+from dexmani_policy.agents.policies.diffusion import DiffusionPolicy
 
 
 class CordViPEncoder(nn.Module):
@@ -27,13 +28,12 @@ class CordViPEncoder(nn.Module):
         return torch.cat(self.interaction_encoder(sequence), dim=-1).flatten(1)
 
 
-class CordViP(Policy):
-    uses_ddim = True
+class CordViP(DiffusionPolicy):
     supports_rtc = True
     supported_action_keys = ("action",)
 
     @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None, resuming=False):
+    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
         from dexmani_policy.training.initialization import create_policy, initialize_policy, load_encoder_prior
 
         model = create_policy(cfg, dataset, checkpoint=checkpoint)

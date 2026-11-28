@@ -9,7 +9,7 @@ from dexmani_policy.agents.action_decoders.backbones.one_way_transformer import 
 from dexmani_policy.agents.action_decoders.diffusion import Diffusion
 from dexmani_policy.agents.obs_encoder.pointcloud.uni3d import Uni3DEncoder
 from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
-from dexmani_policy.agents.policies.base import Policy
+from dexmani_policy.agents.policies.diffusion import DiffusionPolicy
 
 
 class R3DEncoder(nn.Module):
@@ -48,22 +48,21 @@ class R3DEncoder(nn.Module):
         return tokens.unflatten(0, (-1, self.n_obs_steps)).flatten(1, 2)
 
 
-class R3D(Policy):
+class R3D(DiffusionPolicy):
     required_limits_fields = frozenset({"point_cloud"})
-    uses_ddim = True
     supports_rtc = True
     joint_dim = 19
     ee_dim = 9
 
     @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None, resuming=False):
+    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
         from dexmani_policy.datasets.episode_store import check_finite
         from dexmani_policy.training.initialization import create_policy, initialize_policy
 
         model = create_policy(cfg, dataset, checkpoint=checkpoint)
         if checkpoint is None:
             model.obs_encoder.pc_encoder.initialize_weights(cfg.initialization.uni3d)
-        elif not resuming:
+        else:
             store, key = dataset.episode_store, "point_cloud"
             columns = dataset.consumed_fields[key]
             for start, values in store.iter_chunks(key, columns=columns, episode_mask=dataset.train_mask):

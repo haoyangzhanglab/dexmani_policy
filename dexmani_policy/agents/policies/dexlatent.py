@@ -18,15 +18,14 @@ class DexLatent(Policy):
     decoder_action_dim = 39
 
     @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None, resuming=False):
+    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
         from dexmani_policy.training.data import iter_validated_actions
         from dexmani_policy.training.initialization import create_policy, initialize_policy
 
         if checkpoint is not None:
-            if not resuming:
-                for _ in iter_validated_actions(dataset):
-                    pass
-            return super().build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint, resuming=resuming)
+            for _ in iter_validated_actions(dataset):
+                pass
+            return super().build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint)
 
         model = create_policy(cfg, dataset)
         source = cfg.initialization.dexlatent
@@ -59,7 +58,8 @@ class DexLatent(Policy):
         p_drop_attn: float = 0.0,
         timestep_embed_dim: int = 128,
         num_inference_steps: int = 10,
-        time_shift_alpha: float = 1.0,
+        time_sample_mode: str = "beta",
+        time_shift_alpha: float = 3.0,
     ) -> None:
         if action_dim != 19:
             raise ValueError("DexLatent requires 19D joint actions/state")
@@ -94,6 +94,7 @@ class DexLatent(Policy):
         action_decoder = RectifiedFlow(
             model=backbone,
             num_inference_steps=num_inference_steps,
+            time_sample_mode=time_sample_mode,
             time_shift_alpha=time_shift_alpha,
         )
 

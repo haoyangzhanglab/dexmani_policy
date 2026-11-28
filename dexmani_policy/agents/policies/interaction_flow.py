@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from dexmani_policy.agents.action_decoders.backbones.interaction_ditx import InteractionDiTX
-from dexmani_policy.agents.action_decoders.flow import RectifiedFlow, integrate_euler
+from dexmani_policy.agents.action_decoders.flow import RectifiedFlow
 from dexmani_policy.agents.obs_encoder.interaction.hand_object_interaction import HandObjectInteractionEncoder
 from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
 from dexmani_policy.agents.policies.base import Policy
@@ -41,9 +41,9 @@ class InteractionObservationEncoder(nn.Module):
 
 
 class InteractionRectifiedFlow(RectifiedFlow):
-    def _sample_euler(self, sample, cond, timesteps):
+    def _sampling_velocity(self, cond, timesteps):
         if self.training or self.model.training or len(timesteps) == 1:
-            return super()._sample_euler(sample, cond, timesteps)
+            return super()._sampling_velocity(cond, timesteps)
 
         context_kv = self.model.prepare_context_kv(cond)
         modulations = self.model.sampling_modulations(timesteps, self.num_inference_steps)
@@ -53,7 +53,7 @@ class InteractionRectifiedFlow(RectifiedFlow):
                 sample, cond, next(modulations), context_kv=context_kv,
             )
 
-        return integrate_euler(sample, timesteps, predict_velocity)
+        return predict_velocity
 
 
 class InteractionFlow(Policy):
@@ -85,7 +85,8 @@ class InteractionFlow(Policy):
         qk_norm: bool = True,
         timestep_embed_dim: int = 128,
         num_inference_steps: int = 10,
-        time_shift_alpha: float = 1.0,
+        time_sample_mode: str = "beta",
+        time_shift_alpha: float = 3.0,
     ) -> None:
         interaction_encoder = HandObjectInteractionEncoder(
             pc_dim=pc_dim, num_points=num_points, patch_config=patch_config,
@@ -104,7 +105,12 @@ class InteractionFlow(Policy):
         )
         super().__init__(
             obs_encoder=obs_encoder,
-            action_decoder=InteractionRectifiedFlow(backbone, num_inference_steps, time_shift_alpha),
+            action_decoder=InteractionRectifiedFlow(
+                model=backbone,
+                num_inference_steps=num_inference_steps,
+                time_sample_mode=time_sample_mode,
+                time_shift_alpha=time_shift_alpha,
+            ),
             horizon=horizon, n_obs_steps=n_obs_steps, n_action_steps=n_action_steps,
             action_dim=action_dim,
         )

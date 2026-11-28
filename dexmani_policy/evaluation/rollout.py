@@ -97,9 +97,7 @@ def evaluate_policy(checkpoint, *, weights=None, inference_steps=None, action_st
                   control_dt_s=cfg["control_dt_s"],
                   inference_steps=inference_steps, action_steps=action_steps, seeds=seeds,
                   seed=seed, device=str(device), video=video, skip_intermediate_observations=skip_intermediate_observations,
-                  episodes=[], statistics=None, completed=False)
-    if hasattr(agent, "force_predictor"):
-        record["force_inference_steps"] = agent.force_predictor.num_inference_steps
+                  episodes=[], statistics=None, completed=False, **agent.inference_metadata)
     write_json(path, record)
     video_directory = directory / "videos" / runner.task_name if video else None
     results = runner.run(agent, seeds=seeds, inference_steps=inference_steps,

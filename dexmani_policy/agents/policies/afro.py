@@ -7,7 +7,8 @@ from dexmani_policy.agents.action_decoders.backbones.unet1d import ConditionalUN
 from dexmani_policy.agents.action_decoders.diffusion import Diffusion
 from dexmani_policy.agents.obs_encoder.pointcloud.pointnet import PointNet
 from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
-from dexmani_policy.agents.policies.base import Policy, module_parameter_group
+from dexmani_policy.agents.policies.base import module_parameter_group
+from dexmani_policy.agents.policies.diffusion import DiffusionPolicy
 
 
 class AFROEncoder(nn.Module):
@@ -28,13 +29,12 @@ class AFROEncoder(nn.Module):
         return features.unflatten(0, (-1, self.n_obs_steps)).flatten(1)
 
 
-class AFRO(Policy):
-    uses_ddim = True
+class AFRO(DiffusionPolicy):
     supports_rtc = True
     supported_action_keys = ("action",)
 
     @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None, resuming=False):
+    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
         from dexmani_policy.training.initialization import create_policy, initialize_policy, load_encoder_prior
 
         model = create_policy(cfg, dataset, checkpoint=checkpoint)

@@ -94,7 +94,7 @@ Interaction 先恢复 `[B,T,6,192]`，投影到768维，再广播加入独立的
 
 动作专家保持8层、768维、8 heads、MLP ratio 4。每层顺序为 Self-Attention、Global Cross-Attention、Interaction Cross-Attention、FFN，每个子层均为 Pre-Norm、AdaLN 和 Gated Residual。Interaction Query 来自 Global Residual 更新后的 Hidden States；两路 Cross-Attention 拥有独立 Q/K/V/O 和 Softmax。每层12组 Shift/Scale/Gate 仅由 Flow Timestep Embedding 生成；State 只通过 Global Context 注入。AdaLN 与 Velocity 输出层保持零初始化，Attention 输出投影沿用 Xavier 初始化。
 
-两路 Cross-Attention 默认开启 `qk_norm`，Q/K 在每个 head 内做 LayerNorm，Value 和 SDPA 缩放不变；缓存 Key 只在准备 K/V 时归一化一次。Flow 时间特征使用共享的 π₀ 连续 Sin/Cos 编码，周期为0.004至4.0，相位和三角函数均用 FP32 计算，接入原有 Mish Time MLP。训练、普通推理和预计算 AdaLN 共用此路径；Flow Time 采样保持不变。[公共设置与公式](手部动作表示.md#flow-matching-的公共设置)
+两路 Cross-Attention 默认开启 `qk_norm`，Q/K 在每个 head 内做 LayerNorm，Value 和 SDPA 缩放不变；缓存 Key 只在准备 K/V 时归一化一次。Flow 时间特征使用共享的 π₀ 连续 Sin/Cos 编码，周期为0.004至4.0，相位和三角函数均用 FP32 计算，接入原有 Mish Time MLP。训练、普通推理和预计算 AdaLN 共用此路径。[公共设置与公式](手部动作表示.md#flow-matching-的公共设置)
 
 16个时间动作 Tokens 的输入输出仍为 `[B,16,19]`，Hidden States 为 `[B,16,768]`。
 
@@ -102,7 +102,7 @@ Interaction 先恢复 `[B,T,6,192]`，投影到768维，再广播加入独立的
 
 默认观测历史为 t−1、t，动作窗口包含历史对齐位置 t−1 及 t 至 t+14。Policy 返回后 15 步动作，执行器每轮执行前 8 步。Dataset 在回合边界重复首尾帧进行 Padding。
 
-InteractionFlow 直接复用 `Policy.compute_loss()` 和 `RectifiedFlow.compute_loss()`。观测与动作归一化后，`RectifiedFlow.sample_training_pair()` 采样高斯噪声及 Flow 时间。默认 `time_shift_alpha=1`，每个样本的时间在 [0,1) 上均匀采样，16 个动作位置共用该时间。
+InteractionFlow 直接复用 `Policy.compute_loss()` 和 `RectifiedFlow.compute_loss()`。观测与动作归一化后，`RectifiedFlow.sample_training_pair()` 采样高斯噪声及 Flow 时间。默认每个样本从 `0.999 * Beta(1.0, 1.5)` 采样一个时间，16 个动作位置共用该时间。
 
 ```python
 loss = F.mse_loss(pred_velocity.float(), target_velocity.float())

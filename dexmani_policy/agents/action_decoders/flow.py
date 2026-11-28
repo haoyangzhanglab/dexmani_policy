@@ -1,6 +1,6 @@
 """Rectified and consistency flow matching with independent training grids and inference NFE."""
 
-import math
+from contextlib import nullcontext
 
 import torch
 from torch import nn
@@ -8,88 +8,97 @@ from torch.nn import functional as F
 
 from dexmani_policy.common.config import positive_int
 
-from .sampling.rtc import guided_flow, rtc_enabled
-from .sampling.time_sampling import TimeSampler, euler_time_grid, shift_time_to_noise
+from .sampling.rtc import rtc_enabled, rtc_flow_velocity
+from .sampling.time_sampling import TimeSampler, euler_time_grid
 
 
 def interpolate_flow(noise, target, timestep):
     return (1.0 - timestep) * noise + timestep * target
 
 
-def integrate_euler(sample, timesteps, predict_velocity):
-    step_size = 1.0 / len(timesteps)
-    for index, timestep in enumerate(timesteps):
-        sample = sample + step_size * predict_velocity(sample, index, timestep)
-    return sample
+class _FlowDecoder(nn.Module):
+    target_t_sample_mode: str | None = None
 
+    def __init__(self, model: nn.Module, num_inference_steps: int):
+        super().__init__()
+        self.model = model
+        self.num_inference_steps = positive_int(num_inference_steps, "num_inference_steps")
 
-def _sample_flow(
-    decoder, cond, action_shape, inference_steps, *,
-    generator, rtc_prefix, delay_steps, history_offset, rtc_guidance_cap,
-    target_t_sample_mode=None,
-):
-    num_steps = (
-        decoder.num_inference_steps
-        if inference_steps is None
-        else positive_int(inference_steps, "inference_steps")
-    )
-    if rtc_enabled(rtc_prefix, action_shape, history_offset, rtc_guidance_cap):
-        return guided_flow(
-            decoder, cond, action_shape, rtc_prefix,
-            delay=delay_steps, offset=history_offset, beta=rtc_guidance_cap,
-            steps=num_steps, generator=generator,
-            target_t_sample_mode=target_t_sample_mode,
+    def _sampling_velocity(self, cond, timesteps):
+        # Backbones may bind extra forward arguments once for a multi-step rollout.
+        kwargs = {"context": cond}
+        prepare = getattr(self.model, "prepare_sampling_kwargs", None)
+        if prepare is not None and not self.model.training and len(timesteps) > 1:
+            kwargs.update(prepare(cond))
+
+        target_times = None
+        if self.target_t_sample_mode is not None:
+            dt = 1.0 / len(timesteps)
+            target_times = (
+                torch.full_like(timesteps, dt)
+                if self.target_t_sample_mode == "relative" else timesteps + dt
+            )
+
+        def velocity(sample, index, timestep):
+            t = timestep.expand(sample.shape[0])
+            if target_times is not None:
+                kwargs["target_t"] = target_times[index].expand_as(t)
+            return self.model(x=sample, timestep=t, **kwargs)
+
+        return velocity
+
+    def predict_action(
+        self,
+        cond: torch.Tensor,
+        action_shape: tuple[int, ...],
+        inference_steps: int | None = None,
+        *,
+        generator: torch.Generator | None = None,
+        rtc_prefix=None,
+        delay_steps=0,
+        history_offset=0,
+        rtc_guidance_cap=0.0,
+    ) -> torch.Tensor:
+        steps = (
+            self.num_inference_steps if inference_steps is None
+            else positive_int(inference_steps, "inference_steps")
         )
-
-    sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
-    timesteps = euler_time_grid(num_steps, sample)
-    return decoder._sample_euler(sample, cond, timesteps)
-
-
-def _sample_euler(decoder, sample, cond, timesteps, *, target_t_sample_mode=None):
-    num_steps = len(timesteps)
-    batch_size = sample.shape[0]
-    step_size = 1.0 / num_steps
-    context_kv = (
-        decoder.model.prepare_context_kv(cond)
-        if not decoder.training and num_steps > 1 else None
-    )
-    target_times = None
-    if target_t_sample_mode is not None:
-        target_times = (
-            torch.full_like(timesteps, step_size)
-            if target_t_sample_mode == "relative" else timesteps + step_size
-        )
-
-    def predict_velocity(sample, index, timestep):
-        model_kwargs = {}
-        if target_times is not None:
-            model_kwargs["target_t"] = target_times[index].expand(batch_size)
-        return decoder.model(
-            x=sample, timestep=timestep.expand(batch_size), context=cond,
-            context_kv=context_kv, **model_kwargs,
-        )
-
-    return integrate_euler(sample, timesteps, predict_velocity)
+        guided = rtc_enabled(rtc_prefix, action_shape, history_offset, rtc_guidance_cap)
+        rtc_context = torch.inference_mode(False) if guided else nullcontext()
+        with rtc_context, torch.no_grad():
+            if guided:
+                # RTC differentiates through x, and autograd may need to save the condition.
+                cond = cond.detach().clone()
+            sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
+            timesteps = euler_time_grid(steps, sample)
+            velocity = self._sampling_velocity(cond, timesteps)
+            if guided:
+                velocity = rtc_flow_velocity(
+                    velocity, timesteps, rtc_prefix, delay_steps, history_offset, rtc_guidance_cap,
+                )
+            dt = 1.0 / steps
+            for index, timestep in enumerate(timesteps):
+                sample = sample + dt * velocity(sample, index, timestep)
+            return sample
 
 
-class RectifiedFlow(nn.Module):
+class RectifiedFlow(_FlowDecoder):
     requires_ema_for_loss = False
 
     def __init__(
         self,
         model: nn.Module,
         num_inference_steps: int = 10,
-        time_shift_alpha: float = 1.0,
+        *,
+        time_sample_mode: str = "beta",
+        time_shift_alpha: float = 3.0,
     ) -> None:
-        super().__init__()
-        positive_int(num_inference_steps, "num_inference_steps")
-        time_shift_alpha = float(time_shift_alpha)
-        if not math.isfinite(time_shift_alpha) or time_shift_alpha <= 0.0:
-            raise ValueError("time_shift_alpha must be finite and > 0")
+        super().__init__(model, num_inference_steps)
+        if time_sample_mode not in {"beta", "uniform", "shifted_uniform"}:
+            raise ValueError(f"Unsupported RectifiedFlow time sampling mode: {time_sample_mode}")
 
-        self.model = model
-        self.num_inference_steps = num_inference_steps
+        self.time_sampler = TimeSampler()
+        self.time_sample_mode = time_sample_mode
         self.time_shift_alpha = time_shift_alpha
 
     def compute_loss(
@@ -109,36 +118,19 @@ class RectifiedFlow(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         batch_size = actions.shape[0]
         noise = torch.randn_like(actions)
-        t = shift_time_to_noise(torch.rand(batch_size, device=actions.device), self.time_shift_alpha)
+        t = self.time_sampler.sample(
+            batch_size,
+            mode=self.time_sample_mode,
+            device=actions.device,
+            time_shift_alpha=self.time_shift_alpha,
+        )
         t_view = t.view(batch_size, *([1] * (actions.ndim - 1)))
         xt = interpolate_flow(noise, actions, t_view)
         target_v = actions - noise
         return xt, t, target_v
 
-    def _sample_euler(self, sample, cond, timesteps):
-        return _sample_euler(self, sample, cond, timesteps)
 
-    @torch.no_grad()
-    def predict_action(
-        self,
-        cond: torch.Tensor,
-        action_shape: tuple[int, ...],
-        inference_steps: int | None = None,
-        *,
-        generator: torch.Generator | None = None,
-        rtc_prefix=None,
-        delay_steps=0,
-        history_offset=0,
-        rtc_guidance_cap=0.0,
-    ) -> torch.Tensor:
-        return _sample_flow(
-            self, cond, action_shape, inference_steps,
-            generator=generator, rtc_prefix=rtc_prefix, delay_steps=delay_steps,
-            history_offset=history_offset, rtc_guidance_cap=rtc_guidance_cap,
-        )
-
-
-class ConsistencyFlow(nn.Module):
+class ConsistencyFlow(_FlowDecoder):
     requires_ema_for_loss = True
 
     def __init__(
@@ -152,15 +144,19 @@ class ConsistencyFlow(nn.Module):
         dt_sample_mode_for_consistency: str = "uniform",
         target_t_sample_mode: str = "relative",
     ) -> None:
-        super().__init__()
-        positive_int(num_inference_steps, "num_inference_steps")
+        super().__init__(model, num_inference_steps)
         if not 0 < flow_batch_ratio < 1:
             raise ValueError("flow_batch_ratio must be between 0 and 1")
         if target_t_sample_mode not in {"relative", "absolute"}:
             raise ValueError("target_t_sample_mode must be either 'relative' or 'absolute'")
+        for name, mode in (
+            ("t_sample_mode_for_flow", t_sample_mode_for_flow),
+            ("t_sample_mode_for_consistency", t_sample_mode_for_consistency),
+            ("dt_sample_mode_for_consistency", dt_sample_mode_for_consistency),
+        ):
+            if mode not in {"beta", "uniform", "discrete"}:
+                raise ValueError(f"{name} must be 'beta', 'uniform', or 'discrete', got {mode!r}")
 
-        self.model = model
-        self.num_inference_steps = num_inference_steps
         self.flow_batch_ratio = flow_batch_ratio
         self.t_sample_mode_for_flow = t_sample_mode_for_flow
         self.t_sample_mode_for_consistency = t_sample_mode_for_consistency
@@ -173,7 +169,7 @@ class ConsistencyFlow(nn.Module):
         batch_size = actions.shape[0]
         t = self.time_sampler.sample(
             batch_size,
-            self.t_sample_mode_for_flow,
+            mode=self.t_sample_mode_for_flow,
             device=actions.device,
         )
         t_view = t.view(batch_size, *([1] * (actions.ndim - 1)))
@@ -196,12 +192,12 @@ class ConsistencyFlow(nn.Module):
         batch_size = actions.shape[0]
         t = self.time_sampler.sample(
             batch_size,
-            self.t_sample_mode_for_consistency,
+            mode=self.t_sample_mode_for_consistency,
             device=actions.device,
         )
         dt = self.time_sampler.sample(
             batch_size,
-            self.dt_sample_mode_for_consistency,
+            mode=self.dt_sample_mode_for_consistency,
             device=actions.device,
         )
         t_next = torch.clamp(t + dt, max=1.0)
@@ -287,26 +283,3 @@ class ConsistencyFlow(nn.Module):
             "loss_consistency": loss_consistency.detach(),
         }
         return loss, metrics
-
-    def _sample_euler(self, sample, cond, timesteps):
-        return _sample_euler(self, sample, cond, timesteps, target_t_sample_mode=self.target_t_sample_mode)
-
-    @torch.no_grad()
-    def predict_action(
-        self,
-        cond: torch.Tensor,
-        action_shape: tuple[int, ...],
-        inference_steps: int | None = None,
-        *,
-        generator: torch.Generator | None = None,
-        rtc_prefix=None,
-        delay_steps=0,
-        history_offset=0,
-        rtc_guidance_cap=0.0,
-    ) -> torch.Tensor:
-        return _sample_flow(
-            self, cond, action_shape, inference_steps,
-            generator=generator, rtc_prefix=rtc_prefix, delay_steps=delay_steps,
-            history_offset=history_offset, rtc_guidance_cap=rtc_guidance_cap,
-            target_t_sample_mode=self.target_t_sample_mode,
-        )

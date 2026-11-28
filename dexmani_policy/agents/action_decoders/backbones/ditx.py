@@ -226,6 +226,9 @@ class DiTX(nn.Module):
         memory = self._encode_condition(context)
         return tuple(block.prepare_context_kv(memory) for block in self.ditx_blocks)
 
+    def prepare_sampling_kwargs(self, context):
+        return {"context_kv": self.prepare_context_kv(context)}
+
     def forward(
         self, x: torch.Tensor, timestep, context: torch.Tensor, *, context_kv=None,
     ) -> torch.Tensor:
@@ -349,6 +352,9 @@ class ConsistencyDiTX(nn.Module):
             return None
         context_c = self.embed_context(context)
         return tuple(block.prepare_context_kv(context_c) for block in self.ditx_blocks)
+
+    def prepare_sampling_kwargs(self, context):
+        return {"context_kv": self.prepare_context_kv(context)}
 
     def forward(self, x, timestep, target_t, context, *, context_kv=None):
         x = self.input_embedder(x)

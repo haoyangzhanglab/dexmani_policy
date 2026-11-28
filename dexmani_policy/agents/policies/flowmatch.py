@@ -37,6 +37,7 @@ class FlowMatch(Policy):
         num_inference_steps: int = 10,
         qkv_bias: bool = False,
         qk_norm: bool = True,
+        time_sample_mode: str = "beta",
         time_shift_alpha: float = 3.0,
         factorized: bool = False,
     ) -> None:
@@ -74,6 +75,7 @@ class FlowMatch(Policy):
         action_decoder = RectifiedFlow(
             model=backbone,
             num_inference_steps=num_inference_steps,
+            time_sample_mode=time_sample_mode,
             time_shift_alpha=time_shift_alpha,
         )
 

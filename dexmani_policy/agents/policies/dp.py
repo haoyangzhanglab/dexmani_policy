@@ -9,7 +9,7 @@ from dexmani_policy.agents.action_decoders.backbones.unet1d import ConditionalUN
 from dexmani_policy.agents.action_decoders.diffusion import Diffusion
 from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
 from dexmani_policy.agents.obs_encoder.rgb.build import build_rgb_encoder
-from dexmani_policy.agents.policies.base import Policy
+from dexmani_policy.agents.policies.diffusion import DiffusionPolicy
 
 if TYPE_CHECKING:
     from dexmani_policy.agents.obs_encoder.rgb.resnet import ResNetEncoder
@@ -55,8 +55,7 @@ class DPEncoder(nn.Module):
         return features.unflatten(0, (-1, self.n_obs_steps)).flatten(1)
 
 
-class DP(Policy):
-    uses_ddim = True
+class DP(DiffusionPolicy):
     supports_rtc = True
     supported_action_keys = ("action", "action_ee", "action_rotvec")
 

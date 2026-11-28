@@ -10,8 +10,6 @@ from dexmani_policy.common.checkpoint import load_checkpoint
 from dexmani_policy.common.config import (
     CALIBRATED_POINT_CLOUD_FIELDS,
     POINT_CLOUD_FIELDS,
-    positive_int,
-    validate_ddim_steps,
     validate_nonempty_point_cloud,
     validate_observation_shape,
 )
@@ -144,10 +142,7 @@ def select_inference_weights(
     steps = defaults["inference_steps"] if inference_steps is None else inference_steps
     agent_config = config["agent"]
     policy_class = cast("type[Policy]", get_class(agent_config["_target_"]))
-    if policy_class.uses_ddim:
-        steps = validate_ddim_steps(steps, "inference_steps", num_training_steps=agent_config["num_training_steps"])
-    else:
-        steps = positive_int(steps, "inference_steps")
+    steps = policy_class.validate_inference_steps(steps, agent_config)
     state = checkpoint.ema_model_state if weights == "ema" else checkpoint.model_state
     if state is None:
         raise ValueError("Requested EMA weights are absent; select raw explicitly")
@@ -242,9 +237,5 @@ def restore_policy(
         required_limits_fields=agent.required_limits_fields,
     )
     agent.configure_normalizer(feature_dims, feature_shapes)
-    agent.load_weights(state_dict, device)
-    agent.eval()
-    rgb_encoder = getattr(agent.obs_encoder, "rgb_encoder", None)
-    if rgb_encoder is not None and rgb_encoder.tune_mode == "lora":
-        rgb_encoder.backbone = rgb_encoder.backbone.merge_and_unload()
+    agent.load_for_inference(state_dict, device)
     return agent

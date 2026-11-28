@@ -19,7 +19,7 @@ class DQRISE(Policy):
     decoder_action_dim = 8
 
     @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None, resuming=False):
+    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
         from omegaconf import open_dict
 
         from dexmani_policy.agents.hand_prior.codebook import load_codebook
@@ -27,13 +27,12 @@ class DQRISE(Policy):
         from dexmani_policy.training.initialization import create_policy, initialize_policy
 
         if checkpoint is not None:
-            if not resuming:
-                if cfg.agent.get("num_codes") is None:
-                    with open_dict(cfg.agent):
-                        cfg.agent.num_codes = checkpoint.effective_config["agent"]["num_codes"]
-                for _ in iter_validated_actions(dataset):
-                    pass
-            return super().build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint, resuming=resuming)
+            if cfg.agent.get("num_codes") is None:
+                with open_dict(cfg.agent):
+                    cfg.agent.num_codes = checkpoint.effective_config["agent"]["num_codes"]
+            for _ in iter_validated_actions(dataset):
+                pass
+            return super().build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint)
 
         source = cfg.initialization.codebook
         if source is None:
@@ -70,7 +69,8 @@ class DQRISE(Policy):
         p_drop_attn: float = 0.0,
         timestep_embed_dim: int = 128,
         num_inference_steps: int = 10,
-        time_shift_alpha: float = 1.0,
+        time_sample_mode: str = "beta",
+        time_shift_alpha: float = 3.0,
     ) -> None:
         if action_dim != 19:
             raise ValueError("DQ-RISE requires joint action=7+12")
@@ -105,6 +105,7 @@ class DQRISE(Policy):
         action_decoder = RectifiedFlow(
             model=backbone,
             num_inference_steps=num_inference_steps,
+            time_sample_mode=time_sample_mode,
             time_shift_alpha=time_shift_alpha,
         )
 

@@ -130,6 +130,10 @@ class ViTEncoder(nn.Module):
             raise ValueError("Pretrained RGB parameters do not match the configured architecture")
         backbone.load_state_dict(source_state, strict=True)
 
+    def prepare_for_inference(self) -> None:
+        if self.tune_mode == "lora":
+            self.backbone = self.backbone.merge_and_unload()
+
     def train(self, mode: bool = True):
         super().train(mode)
         if self.tune_mode == "freeze":

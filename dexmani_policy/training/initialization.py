@@ -50,8 +50,12 @@ def inherit_rgb_architecture(agent, saved_agent):
 def build_policy(cfg, dataset, field_dims, *, checkpoint: Checkpoint | None = None, resuming: bool = False):
     if checkpoint is not None and field_dims != cfg.normalization_dims:
         raise ValueError("Checkpoint data/model mismatch: normalization_dims")
-    cls = cast("type[Policy]", hydra.utils.get_class(cfg.agent._target_))
-    model = cls.build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint, resuming=resuming)
+    if resuming:
+        model = create_policy(cfg, dataset, checkpoint=checkpoint)
+        initialize_policy(model, cfg, dataset, field_dims, checkpoint=checkpoint)
+    else:
+        cls = cast("type[Policy]", hydra.utils.get_class(cfg.agent._target_))
+        model = cls.build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint)
     return model.to(device=cfg.training.device, dtype=torch.float32)
 
 

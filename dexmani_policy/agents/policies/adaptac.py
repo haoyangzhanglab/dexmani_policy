@@ -12,7 +12,8 @@ from dexmani_policy.agents.obs_encoder.interaction.future_tactile import ForceGu
 from dexmani_policy.agents.obs_encoder.pointcloud.ops import preprocess_point_cloud
 from dexmani_policy.agents.obs_encoder.pointcloud.point_transformer import PointTransformerEncoder
 from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
-from dexmani_policy.agents.policies.base import Policy, parameter_groups
+from dexmani_policy.agents.policies.base import parameter_groups
+from dexmani_policy.agents.policies.diffusion import DiffusionPolicy
 from dexmani_policy.common.config import TACTILE_FEATURE_SHAPES
 
 
@@ -67,19 +68,18 @@ class AdapTacEncoder(nn.Module):
         return visual, tactile, state
 
 
-class AdapTac(Policy):
-    uses_ddim = True
+class AdapTac(DiffusionPolicy):
     required_identity_fields = frozenset({"point_cloud"})
     supports_rtc = True
     supported_action_keys = ("action",)
 
     @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None, resuming=False):
-        if checkpoint is not None and not resuming:
+    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
+        if checkpoint is not None:
             saved_agent = checkpoint.effective_config["agent"]
             if cfg.agent.tactile_encoder._target_ != saved_agent["tactile_encoder"]["_target_"]:
                 raise ValueError("Tactile encoder differs from initialization policy")
-        return super().build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint, resuming=resuming)
+        return super().build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint)
 
     def __init__(
         self,
@@ -164,6 +164,10 @@ class AdapTac(Policy):
             dropout=fusion_dropout,
         )
         self.force_loss_weight = force_loss_weight
+
+    @property
+    def inference_metadata(self) -> dict:
+        return {"force_inference_steps": self.force_predictor.num_inference_steps}
 
     def configure_normalizer(self, feature_dims, feature_shapes) -> None:
         fields = TACTILE_FEATURE_SHAPES.keys() & feature_dims.keys()

@@ -187,6 +187,9 @@ class DiT(nn.Module):
         context = self.embed_context(context)
         return tuple(block.prepare_context_kv(context) for block in self.dit_blocks)
 
+    def prepare_sampling_kwargs(self, context):
+        return {"context_kv": self.prepare_context_kv(context)}
+
     def forward(self, x: torch.Tensor, timestep, context: torch.Tensor, *, context_kv=None):
         if context.shape[0] != x.shape[0]:
             raise ValueError("actions and context must have the same batch size")

@@ -73,7 +73,8 @@ agent:
   timestep_embed_dim: 128
 
   num_inference_steps: 10
-  time_shift_alpha: 3.0  # Training only; >1 shifts uniform samples toward noise (t=0).
+  time_sample_mode: beta
+  time_shift_alpha: 3.0  # Only used by shifted_uniform.
 
 optimizer:
   lr: 1.0e-4
