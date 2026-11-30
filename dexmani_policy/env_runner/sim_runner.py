@@ -70,11 +70,11 @@ class SimRunner:
         inference_steps: int | None = None,
         *,
         action_steps: int,
+        initial_observation,
     ) -> tuple[bool, int | None]:
         """Record first raw success separately from the final hold/grace success."""
-        obs, _ = env.reset(seed=episode_seed)
         self.reset()
-        self.update_obs(obs)
+        self.update_obs(initial_observation)
         device = next(agent.parameters()).device
         # Environment and policy own separate random streams.
         generator = torch.Generator(device=device).manual_seed(episode_seed)
@@ -116,17 +116,36 @@ class SimRunner:
         unsupported = (TACTILE_FEATURE_SHAPES.keys() & set(self.sensor_modalities)) - {"finger_tactile_force"}
         if unsupported:
             raise ValueError(f"Sim has no dense tactile producer for: {sorted(unsupported)}")
-        with ExitStack() as resources:
-            for index, seed in enumerate(seeds):
-                if index == 0 or (
-                    self.env_rebuild_interval > 0 and index % self.env_rebuild_interval == 0
-                ):
-                    resources.close()
-                    env = self.make_env(record_video=video_save_dir is not None)
-                    resources.enter_context(cleanup_on_exit(env.close))
+        reset_rejections = ()
+        if type(self) is SimRunner:
+            from dexmani_sim import EpisodeRejected
 
+            reset_rejections = (EpisodeRejected,)
+        with ExitStack() as resources:
+            def fresh_env():
+                resources.close()
+                instance = self.make_env(record_video=video_save_dir is not None)
+                resources.enter_context(cleanup_on_exit(instance.close))
+                return instance
+
+            for index, seed in enumerate(seeds):
+                freshly_built = index == 0 or (
+                    self.env_rebuild_interval > 0 and index % self.env_rebuild_interval == 0
+                )
+                if freshly_built:
+                    env = fresh_env()
+                rejection = None
+                try:
+                    initial_observation, _ = env.reset(seed=seed)
+                except reset_rejections as exc:
+                    if freshly_built:
+                        raise
+                    # A previously used PhysX scene can reject a layout which settles in a fresh scene.
+                    rejection = str(exc)
+                    env = fresh_env()
+                    initial_observation, _ = env.reset(seed=seed)
                 success, steps = self._run_episode(
-                    agent, env, seed, inference_steps, action_steps=action_steps
+                    agent, env, seed, inference_steps, action_steps=action_steps, initial_observation=initial_observation,
                 )
                 result = {
                     "task_name": self.task_name,
@@ -136,6 +155,8 @@ class SimRunner:
                     "total_steps": env.action_cnt,
                     "video": None,
                 }
+                if rejection is not None:
+                    result["reset_rebuilt_after"] = rejection
                 if video_save_dir is not None:
                     from dexmani_policy.env_runner.video import save_episode_video
 

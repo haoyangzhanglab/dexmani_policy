@@ -27,6 +27,7 @@ class HandObjectInteractionEncoder(RGBPointSceneEncoder):
         rgb_backbone_name: Literal["dino", "dinov3", "siglip"] = "dino",
         rgb_backbone_config: dict | None = None,
         rgb_semantic_sampling: Literal["center", "group_mean"] = "center",
+        scene_only: bool = False,
     ) -> None:
         super().__init__(
             pc_dim=pc_dim, num_points=num_points, patch_config=dict(channels=self.out_dim, **(patch_config or {})),
@@ -34,6 +35,8 @@ class HandObjectInteractionEncoder(RGBPointSceneEncoder):
             rgb_backbone_name=rgb_backbone_name, rgb_backbone_config=rgb_backbone_config,
             rgb_semantic_sampling=rgb_semantic_sampling,
         )
+        if scene_only:
+            return
         self.hand_encoder = HandKinematicEncoder()
         self.tactile_encoder = FingerTactileEncoder()
         self.tactile_fusion = TactileFusion()

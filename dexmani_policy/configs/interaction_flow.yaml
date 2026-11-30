@@ -55,7 +55,8 @@ agent:
     image_size: [224, 224]
   rgb_semantic_sampling: center
 
-  n_layers: 8
+  condition_mode: full
+  n_layers: 6
   hidden_dim: 768
   n_head: 8
   mlp_ratio: 4.0

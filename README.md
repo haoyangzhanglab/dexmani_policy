@@ -62,15 +62,9 @@ InteractionFlow 的观测字段与动作窗口见[方法说明](docs/Interaction
 
 模块职责、训练与推理调用关系，以及新增策略和观测字段的入口见[项目架构](docs/项目架构.md)。各方法配方独立展开，方法间的参数差异直接在各自 YAML 中维护。
 
-安装测试依赖后可运行续训回归测试。
-
-```bash
-python -m pip install -e '.[test]'
-python -m pytest -q tests
-```
-
 ## 文档
 
 - 了解项目和数据　[项目架构](docs/项目架构.md) · [示教数据格式](docs/仿真数据集格式.md)
 - 理解策略　[InteractionFlow 模型架构](docs/InteractionFlow模型架构.md) · [触觉与交互建模](docs/触觉与交互建模.md) · [手部动作表示](docs/手部动作表示.md)
+- 查看 `pour` 的训练曲线、checkpoint 与 EMA 对照、独立场景结果及失败分析　[InteractionFlow 实验报告](docs/InteractionFlow实验报告.md)
 - 运行实验　[预训练权重](data/README.md) · [观测预训练](docs/观测预训练.md) · [仿真评测与选模](docs/仿真评测机制.md) · [SSH 远程训练](docs/SSH服务器训练部署.md)

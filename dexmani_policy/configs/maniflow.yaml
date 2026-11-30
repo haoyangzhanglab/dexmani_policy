@@ -40,7 +40,7 @@ agent:
   pc_dim: 6
   state_dim: 19
   state_out_dim: 64
-  num_points: 1024  # 每帧点 token 数。
+  num_points: 256  # 每帧点 token 数。
 
   # 输入点数超过 num_points 时才执行 FPS。
   fps_random_config:

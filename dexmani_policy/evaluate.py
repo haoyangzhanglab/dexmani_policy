@@ -11,6 +11,7 @@ def main(argv=None):
     parser.add_argument("--weights", choices=("raw", "ema"))
     parser.add_argument("--inference-steps", type=int)
     parser.add_argument("--action-steps", type=int)
+    parser.add_argument("--env-rebuild-interval", type=int, help="Build a fresh simulator every N episodes (1 for every seed)")
     parser.add_argument("--episodes", type=int, default=100)
     parser.add_argument("--seed", type=int, default=1024)
     parser.add_argument("--seeds", nargs="+", type=int)

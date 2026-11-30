@@ -38,7 +38,7 @@ flowchart TD
     joints --> global_context
     time["Flow Timestep：π₀ 连续 Sin/Cos + MLP"] --> adaln["每层12组 AdaLN：Shift / Scale / Gate × 4"]
     noisy["Noisy Actions：16 × 19"] --> embed["Action Embedding"]
-    subgraph block["Serial InteractionDiTX Block × 8"]
+    subgraph block["Serial InteractionDiTX Block × 6"]
         sa["AdaLN + Self-Attention + Gated Residual"] --> sca["AdaLN + Global Cross-Attention + Gated Residual"]
         sca --> ica["AdaLN + Interaction Cross-Attention + Gated Residual"]
         ica --> ffn["AdaLN + FFN + Gated Residual"]
@@ -92,7 +92,7 @@ Packed Condition 顺序为 Scene、State、Interaction，计数为 `(T*num_scene
 
 Interaction 先恢复 `[N,T,6,192]`，投影到768维，再广播加入独立的 `[1,T,1,768]` Frame Embedding 和 `[1,1,6,768]` Role Embedding，归一化后展平。两路 Frame Embedding 均零初始化，Role Embedding 沿用标准差0.02的正态初始化。
 
-动作专家保持8层、768维、8 heads、MLP ratio 4。每层顺序为 Self-Attention、Global Cross-Attention、Interaction Cross-Attention、FFN，每个子层均为 Pre-Norm、AdaLN 和 Gated Residual。Interaction Query 来自 Global Residual 更新后的 Hidden States；两路 Cross-Attention 拥有独立 Q/K/V/O 和 Softmax。每层12组 Shift/Scale/Gate 仅由 Flow Timestep Embedding 生成；State 只通过 Global Context 注入。AdaLN 与 Velocity 输出层保持零初始化，Attention 输出投影沿用 Xavier 初始化。
+动作专家默认6层、768维、8 heads、MLP ratio 4。每层顺序为 Self-Attention、Global Cross-Attention、Interaction Cross-Attention、FFN，每个子层均为 Pre-Norm、AdaLN 和 Gated Residual。Interaction Query 来自 Global Residual 更新后的 Hidden States；两路 Cross-Attention 拥有独立 Q/K/V/O 和 Softmax。每层12组 Shift/Scale/Gate 仅由 Flow Timestep Embedding 生成；State 只通过 Global Context 注入。AdaLN 与 Velocity 输出层保持零初始化，Attention 输出投影沿用 Xavier 初始化。
 
 两路 Cross-Attention 默认开启 `qk_norm`，Q/K 在每个 head 内做 LayerNorm，Value 和 SDPA 缩放不变；缓存 Key 只在准备 K/V 时归一化一次。Flow 时间特征使用共享的 π₀ 连续 Sin/Cos 编码，周期为0.004至4.0，相位和三角函数均用 FP32 计算，接入原有 Mish Time MLP。训练、普通推理和预计算 AdaLN 共用此路径。[公共设置与公式](手部动作表示.md#flow-matching-的公共设置)
 
@@ -149,6 +149,8 @@ bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episod
 
 相关实现：[Policy 与损失](../dexmani_policy/agents/policies/interaction_flow.py)、[InteractionDiTX](../dexmani_policy/agents/action_decoders/backbones/interaction_ditx.py)、[Flow 采样](../dexmani_policy/agents/action_decoders/flow.py)、[Dataset](../dexmani_policy/datasets/demonstration.py)。
 
+`agent.condition_mode` 默认取 `full`。设置为 `scene_state` 时，每层通过一次 Cross-Attention 读取 Scene 和 State。设置为 `interaction_state` 时，每层通过一次 Cross-Attention 读取 State 和 Interaction，Interaction Token 仍由手部查询场景得到。两种消融均沿用同一 StateEncoder。
+
 ### Time-only AdaLN 参数量
 
-默认 Action Backbone 参数量为152,693,011。每层双路 QK LayerNorm 共包含768个参数，8层合计6,144。含 S 个时间步的预计算调制形状为 `[S,1,L,12,D]`，计算不随 Batch Size 重复。此处不将参数量或缓存机制视为延迟、完整训练效果或机器人闭环成功率的实测结论。
+默认 Action Backbone 参数量为114,907,411。每层双路 QK LayerNorm 共包含768个参数，6层合计4,608。含 S 个时间步的预计算调制形状为 `[S,1,L,12,D]`，计算不随 Batch Size 重复。此处不将参数量或缓存机制视为延迟、完整训练效果或机器人闭环成功率的实测结论。

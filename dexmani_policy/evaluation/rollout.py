@@ -49,7 +49,7 @@ def create_run_directory(root, directory=None):
 
 def evaluate_policy(checkpoint, *, weights=None, inference_steps=None, action_steps=None,
                     seeds=None, episodes=100, seed=1024, device="cuda:0", video=False,
-                    output_dir=None, skip_intermediate_observations=False):
+                    output_dir=None, skip_intermediate_observations=False, env_rebuild_interval=None):
     """Run one checkpoint with explicit or deterministically sampled evaluation seeds."""
     checkpoint = Path(checkpoint).expanduser().resolve()
     loaded = load_checkpoint(checkpoint)
@@ -69,9 +69,14 @@ def evaluate_policy(checkpoint, *, weights=None, inference_steps=None, action_st
         if not seeds:
             raise ValueError("Evaluation seeds must be nonempty")
         validate_evaluation_seed(seed)
+    if env_rebuild_interval is not None:
+        if not issubclass(runner_class, SimRunner) or type(env_rebuild_interval) is not int or env_rebuild_interval < 1:
+            raise ValueError("--env-rebuild-interval requires a SimRunner and a positive integer")
     directory = create_run_directory(checkpoint.parent.parent / "eval", output_dir)
     path = directory / "result_details.json"
     options = {key: value for key, value in cfg["env_runner"].items() if key != "_target_"}
+    if env_rebuild_interval is not None:
+        options["env_rebuild_interval"] = env_rebuild_interval
     render_mode = (options.get("env_kwargs") or {}).get("render_mode")
     if render_mode == "human" and not os.environ.get("DISPLAY"):
         raise RuntimeError("Viewer requires an X11/XWayland DISPLAY")
@@ -98,6 +103,8 @@ def evaluate_policy(checkpoint, *, weights=None, inference_steps=None, action_st
                   inference_steps=inference_steps, action_steps=action_steps, seeds=seeds,
                   seed=seed, device=str(device), video=video, skip_intermediate_observations=skip_intermediate_observations,
                   episodes=[], statistics=None, completed=False, **agent.inference_metadata)
+    if isinstance(runner, SimRunner):
+        record["env_rebuild_interval"] = runner.env_rebuild_interval
     write_json(path, record)
     video_directory = directory / "videos" / runner.task_name if video else None
     results = runner.run(agent, seeds=seeds, inference_steps=inference_steps,
