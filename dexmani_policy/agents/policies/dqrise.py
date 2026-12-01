@@ -107,6 +107,7 @@ class DQRISE(Policy):
             model=backbone,
             num_inference_steps=num_inference_steps,
             action_repeat=action_repeat,
+            share_context_kv=True,
             time_sample_mode=time_sample_mode,
             time_shift_alpha=time_shift_alpha,
         )

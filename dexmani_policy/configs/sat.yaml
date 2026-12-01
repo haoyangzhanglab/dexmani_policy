@@ -38,6 +38,8 @@ agent:
   action_dim: null
   _target_: dexmani_policy.agents.policies.sat.SAT
   backbone_type: ditx
+  joint_mapping: xarm7_xhand
+  readout: baseline  # flow_time selects the official time-conditioned velocity head.
 
   pc_dim: 3
   state_dim: 19

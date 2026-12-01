@@ -5,9 +5,14 @@ from typing import Literal
 import torch
 from torch import nn
 
-from dexmani_policy.agents.action_decoders.backbones.interaction_ditx import ConditionMode, InteractionDiTX
+from dexmani_policy.agents.action_decoders.backbones.interaction_ditx import (
+    ConditionMode,
+    InteractionDiTX,
+)
 from dexmani_policy.agents.action_decoders.flow import RectifiedFlow
-from dexmani_policy.agents.obs_encoder.interaction.hand_object_interaction import HandObjectInteractionEncoder
+from dexmani_policy.agents.obs_encoder.interaction.hand_object_interaction import (
+    HandObjectInteractionEncoder,
+)
 from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
 from dexmani_policy.agents.policies.base import Policy
 
@@ -53,9 +58,10 @@ class InteractionRectifiedFlow(RectifiedFlow):
         modulations = self.model.sampling_modulations(timesteps, self.num_inference_steps)
 
         def predict_velocity(sample, _index, _timestep):
-            return self.model.forward_with_modulations(
+            tokens = self.model.forward_tokens(
                 sample, cond, next(modulations), context_kv=context_kv,
             )
+            return self.model.final_layer(tokens)
 
         return predict_velocity
 

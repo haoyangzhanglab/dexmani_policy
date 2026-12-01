@@ -28,6 +28,6 @@ class FactorizedActionIO(nn.Module):
         position = self.time_pos_embed[:, :x.shape[1]].to(arm.dtype)
         return torch.cat((arm + position, hand + position), dim=1)
 
-    def decode_velocity(self, tokens: torch.Tensor) -> torch.Tensor:
+    def decode_velocity(self, tokens: torch.Tensor, time_embedding: torch.Tensor) -> torch.Tensor:
         arm, hand = tokens.chunk(2, dim=1)
         return torch.cat((self.arm_head(arm), self.hand_head(hand)), dim=-1)

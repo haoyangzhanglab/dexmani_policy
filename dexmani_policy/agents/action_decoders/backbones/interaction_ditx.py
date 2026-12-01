@@ -3,12 +3,11 @@
 from typing import Literal
 
 import torch
-from torch import nn
 from timm.layers import GELUTanh, Mlp
+from torch import nn
 
-from .ditx import CrossAttention, DiTX, DiTXBlock
+from .ditx import CrossAttention, DiTX
 from .modules import WEIGHT_INIT_STD, initialize_linear, modulate
-
 
 ConditionMode = Literal["full", "scene_state", "interaction_state"]
 
@@ -56,17 +55,14 @@ class InteractionDiTXBlock(nn.Module):
 class InteractionDiTX(DiTX):
     """InteractionFlow action expert with global-first serial conditioning and time-only AdaLN."""
 
-    block_cls = InteractionDiTXBlock
-    num_modulations = 12
-
     def __init__(
         self, *, n_obs_steps: int, obs_token_dim: int, num_scene_tokens: int,
         hidden_dim: int = 768, condition_mode: ConditionMode = "full", **kwargs,
     ) -> None:
         self.condition_mode = condition_mode
-        if condition_mode != "full":
-            self.block_cls = DiTXBlock
-            self.num_modulations = 9
+        if condition_mode == "full":
+            self.block_cls = InteractionDiTXBlock
+            self.num_modulations = 12
         super().__init__(
             n_obs_steps=n_obs_steps, obs_token_dim=obs_token_dim, hidden_dim=hidden_dim, **kwargs,
         )
@@ -92,12 +88,12 @@ class InteractionDiTX(DiTX):
         if condition_mode != "scene_state":
             nn.init.normal_(self.role_embeddings, std=WEIGHT_INIT_STD)
 
-    def _encode_condition(self, context):
+    def embed_context(self, context):
         scene, state, interaction = context.split(self.condition_counts, dim=1)
         state = self.state_projection(state)
         state = self.state_norm(state + self.context_frame_pos_embed.to(state.dtype))
         if self.condition_mode != "interaction_state":
-            scene = self.scene_norm(self.embed_context(scene))
+            scene = self.scene_norm(super().embed_context(scene))
             global_context = torch.cat((scene, state), dim=1)
             if self.condition_mode == "scene_state":
                 return global_context

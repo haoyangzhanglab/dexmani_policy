@@ -13,7 +13,12 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .modules import FlowTimestepEmbedding, WEIGHT_INIT_STD, add_temporal_embedding, batch_timesteps
+from .modules import (
+    WEIGHT_INIT_STD,
+    FlowTimestepEmbedding,
+    add_temporal_embedding,
+    batch_timesteps,
+)
 from .sat_action_io import SATActionIO
 
 
@@ -187,9 +192,6 @@ class DiT(nn.Module):
         context = self.embed_context(context)
         return tuple(block.prepare_context_kv(context) for block in self.dit_blocks)
 
-    def prepare_sampling_kwargs(self, context):
-        return {"context_kv": self.prepare_context_kv(context)}
-
     def forward(self, x: torch.Tensor, timestep, context: torch.Tensor, *, context_kv=None):
         if context.shape[0] != x.shape[0]:
             raise ValueError("actions and context must have the same batch size")
@@ -205,4 +207,4 @@ class DiT(nn.Module):
             hidden = block(
                 hidden, context_c, context_kv=None if context_kv is None else context_kv[index],
             )
-        return self.action_io.decode_velocity(hidden)
+        return self.action_io.decode_velocity(hidden, time)

@@ -8,12 +8,14 @@ class AFROPretrainDataset(ObservationPretrainDataset):
     sensor_modalities = ("point_cloud",)
 
     def __init__(self, zarr_path, *, frame_stride, seed=42, val_episodes=0, max_train_episodes=None,
-                 horizon=33, pad_before=0, pad_after=0):
+                 horizon=33, pad_before=0, pad_after=7):
         self.frame_stride = positive_int(frame_stride, "frame_stride")
         if len(range(0, horizon, self.frame_stride)) < 2:
             raise ValueError("AFRO frame_stride must leave at least two sampled frames")
         buffer = EpisodeStore(zarr_path, keys=self.sensor_modalities, pc_dim=3)
-        self.horizon, self.pad_before, self.pad_after = horizon, pad_before, pad_after
+        self.horizon = horizon
+        self.pad_before = pad_before
+        self.pad_after = min(pad_after, horizon - 1)
         super().__init__(
             buffer, normalization_fields={"point_cloud": slice(0, 3)},
             seed=seed, val_episodes=val_episodes, max_train_episodes=max_train_episodes,

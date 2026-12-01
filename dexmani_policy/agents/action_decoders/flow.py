@@ -30,11 +30,10 @@ class _FlowDecoder(nn.Module):
         return {"action_repeat": self.action_repeat}
 
     def _sampling_velocity(self, cond, timesteps):
-        # Backbones may bind extra forward arguments once for a multi-step rollout.
         kwargs = {"context": cond}
-        prepare = getattr(self.model, "prepare_sampling_kwargs", None)
-        if prepare is not None and not self.model.training and len(timesteps) > 1:
-            kwargs.update(prepare(cond))
+        prepare_kv = getattr(self.model, "prepare_context_kv", None)
+        if prepare_kv is not None and not self.model.training and len(timesteps) > 1:
+            kwargs["context_kv"] = prepare_kv(cond)
 
         target_times = None
         if self.target_t_sample_mode is not None:
@@ -98,12 +97,14 @@ class RectifiedFlow(_FlowDecoder):
         time_sample_mode: str = "beta",
         time_shift_alpha: float = 3.0,
         action_repeat: int = 4,
+        share_context_kv: bool = False,
     ) -> None:
         super().__init__(model, num_inference_steps, action_repeat)
         if time_sample_mode not in {"beta", "uniform", "shifted_uniform"}:
             raise ValueError(f"Unsupported RectifiedFlow time sampling mode: {time_sample_mode}")
 
         self.time_sampler = TimeSampler()
+        self.share_context_kv = share_context_kv
         self.time_sample_mode = time_sample_mode
         self.time_shift_alpha = time_shift_alpha
 
@@ -114,11 +115,15 @@ class RectifiedFlow(_FlowDecoder):
         *,
         log_metrics: bool = True,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        model_kwargs = {}
         if self.action_repeat > 1:
-            cond = cond.repeat_interleave(self.action_repeat, dim=0)
             actions = actions.repeat_interleave(self.action_repeat, dim=0)
+            if self.share_context_kv:
+                model_kwargs["action_repeat"] = self.action_repeat
+            else:
+                cond = cond.repeat_interleave(self.action_repeat, dim=0)
         xt, t, target_v = self.sample_training_pair(actions)
-        pred_v = self.model(x=xt, timestep=t, context=cond)
+        pred_v = self.model(x=xt, timestep=t, context=cond, **model_kwargs)
         loss = F.mse_loss(pred_v.float(), target_v.float())
         return loss, {"loss": loss.detach()} if log_metrics else {}
 

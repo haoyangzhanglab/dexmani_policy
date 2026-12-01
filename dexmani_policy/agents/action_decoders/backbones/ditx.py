@@ -1,14 +1,14 @@
 """DiT-X backbones for single-time and consistency flow matching."""
 
 import torch
+from timm.layers import GELUTanh, Mlp, RmsNorm
 from torch import nn
 from torch.nn import functional as F
-from timm.layers import GELUTanh, Mlp, RmsNorm
 
 from .modules import (
+    WEIGHT_INIT_STD,
     FlowTimestepEmbedding,
     TimestepMLP,
-    WEIGHT_INIT_STD,
     add_temporal_embedding,
     batch_timesteps,
     initialize_linear,
@@ -39,8 +39,9 @@ class CrossAttention(nn.Module):
 
     def forward(self, x, context, *, context_kv=None):
         batch, length, channels = x.shape
-        q = self.q(x).reshape(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
         k, v = self.prepare_kv(context) if context_kv is None else context_kv
+        # Group the independent queries of repeated actions against one observation's K/V.
+        q = self.q(x).reshape(k.shape[0], -1, self.num_heads, self.head_dim).transpose(1, 2)
         x = F.scaled_dot_product_attention(self.q_norm(q), k, v)
         return self.proj(x.transpose(1, 2).reshape(batch, length, channels))
 
@@ -217,28 +218,27 @@ class DiTX(nn.Module):
         tokens = self.context_embedder(context)
         return add_temporal_embedding(tokens, self.context_frame_pos_embed.to(tokens.dtype))
 
-    def _encode_condition(self, context):
-        return self.embed_context(context)
-
     def prepare_context_kv(self, context):
         if self.training:
             return None
-        memory = self._encode_condition(context)
+        memory = self.embed_context(context)
         return tuple(block.prepare_context_kv(memory) for block in self.ditx_blocks)
 
-    def prepare_sampling_kwargs(self, context):
-        return {"context_kv": self.prepare_context_kv(context)}
-
     def forward(
-        self, x: torch.Tensor, timestep, context: torch.Tensor, *, context_kv=None,
+        self, x: torch.Tensor, timestep, context: torch.Tensor, *, context_kv=None, action_repeat=1,
     ) -> torch.Tensor:
         time = self.timestep_embedder(batch_timesteps(timestep, x, dtype=torch.float32))
-        return self.forward_with_modulations(x, context, self.adaln_modulation(time), context_kv=context_kv)
+        tokens = self.forward_tokens(
+            x, context, self.adaln_modulation(time), context_kv=context_kv, action_repeat=action_repeat,
+        )
+        if self.action_io is None:
+            return self.final_layer(tokens)
+        return self.action_io.decode_velocity(tokens, time)
 
-    def forward_with_modulations(self, x, context, modulations, *, context_kv=None):
-        if context.shape[0] != x.shape[0]:
-            raise ValueError("actions and context must have the same batch size")
-        memory = self._encode_condition(context) if context_kv is None else None
+    def forward_tokens(self, x, context, modulations, *, context_kv=None, action_repeat=1):
+        if context.shape[0] * action_repeat != x.shape[0]:
+            raise ValueError("action batch size must equal context batch size times action_repeat")
+        memory = self.embed_context(context) if context_kv is None else None
 
         if self.action_io is None:
             x = self.input_embedder(x)
@@ -250,9 +250,7 @@ class DiTX(nn.Module):
                 x, modulation, memory,
                 context_kv=None if context_kv is None else context_kv[index],
             )
-        if self.action_io is None:
-            return self.final_layer(x)
-        return self.action_io.decode_velocity(x)
+        return x
 
 
 class ConsistencyDiTX(nn.Module):
@@ -352,9 +350,6 @@ class ConsistencyDiTX(nn.Module):
             return None
         context_c = self.embed_context(context)
         return tuple(block.prepare_context_kv(context_c) for block in self.ditx_blocks)
-
-    def prepare_sampling_kwargs(self, context):
-        return {"context_kv": self.prepare_context_kv(context)}
 
     def forward(self, x, timestep, target_t, context, *, context_kv=None):
         x = self.input_embedder(x)

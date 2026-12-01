@@ -5,7 +5,11 @@ from typing import Literal
 
 from dexmani_policy.agents.action_decoders.backbones.dit import DiT
 from dexmani_policy.agents.action_decoders.backbones.ditx import DiTX
-from dexmani_policy.agents.action_decoders.backbones.sat_action_io import SATActionIO
+from dexmani_policy.agents.action_decoders.backbones.sat_action_io import (
+    JointMapping,
+    ReadoutType,
+    SATActionIO,
+)
 from dexmani_policy.agents.action_decoders.flow import RectifiedFlow
 from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
 from dexmani_policy.agents.policies.base import Policy
@@ -43,6 +47,8 @@ class SAT(Policy):
         time_shift_alpha: float = 3.0,
         backbone_type: Literal["ditx", "dit"] = "ditx",
         action_repeat: int = 4,
+        joint_mapping: JointMapping = "legacy",
+        readout: ReadoutType = "baseline",
     ) -> None:
         if action_dim != 19 or hidden_dim % 4:
             raise ValueError("SAT requires joint action_dim=19 and hidden_dim divisible by 4")
@@ -73,13 +79,17 @@ class SAT(Policy):
             p_drop_attn=p_drop_attn,
             qkv_bias=qkv_bias,
             qk_norm=qk_norm,
-            action_io=SATActionIO(horizon, hidden_dim),
+            action_io=SATActionIO(
+                horizon, hidden_dim, joint_mapping=joint_mapping, readout=readout,
+                time_dim=hidden_dim if backbone_type == "ditx" else timestep_embed_dim,
+            ),
         )
 
         action_decoder = RectifiedFlow(
             model=backbone,
             num_inference_steps=num_inference_steps,
             action_repeat=action_repeat,
+            share_context_kv=backbone_type == "ditx",
             time_sample_mode=time_sample_mode,
             time_shift_alpha=time_shift_alpha,
         )
