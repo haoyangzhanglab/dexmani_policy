@@ -22,7 +22,7 @@ python -m pip install -e . --no-deps
 
 ### dexmani_sim
 
-以 DP3 训练 `multi_grasp` 为例。安装 `dexmani_sim`，将示教放在 `robot_data/dexmani_sim/multi_grasp.zarr`，并准备该任务的评测种子池。 [仿真数据准备](https://github.com/haoyangzhanglab/dexmani_sim) · [Zarr 格式](docs/仿真数据集格式.md) · [评测种子](docs/仿真评测机制.md#运行评测)
+以 DP3 训练 `multi_grasp` 为例。安装 `dexmani_sim`，将示教放在 `robot_data/dexmani_sim/multi_grasp.zarr`，并准备该任务的评测种子池。 [仿真数据准备](https://github.com/haoyangzhanglab/dexmani_sim)
 
 ```bash
 RUN=experiments/train/dp3/multi_grasp/run01
@@ -41,7 +41,7 @@ bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episod
 | 配方 | 本仓库采用的方法 | 官方论文 | 官方代码仓库 |
 |---|---|---|---|
 | `dp` | RGB 扩散策略 | [Diffusion Policy: Visuomotor Policy Learning via Action Diffusion](https://arxiv.org/abs/2303.04137) | [real-stanford/diffusion_policy](https://github.com/real-stanford/diffusion_policy) |
-| `dp3` | 点云扩散策略 | [3D Diffusion Policy: Generalizable Visuomotor Policy Learning via Simple 3D Representations](https://arxiv.org/abs/2403.03954) | [YanjieZe/3D-Diffusion-Policy](https://github.com/YanjieZe/3D-Diffusion-Policy) |
+| `dp3` | XYZ 点云与关节状态扩散策略 | [3D Diffusion Policy: Generalizable Visuomotor Policy Learning via Simple 3D Representations](https://arxiv.org/abs/2403.03954) | [YanjieZe/3D-Diffusion-Policy](https://github.com/YanjieZe/3D-Diffusion-Policy) |
 | `r3d` | 预训练三维表征 | [R3D: Revisiting 3D Policy Learning](https://arxiv.org/abs/2604.15281) | [Wushr-Lance/R3D-Policy](https://github.com/Wushr-Lance/R3D-Policy) |
 | `maniflow` | 流匹配与一致性训练 | [ManiFlow: A General Robot Manipulation Policy via Consistency Flow Training](https://arxiv.org/abs/2509.01819) | [allenai/maniflow](https://github.com/allenai/maniflow) |
 | `sat` | 按关节生成轨迹 | [Structural Action Transformer for 3D Dexterous Manipulation](https://arxiv.org/abs/2603.03960) | [XiaohanLei/SAT](https://github.com/XiaohanLei/SAT) |
@@ -54,11 +54,8 @@ bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episod
 **本仓库配方**
 
 - `flowmatch` 是 19 维关节空间的流匹配基线。可选的手臂与手部分解模式借鉴了 DeCAL 的动作表示。[本地配方](dexmani_policy/configs/flowmatch.yaml) · [DeCAL: Towards Physically-Grounded Dexterous Vision-Language-Action Models via Contact-Aware Latent Co-Imagination](https://arxiv.org/abs/2609.09119) · [AureleoPKU/DeCAL](https://github.com/AureleoPKU/DeCAL)
-- `interaction_flow` 是**自研实验策略，交互分支尚未显示稳定收益**。在仿真倒水任务上，使用 50k EMA 权重时，完整版与 Scene + State 基线的开发集成功率分别为 54% 和 66%，独立确认集分别为 60% 和 56%（每集 100 场，确认集配对检验 p = 0.627）。目前仅评估了一个训练种子。[本地实现](dexmani_policy/agents/policies/interaction_flow.py) · [训练曲线与闭环结果](docs/InteractionFlow.md#倒水实验)
 
 ## 文档
 
-- 修改实验与准备数据　[项目架构](docs/项目架构.md) · [示教数据格式](docs/仿真数据集格式.md)
-- 理解策略　[触觉与交互建模](docs/触觉与交互建模.md) · [手部动作表示](docs/手部动作表示.md)
-- 查看 `pour` 的训练曲线、各 checkpoint 与权重的成功率及失败分析　[InteractionFlow 实验报告](docs/InteractionFlow.md#倒水实验)
-- 运行实验　[预训练权重](data/README.md) · [观测预训练](docs/观测预训练.md) · [仿真评测与选模](docs/仿真评测机制.md) · [SSH 远程训练](docs/SSH服务器训练部署.md)
+- [预训练权重](data/README.md)
+- [SSH 远程训练](SSH服务器训练部署.md)

@@ -21,15 +21,7 @@ dataloader:
 dataset:
   _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
   sensor_modalities: ["${agent.state_key}", "point_cloud"]
-
-  # 点 dropout 在 Dataset 中执行。
-  augmentation_cfg:
-    pc:
-      coord_noise: {noise_std: 0.002, prob: 1.0}
-      color:       {brightness: 0.125, contrast: 0.5, saturation: 0.5, prob: 1.0}
-      dropout:     {max_dropout_ratio: 0.8, prob: 1.0}
-    state:
-      noise:       {noise_std: 0.0002, prob: 1.0}
+  augmentation_cfg: null
 
 agent:
   action_repeat: 1
@@ -38,14 +30,14 @@ agent:
   _target_: dexmani_policy.agents.policies.dp3.DP3
 
   encoder_type: dp3  # dp3：MLP；idp3：Conv。
-  pc_dim: 6
-  pc_out_dim: 128
+  pc_dim: 3  # XYZ
+  pc_out_dim: 64
   state_key: joint_state
   state_dim: 19
   num_points: 1024
 
   fps_random_config:
-    use_random: true
+    use_random: false
     use_random_start: true
     use_shuffle_output: false
 
@@ -67,7 +59,7 @@ optimizer:
   obs_weight_decay: 1.0e-6
 
 training:
-  use_compile: true
+  use_compile: false
 
 eval:
   inference_steps: ${agent.num_inference_steps}

@@ -47,10 +47,10 @@ class CrossAttention(nn.Module):
 
 
 class AdaLNModulation(nn.Module):
-    def __init__(self, hidden_dim: int, n_layers: int, num_modulations: int = 9):
+    def __init__(self, hidden_dim: int, n_layers: int):
         super().__init__()
-        self.projection = nn.Linear(hidden_dim, n_layers * num_modulations * hidden_dim)
-        self.layer_shape = (n_layers, num_modulations, hidden_dim)
+        self.projection = nn.Linear(hidden_dim, n_layers * 9 * hidden_dim)
+        self.layer_shape = (n_layers, 9, hidden_dim)
 
     def forward(self, condition: torch.Tensor) -> torch.Tensor:
         return self.projection(F.silu(condition)).unflatten(-1, self.layer_shape)
@@ -146,9 +146,6 @@ class DiTXOutput(nn.Module):
 
 
 class DiTX(nn.Module):
-    block_cls: type[nn.Module] = DiTXBlock
-    num_modulations = 9
-
     def __init__(
         self,
         horizon: int,
@@ -176,9 +173,9 @@ class DiTX(nn.Module):
         self.timestep_embedder = TimestepMLP(
             timestep_embed_dim, hidden_dim, embedding=FlowTimestepEmbedding(timestep_embed_dim),
         )
-        self.adaln_modulation = AdaLNModulation(hidden_dim, n_layers, self.num_modulations)
+        self.adaln_modulation = AdaLNModulation(hidden_dim, n_layers)
         self.ditx_blocks = nn.ModuleList(
-            self.block_cls(
+            DiTXBlock(
                 hidden_size=hidden_dim,
                 num_heads=n_head,
                 mlp_ratio=mlp_ratio,
@@ -227,17 +224,10 @@ class DiTX(nn.Module):
     def forward(
         self, x: torch.Tensor, timestep, context: torch.Tensor, *, context_kv=None, action_repeat=1,
     ) -> torch.Tensor:
-        time = self.timestep_embedder(batch_timesteps(timestep, x, dtype=torch.float32))
-        tokens = self.forward_tokens(
-            x, context, self.adaln_modulation(time), context_kv=context_kv, action_repeat=action_repeat,
-        )
-        if self.action_io is None:
-            return self.final_layer(tokens)
-        return self.action_io.decode_velocity(tokens, time)
-
-    def forward_tokens(self, x, context, modulations, *, context_kv=None, action_repeat=1):
         if context.shape[0] * action_repeat != x.shape[0]:
             raise ValueError("action batch size must equal context batch size times action_repeat")
+        time = self.timestep_embedder(batch_timesteps(timestep, x, dtype=torch.float32))
+        modulations = self.adaln_modulation(time)
         memory = self.embed_context(context) if context_kv is None else None
 
         if self.action_io is None:
@@ -250,7 +240,9 @@ class DiTX(nn.Module):
                 x, modulation, memory,
                 context_kv=None if context_kv is None else context_kv[index],
             )
-        return x
+        if self.action_io is None:
+            return self.final_layer(x)
+        return self.action_io.decode_velocity(x, time)
 
 
 class ConsistencyDiTX(nn.Module):

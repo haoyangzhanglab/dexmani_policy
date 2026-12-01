@@ -1,32 +1,9 @@
 from __future__ import annotations
 
-import torch
-from torch import nn
-
 from dexmani_policy.agents.action_decoders.backbones.unet1d import ConditionalUNet1D
 from dexmani_policy.agents.action_decoders.diffusion import Diffusion
-from dexmani_policy.agents.obs_encoder.pointcloud.pointnet import PointNet
-from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
-from dexmani_policy.agents.policies.base import module_parameter_group
 from dexmani_policy.agents.policies.diffusion import DiffusionPolicy
-
-
-class AFROEncoder(nn.Module):
-    def __init__(self, n_obs_steps):
-        super().__init__()
-        self.pc_encoder = PointNet(3, 64, pooling="max")
-        self.state_encoder = StateEncoder(19, 64, (64,))
-        self.n_obs_steps = n_obs_steps
-
-    @property
-    def out_dim(self) -> int:
-        return self.n_obs_steps * (self.pc_encoder.out_dim + self.state_encoder.out_dim)
-
-    def forward(self, obs):
-        features = torch.cat(
-            (self.pc_encoder(obs["point_cloud"]), self.state_encoder(obs["joint_state"])), dim=-1,
-        )
-        return features.unflatten(0, (-1, self.n_obs_steps)).flatten(1)
+from dexmani_policy.agents.policies.dp3 import DP3Encoder
 
 
 class AFRO(DiffusionPolicy):
@@ -52,8 +29,8 @@ class AFRO(DiffusionPolicy):
         n_action_steps: int = 8,
         action_dim: int = 19,
         freeze_visual: bool = True,
-        down_dims: tuple[int, ...] = (512, 1024, 2048),
-        diffusion_step_embed_dim: int = 128,
+        down_dims: tuple[int, ...] = (256, 512, 1024),
+        diffusion_step_embed_dim: int = 256,
         kernel_size: int = 5,
         n_groups: int = 8,
         cond_predict_scale: bool = True,
@@ -66,7 +43,10 @@ class AFRO(DiffusionPolicy):
         if action_dim != 19:
             raise ValueError("AFRO uses XYZ and arm7+hand12 state/actions")
 
-        obs_encoder = AFROEncoder(n_obs_steps)
+        obs_encoder = DP3Encoder(
+            encoder_type="dp3", pc_dim=3, pc_out_dim=64, state_dim=19, state_key="joint_state",
+            num_points=1024, n_obs_steps=n_obs_steps, fps_random_config={"use_random": False},
+        )
         obs_encoder.pc_encoder.requires_grad_(not freeze_visual)
 
         backbone = ConditionalUNet1D(
@@ -80,9 +60,3 @@ class AFRO(DiffusionPolicy):
         )
 
         super().__init__(obs_encoder, decoder, horizon, n_obs_steps, n_action_steps, action_dim)
-
-    def optimizer_groups(self, lr, obs_lr, weight_decay, obs_weight_decay):
-        return [
-            module_parameter_group(self.action_decoder, lr=lr, weight_decay=weight_decay),
-            module_parameter_group(self.obs_encoder, lr=obs_lr, weight_decay=obs_weight_decay),
-        ]

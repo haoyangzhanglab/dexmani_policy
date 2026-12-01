@@ -21,7 +21,7 @@ for name in robot_data data; do
 done
 ```
 
-同步命令加 `--dry-run` 可连接远端预览。策略若需要另行训练的编码器或码本，将权重同步到远端，再用初始化参数指定绝对路径。 [初始化权重](../data/README.md)
+同步命令加 `--dry-run` 可连接远端预览。策略若需要另行训练的编码器或码本，将权重同步到远端，再用初始化参数指定绝对路径。 [初始化权重](data/README.md)
 
 ## 启动与日志
 
@@ -64,5 +64,3 @@ LOCAL_RUN=experiments/train/dp3/pick_apple_messy/run01
 bash scripts/remote/sync_down.sh --host "$HOST" \
   --remote-run "$RUN" --local-run "$LOCAL_RUN"
 ```
-
-[仿真评测机制](仿真评测机制.md)

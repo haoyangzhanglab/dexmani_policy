@@ -1,14 +1,14 @@
 # 预训练权重
 
-`data/pretrained/` 存放外部视觉模型和手部先验，`robot_data/` 存放示教数据。 [示教数据格式](../docs/仿真数据集格式.md)
+`data/pretrained/` 存放外部视觉模型和手部先验，`robot_data/` 存放示教数据。
 
 ## 外部模型
 
-在仓库根目录运行下载脚本。例如，InteractionFlow 默认使用的权重可用 `bash scripts/utils/download_pretrained.sh dinov2` 下载到 `data/pretrained/dinov2-small/`。
+在仓库根目录运行 `bash scripts/utils/download_pretrained.sh dinov2`，可将 DINOv2-small 权重下载到 `data/pretrained/dinov2-small/`。
 
 | 模型与来源 | 下载项 | 用途 |
 | --- | --- | --- |
-| [DINOv2-small](https://huggingface.co/facebook/dinov2-small) | `dinov2`（也可用 `sat`、`dqrise`） | InteractionFlow、FlowMatch、SAT、DQ-RISE 和 DexLatent 的默认 RGB 主干 |
+| [DINOv2-small](https://huggingface.co/facebook/dinov2-small) | `dinov2`（也可用 `sat`、`dqrise`） | FlowMatch、SAT、DQ-RISE 和 DexLatent 的默认 RGB 主干 |
 | [Uni3D](https://huggingface.co/eddie-cui/r3d-weights) | `r3d` | R3D 的点云编码器 |
 | [DexLatent](https://github.com/EmptyBlueBox/DexLatent/blob/502750df34b9fa6a1b56a66481586887ec722f9c/Checkpoints/20260311_225425/checkpoint_epoch_1000.pt) | `dexlatent` | 冻结的 XHand 手部编码器与解码器，同时下载 DINOv2-small |
 | [DINOv3-S](https://huggingface.co/timm/vit_small_patch16_dinov3.lvd1689m) | `dinov3` | 可选 RGB 主干 |
@@ -32,7 +32,7 @@
 
 ## 项目内预训练产物
 
-- AFRO 和 CordViP 从示教训练 `encoder.pt`，将观测表征迁移到下游策略。 [观测预训练](../docs/观测预训练.md)
-- DQ-RISE 从手部关节目标训练 `codebook.npz`，用于将手姿索引还原为关节目标。 [手部动作表示](../docs/手部动作表示.md)
+- AFRO 和 CordViP 从示教训练 `encoder.pt`，将观测表征迁移到下游策略。
+- DQ-RISE 从手部关节目标训练 `codebook.npz`，用于将手姿索引还原为关节目标。
 
-在远端使用这些权重时，按 SSH 指南同步所需文件。 [SSH 服务器训练部署](../docs/SSH服务器训练部署.md)
+在远端使用这些权重时，按 SSH 指南同步所需文件。 [SSH 服务器训练部署](../SSH服务器训练部署.md)

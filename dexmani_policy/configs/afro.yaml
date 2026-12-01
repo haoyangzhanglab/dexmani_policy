@@ -13,7 +13,7 @@ normalization:
   point_cloud: limits
 dataloader:
   batch_size: 128
-  drop_last: false
+  drop_last: true
 dataset:
   pc_dim: 3
   _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
@@ -24,7 +24,7 @@ agent:
   action_dim: null
   _target_: dexmani_policy.agents.policies.afro.AFRO
   freeze_visual: true
-  down_dims: [512, 1024, 2048]
+  down_dims: [256, 512, 1024]
   diffusion_step_embed_dim: 128
   kernel_size: 5
   n_groups: 8
@@ -41,7 +41,5 @@ optimizer:
   obs_weight_decay: 1.0e-6
 training:
   use_compile: false
-  lr_warmup_steps: 0
-  max_grad_norm: 0
 eval:
   inference_steps: ${agent.num_inference_steps}

@@ -14,13 +14,18 @@ from .proprio import StateEncoder
 from .rgb.build import build_rgb_encoder
 
 
-class RGBPointSceneEncoder(nn.Module):
+class RGBPointObservationEncoder(nn.Module):
     def __init__(
         self,
-        *, pc_dim: int, num_points: int, patch_config: dict, spatial_config: dict,
-        fps_random_config: dict | None, rgb_backbone_config: dict | None,
-        rgb_backbone_name: Literal["dino", "dinov3", "siglip"],
-        rgb_semantic_sampling: Literal["center", "group_mean"],
+        pc_dim: int = 3,
+        state_dim: int = 19,
+        num_points: int = 1024,
+        n_obs_steps: int = 2,
+        pc_encoder_config: dict | None = None,
+        fps_random_config: dict | None = None,
+        rgb_backbone_config: dict | None = None,
+        rgb_backbone_name: Literal["dino", "dinov3", "siglip"] = "dino",
+        rgb_semantic_sampling: Literal["center", "group_mean"] = "center",
     ) -> None:
         super().__init__()
         if rgb_backbone_name not in ("dino", "dinov3", "siglip"):
@@ -30,7 +35,14 @@ class RGBPointSceneEncoder(nn.Module):
         self.rgb_semantic_sampling = rgb_semantic_sampling
         self.num_points = num_points
         self.rgb_backbone_name = rgb_backbone_name
+        self.n_obs_steps = n_obs_steps
 
+        patch_config = dict(pc_encoder_config or {})
+        spatial_config = {
+            key: patch_config.pop(key)
+            for key in ("depth", "num_heads", "mlp_ratio", "rope_scale", "rope_base")
+            if key in patch_config
+        }
         fps_config = {
             "use_random": True, "use_random_start": True,
             "use_shuffle_output": False,
@@ -46,10 +58,16 @@ class RGBPointSceneEncoder(nn.Module):
         self.spatial_encoder = SpatialContextEncoder(
             channels=self.rgb_fusion.out_dim, **spatial_config,
         )
+        self.out_dim = self.spatial_encoder.out_dim
+        self.joint_encoder = StateEncoder(state_dim, self.out_dim)
+        self.token_type_embedding = nn.Parameter(torch.empty(1, 2, self.out_dim))
+        nn.init.normal_(self.token_type_embedding, std=0.02)
+        self.token_norm = nn.LayerNorm(self.out_dim)
 
     @property
     def effective_config(self) -> dict:
         return {
+            "pc_encoder_config": {**self.spatial_encoder.effective_config, **self.patch_encoder.effective_config},
             "fps_random_config": self.patch_encoder.fps_random_config,
             "rgb_backbone_name": self.rgb_backbone_name,
             "rgb_semantic_sampling": self.rgb_semantic_sampling,
@@ -58,7 +76,7 @@ class RGBPointSceneEncoder(nn.Module):
             },
         }
 
-    def encode_scene(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
         points = preprocess_point_cloud(
             obs["point_cloud"], self.num_points,
             self.patch_encoder.fps_random_config, training=self.training,
@@ -70,50 +88,7 @@ class RGBPointSceneEncoder(nn.Module):
             rgb_encoder=self.rgb_encoder, sampling=self.rgb_semantic_sampling,
         )
         tokens = self.rgb_fusion(patches["tokens"], image_grid, projection)
-        centers = patches["xyz"]
-        return self.spatial_encoder(tokens, centers), centers
-
-
-class RGBPointObservationEncoder(RGBPointSceneEncoder):
-    def __init__(
-        self,
-        pc_dim: int = 3,
-        state_dim: int = 19,
-        num_points: int = 1024,
-        n_obs_steps: int = 2,
-        pc_encoder_config: dict | None = None,
-        fps_random_config: dict | None = None,
-        rgb_backbone_config: dict | None = None,
-        rgb_backbone_name: Literal["dino", "dinov3", "siglip"] = "dino",
-        rgb_semantic_sampling: Literal["center", "group_mean"] = "center",
-    ) -> None:
-        patch_config = dict(pc_encoder_config or {})
-        spatial_config = {
-            key: patch_config.pop(key)
-            for key in ("depth", "num_heads", "mlp_ratio", "rope_scale", "rope_base")
-            if key in patch_config
-        }
-        super().__init__(
-            pc_dim=pc_dim, num_points=num_points, patch_config=patch_config, spatial_config=spatial_config,
-            fps_random_config=fps_random_config, rgb_backbone_name=rgb_backbone_name,
-            rgb_backbone_config=rgb_backbone_config, rgb_semantic_sampling=rgb_semantic_sampling,
-        )
-        self.n_obs_steps = n_obs_steps
-        self.out_dim = self.spatial_encoder.out_dim
-        self.joint_encoder = StateEncoder(state_dim, self.out_dim)
-        self.token_type_embedding = nn.Parameter(torch.empty(1, 2, self.out_dim))
-        nn.init.normal_(self.token_type_embedding, std=0.02)
-        self.token_norm = nn.LayerNorm(self.out_dim)
-
-    @property
-    def effective_config(self) -> dict:
-        return {
-            **super().effective_config,
-            "pc_encoder_config": {**self.spatial_encoder.effective_config, **self.patch_encoder.effective_config},
-        }
-
-    def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-        spatial, _ = self.encode_scene(obs)
+        spatial = self.spatial_encoder(tokens, patches["xyz"])
         joint = self.joint_encoder(obs["joint_state"]).unsqueeze(1)
         spatial = spatial + self.token_type_embedding[:, :1].to(spatial.dtype)
         joint = joint + self.token_type_embedding[:, 1:].to(joint.dtype)

@@ -25,14 +25,13 @@ class DP3Encoder(nn.Module):
         fps_random_config: dict | None = None,
     ) -> None:
         super().__init__()
-        encoder_cls: type[PointNet] | type[MultiStagePointNet]
+        self.pc_encoder: PointNet | MultiStagePointNet
         if encoder_type == "dp3":
-            encoder_cls = PointNet
+            self.pc_encoder = PointNet(input_channels=pc_dim, output_channels=pc_out_dim, pooling="max")
         elif encoder_type == "idp3":
-            encoder_cls = MultiStagePointNet
+            self.pc_encoder = MultiStagePointNet(input_channels=pc_dim, output_channels=pc_out_dim)
         else:
             raise ValueError(f"encoder_type must be 'dp3' or 'idp3', got {encoder_type!r}")
-        self.pc_encoder = encoder_cls(input_channels=pc_dim, output_channels=pc_out_dim)
         self.state_encoder = StateEncoder(state_dim, state_out_dim)
         self.state_key = state_key
         self.num_points = num_points
