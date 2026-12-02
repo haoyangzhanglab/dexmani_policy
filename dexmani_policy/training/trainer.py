@@ -12,7 +12,7 @@ from tqdm import tqdm
 
 from dexmani_policy.common.checkpoint import Checkpoint, load_checkpoint, policy_state_dict, save_checkpoint
 from dexmani_policy.common.config import positive_int
-from dexmani_policy.common.io_util import atomic_path, cleanup_on_exit
+from dexmani_policy.common.io_util import cleanup_on_exit
 from dexmani_policy.common.pytorch_util import dict_apply, set_seed
 from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
 from dexmani_policy.training import initialization
@@ -207,10 +207,9 @@ class PolicyTrainer:
             scheduler_state=self.scheduler.state_dict(),
             effective_config=cast(dict, OmegaConf.to_container(self.cfg, resolve=True)),
         )
-        checkpoint_path = save_checkpoint(self.checkpoint_dir / f"step_{global_step:08d}.pt", checkpoint)
-        with atomic_path(self.checkpoint_dir / "latest.pt") as temporary:
-            temporary.unlink()
-            temporary.symlink_to(checkpoint_path.name)
+        checkpoint_path = save_checkpoint(
+            self.checkpoint_dir / f"step_{global_step:08d}.pt", checkpoint, update_latest=True,
+        )
         print(f"Saved {checkpoint_path}")
 
     def log_step(self, group_metrics, pbar, *, lr, epoch, grad_norm):

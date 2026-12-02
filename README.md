@@ -31,6 +31,7 @@ bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episod
 ```
 
 新实验使用新的 `RUN` 目录。要沿用原数据和训练进度，在 `policy` 环境运行 `python -m dexmani_policy.training.resume --run "$RUN"`。
+续训可用 `--total-steps` 调整总步数。每次启动训练时，`RUN/config.yaml` 记录本次实际采用的配置，每个 checkpoint 的 `effective_config` 记录保存该步时的配置。
 
 ### DexJoCo
 

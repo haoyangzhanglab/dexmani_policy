@@ -3,6 +3,11 @@ task_name: pick_apple_messy
 zarr_path: robot_data/dexmani_sim/${task_name}.zarr
 normalization:
   point_cloud: limits
+model:
+  ema_target_epoch: 300  # 从 epoch 0 计数，达到该轮时 teacher 停止更新。
+  invariance_weight: 25.0
+  variance_weight: 25.0
+  covariance_weight: 1.0
 dataset:
   _target_: dexmani_policy.datasets.pretrain.afro.AFROPretrainDataset
   zarr_path: ${zarr_path}
@@ -30,6 +35,7 @@ training:
   lr_warmup_steps: 5
   val_every_epochs: 200
   save_every_epochs: 20
+  keep_epoch_checkpoints: false
   loop:
     gradient_accumulation_steps: 1
     log_interval_steps: 100

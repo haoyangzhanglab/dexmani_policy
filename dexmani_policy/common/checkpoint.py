@@ -15,13 +15,17 @@ class Checkpoint:
     ema_model_state: dict[str, Any] | None = None
 
 
-def save_checkpoint(path: str | Path, checkpoint: Checkpoint) -> Path:
+def save_checkpoint(path: str | Path, checkpoint: Checkpoint, *, update_latest: bool = False) -> Path:
     import torch
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with atomic_path(path) as temporary:
         torch.save(vars(checkpoint), temporary)
+    if update_latest:
+        with atomic_path(path.with_name("latest.pt")) as temporary:
+            temporary.unlink()
+            temporary.symlink_to(path.name)
     return path
 
 

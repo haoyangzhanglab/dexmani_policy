@@ -142,6 +142,7 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
     positive_int(cfg.training.loop.log_interval_steps, "training.loop.log_interval_steps")
     num_epochs = positive_int(cfg.training.num_epochs, "training.num_epochs")
     save_every = positive_int(cfg.training.save_every_epochs, "training.save_every_epochs")
+    keep_epochs = cfg.training.get("keep_epoch_checkpoints", False)
     positive_int(cfg.training.loop.gradient_accumulation_steps, "training.loop.gradient_accumulation_steps")
 
     set_seed(cfg.training.seed + step)
@@ -246,7 +247,9 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
                             scheduler_state=scheduler.state_dict(),
                             effective_config=cast(dict, OmegaConf.to_container(cfg, resolve=True)),
                         )
-                        save_checkpoint(logger.output_dir / "checkpoints/latest.pt", saved)
+                        numbered = keep_epochs and (periodic or step == total)
+                        filename = f"epoch_{epoch:04d}.pt" if numbered else "latest.pt"
+                        save_checkpoint(logger.output_dir / "checkpoints" / filename, saved, update_latest=numbered)
                     if should_stop:
                         break
                 if should_stop:

@@ -36,9 +36,8 @@ class ExperimentLogger:
                     dir=str(self.output_dir), id=uuid.uuid4().hex, resume="never", **wandb_cfg
                 )
                 resources.enter_context(cleanup_on_exit(self.wandb_run.finish))
-            if resume_step is None:
-                with atomic_path(self.output_dir / "config.yaml") as temporary:
-                    OmegaConf.save(cfg, temporary, resolve=True)
+            with atomic_path(self.output_dir / "config.yaml") as temporary:
+                OmegaConf.save(cfg, temporary, resolve=True)
             if self.wandb_run is not None:
                 self.wandb_run.config.update(OmegaConf.to_container(cfg, resolve=True))
             self._resources = resources.pop_all()

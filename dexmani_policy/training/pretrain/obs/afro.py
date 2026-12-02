@@ -1,5 +1,7 @@
 # AFRO: KolaKivy/AFRO@283024a49e2c14bc030debf15383a4e7ee73836d.
 
+import math
+
 import torch
 from diffusers.schedulers.scheduling_ddim import DDIMScheduler
 from torch import nn
@@ -14,7 +16,7 @@ from dexmani_policy.agents.obs_encoder.pointcloud.pointnet import PointNet
 from dexmani_policy.common.normalizer import LinearNormalizer, normalization_feature_shapes
 
 
-def vicreg_loss(prediction, target):
+def vicreg_loss(prediction, target, invariance_weight=25.0, variance_weight=25.0, covariance_weight=1.0):
     with torch.autocast(device_type=prediction.device.type, enabled=False):
         prediction, target = prediction.float(), target.float()
         invariance = F.mse_loss(prediction, target)
@@ -27,7 +29,8 @@ def vicreg_loss(prediction, target):
             if n > 1:
                 cov = value.T @ value / (n - 1.0)
                 covariance = covariance + (cov.square().sum() - cov.diagonal().square().sum()) / dim
-        return 25 * invariance + 25 * variance + covariance, invariance, variance, covariance
+        loss = invariance_weight * invariance + variance_weight * variance + covariance_weight * covariance
+        return loss, invariance, variance, covariance
 
 
 class DynamicsBlock(nn.Module):
@@ -107,8 +110,13 @@ class ForwardDynamics(nn.Module):
 
 
 class AFRO(nn.Module):
-    def __init__(self, normalization):
+    def __init__(self, normalization, *, ema_target_epoch=300, invariance_weight=25.0, variance_weight=25.0,
+                 covariance_weight=1.0):
         super().__init__()
+        self.loss_weights = (invariance_weight, variance_weight, covariance_weight)
+        if any(not math.isfinite(w) or w < 0 for w in self.loss_weights) or not any(self.loss_weights):
+            raise ValueError("VICReg weights must be finite, nonnegative, and at least one positive")
+        self.ema_target_epoch = ema_target_epoch
         self.encoder = PointNet(3, 64, pooling="max")
         self.teacher = PointNet(3, 64, pooling="max")
         self.teacher.requires_grad_(False)
@@ -147,19 +155,22 @@ class AFRO(nn.Module):
 
         # VICReg statistics remain separate for the two prediction directions.
         losses, metrics = [], {}
-        for name, prediction, target in zip(("forward", "reverse"), predictions, targets):
-            loss, inv, var, cov = vicreg_loss(prediction, target)
+        for name, prediction, target, source in zip(("forward", "reverse"), predictions, targets, current.chunk(2)):
+            loss, inv, var, cov = vicreg_loss(prediction, target, *self.loss_weights)
             losses.append(loss)
             metrics.update({
                 f"{name}_{key}": value.detach()
                 for key, value in zip(("invariance", "variance", "covariance"), (inv, var, cov))
             })
+            metrics[f"{name}_persistence_mse"] = F.mse_loss(source.detach(), target)
         loss = losses[0] + losses[1]
         return loss, {"loss": loss.detach(), **metrics}
 
     @torch.no_grad()
     def update_teacher(self, epoch):
-        momentum = 0.996 + 0.004 * min(epoch, 300) / 300
+        if epoch >= self.ema_target_epoch:
+            return
+        momentum = 0.996 + 0.004 * epoch / self.ema_target_epoch
         for target, online in zip(self.teacher.parameters(), self.encoder.parameters()):
             target.mul_(momentum).add_(online, alpha=1 - momentum)
 
@@ -171,7 +182,8 @@ def main(argv=None):
         if cfg.training.loop.gradient_accumulation_steps != 1:
             raise ValueError("AFRO VICReg requires accumulation=1")
         train(
-            cfg, lambda _dataset: AFRO(cfg.normalization), checkpoint=checkpoint, max_updates=max_updates,
+            cfg, lambda _dataset: AFRO(cfg.normalization, **cfg.model),
+            checkpoint=checkpoint, max_updates=max_updates,
             before_optimizer_step=AFRO.update_teacher,
         )
 
