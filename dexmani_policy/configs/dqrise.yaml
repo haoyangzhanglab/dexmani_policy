@@ -2,7 +2,7 @@ defaults:
   - common
   - _self_
 
-# DQ-RISE：共享 RGB–point observation，flow 预测 7 维手臂关节和 1 维连续码本索引。
+# flow 联合预测 7 维手臂关节和 1 个 PC1 手型编号。
 
 policy_name: dqrise
 
@@ -12,7 +12,7 @@ n_action_steps: 8
 
 initialization:
   rgb: data/pretrained/dinov2-small
-  codebook: null  # 新训练提供有序姿态表及其 hand affine。
+  codebook: null  # 从头训练时指定固定码本。加载已有策略时使用其内嵌码本。
 
 normalization:
   point_cloud: identity

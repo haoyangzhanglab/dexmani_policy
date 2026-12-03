@@ -5,13 +5,20 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+from copy import deepcopy
 from math import isfinite
+from shutil import copyfile
 
 import torch
 from omegaconf import OmegaConf
-from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
+from torch import Tensor
+from torch.utils.data import BatchSampler, DataLoader, RandomSampler, TensorDataset
 
-from dexmani_policy.agents.hand_prior.codebook import codebook_distances
+from dexmani_policy.agents.hand_prior.codebook import (
+    XHAND_EXPORT,
+    codebook_distances,
+    validate_codebook_export,
+)
 from dexmani_policy.agents.hand_prior.vqvae import HandVQVAE
 from dexmani_policy.common.config import positive_int
 from dexmani_policy.common.io_util import atomic_path
@@ -20,10 +27,18 @@ from dexmani_policy.common.pytorch_util import set_seed
 from dexmani_policy.datasets.episode_store import EpisodeStore
 from dexmani_policy.datasets.pretrain.hand import load_hand_array
 from dexmani_policy.datasets.split import format_split_summary, split_episodes
-from dexmani_policy.training.config import check_fresh_output, load_config, normalize_output_dir
+from dexmani_policy.training.config import (
+    check_fresh_output,
+    load_config,
+    normalize_output_dir,
+)
 from dexmani_policy.training.data import record_training_data
 from dexmani_policy.training.optimization import build_scheduler, clip_gradients
-from dexmani_policy.training.pretrain.hand_prior.codebook import build_hand_prototypes, export_codebook
+from dexmani_policy.training.pretrain.hand_prior.codebook import (
+    build_hand_prototypes,
+    export_codebook,
+    ordered_hand_poses,
+)
 from dexmani_policy.training.runtime import lock_run_directory
 
 logger = logging.getLogger(__name__)
@@ -34,16 +49,20 @@ def codebook_chunk_size(num_codes: int) -> int:
     return min(4096, max(1, (16 * 1024 * 1024) // (num_codes * 4)))
 
 
-def prepare_hand_data(cfg):
+def prepare_hand_data(cfg) -> tuple[Tensor, Tensor | None, LinearNormalizer]:
     buffer = EpisodeStore(cfg.dataset.zarr_path, keys=["action"])
+    if buffer.attrs["task_name"] != cfg.task_name:
+        raise ValueError(f"VQ dataset task {buffer.attrs['task_name']!r} differs from {cfg.task_name!r}")
     train, val = split_episodes(
         buffer.episode_groups, seed=cfg.dataset.seed,
-        val_episodes=cfg.dataset.val_episodes, max_train_episodes=cfg.dataset.max_train_episodes,
+        val_episodes=cfg.dataset.val_episodes,
+        max_train_episodes=cfg.dataset.max_train_episodes,
+        val_after_train=True,
     )
     record_training_data(cfg, buffer, train, val)
 
-    train_hand = load_hand_array(buffer, train)
-    val_hand = load_hand_array(buffer, val) if val.any() else None
+    train_hand = torch.from_numpy(load_hand_array(buffer, train))
+    val_hand = torch.from_numpy(load_hand_array(buffer, val)) if val.any() else None
     normalizer = LinearNormalizer()
     normalizer.fit_field(
         "hand", (train_hand[start:start + 8192] for start in range(0, len(train_hand), 8192)),
@@ -52,65 +71,68 @@ def prepare_hand_data(cfg):
         "VQ %s; train frames=%d", format_split_summary(buffer, train, val), len(train_hand),
     )
     logger.info("Hand normalization: fitted from train episodes only")
-    train_hand = normalizer["hand"].normalize(train_hand)
-    if val_hand is not None:
-        val_hand = normalizer["hand"].normalize(val_hand)
     return train_hand, val_hand, normalizer
 
 
-def hand_batches(hand, batch_size, device, *, shuffle=False, generator=None):
-    sampler = RandomSampler(hand, generator=generator) if shuffle else SequentialSampler(hand)
-    # Treat each list of indices as one tensor lookup and bypass per-row collation.
-    return DataLoader(
-        hand, batch_size=None, sampler=BatchSampler(sampler, batch_size, drop_last=False),
-        pin_memory=device.type == "cuda", generator=generator,
-    )
-
-
 @torch.no_grad()
-def evaluate_vq(vqvae, loader, device) -> float:
-    """Evaluate a fixed model's runtime lookup error."""
-    prototypes = build_hand_prototypes(vqvae)
-    lookup_sum = torch.zeros((), device=device, dtype=torch.float64)
-    count = 0
-    for batch in loader:
-        batch = batch.to(device, non_blocking=True)
-        count += batch.shape[0]
+def evaluate_vq(vqvae: HandVQVAE, targets: Tensor, hand_bounds: Tensor, batch_size: int) -> dict[str, float]:
+    """Measure reconstruction and the official equal-weight table in normalized units."""
+    prototypes = build_hand_prototypes(vqvae, hand_bounds)
+    lookup_sum = prototypes.new_zeros((), dtype=torch.float64)
+    recon_sum = torch.zeros_like(lookup_sum)
+    for batch in targets.split(min(batch_size, codebook_chunk_size(len(prototypes)))):
+        batch = batch.to(prototypes.device)
+        _, _, recon_mse = vqvae(batch)
+        recon_sum += recon_mse.double() * batch.shape[0]
         distances = codebook_distances(batch, prototypes)
         lookup_sum += distances.amin(-1).double().square().sum()
-    lookup_mse = float(lookup_sum / (count * vqvae.hand_dim))
-    if not isfinite(lookup_mse):
-        raise FloatingPointError("Non-finite lookup_mse during VQ evaluation")
-    return lookup_mse
+    metrics = {
+        "val_recon_mse": float(recon_sum / len(targets)),
+        "val_lookup_mse": float(lookup_sum / targets.numel()),
+    }
+    if not all(isfinite(value) for value in metrics.values()):
+        raise FloatingPointError(f"Non-finite VQ evaluation: {metrics}")
+    return metrics
+
+
+def score_xhand_table(poses: Tensor, targets: Tensor) -> dict[str, float]:
+    batches = targets.split(codebook_chunk_size(len(poses)))
+    indices = torch.cat([codebook_distances(batch, poses).argmin(1) for batch in batches])
+    mae = (targets - poses[indices]).abs().mean().item()
+    return {"val_mae_rad": mae, "val_used_codes": indices.unique().numel()}
 
 
 def train(cfg):
     recipe = cfg.vq_vae
-    hand_dim = 12
     for name in ("num_epochs", "batch_size", "save_epochs"):
         positive_int(recipe[name], name)
     if not 0 <= recipe.max_grad_norm < float("inf") or recipe.warmup_steps < 0:
         raise ValueError("max_grad_norm and warmup_steps must be finite/nonnegative")
+    export = validate_codebook_export(recipe.codebook_export)
+    selecting = export == XHAND_EXPORT
+    if selecting and not cfg.dataset.val_episodes:
+        raise ValueError("XHand table selection requires held-out source demonstrations")
     output_dir = normalize_output_dir(cfg)
     check_fresh_output(output_dir, "codebook.npz")
     device = torch.device(recipe.device)
     set_seed(recipe.seed)
     torch.backends.cudnn.deterministic = False
     torch.backends.cudnn.benchmark = True
-    train_norm, val_norm, normalizer = prepare_hand_data(cfg)
+    train_hand, val_targets, normalizer = prepare_hand_data(cfg)
+    hand_affine = normalizer["hand"]
+    train_norm = hand_affine.normalize(train_hand)
+    hand_bounds = torch.stack(torch.aminmax(train_norm, dim=0)).to(device)
     checkpoint_dir = output_dir / "checkpoints"
     checkpoint_dir.mkdir(parents=True)
     logger.info("VQ run: %s", output_dir)
     OmegaConf.save(cfg, output_dir / "config.yaml", resolve=True)
-    train_loader = hand_batches(train_norm, recipe.batch_size, device, shuffle=True)
-    val_loader = None
-    if val_norm is not None:
-        val_loader = hand_batches(
-            val_norm, codebook_chunk_size(recipe.codebook_size ** recipe.num_groups), device,
-            generator=torch.Generator().manual_seed(recipe.seed),
-        )
+    # Index whole batches in the tensor. Drop the partial batch unless it is the only one.
+    batches = BatchSampler(RandomSampler(train_norm), recipe.batch_size, drop_last=len(train_norm) >= recipe.batch_size)
+    train_loader = DataLoader(TensorDataset(train_norm), batch_size=None, sampler=batches, pin_memory=device.type == "cuda")
+    if val_targets is not None and not selecting:
+        val_targets = hand_affine.normalize(val_targets)
     vqvae = HandVQVAE(
-        hand_dim=hand_dim,
+        hand_dim=train_norm.shape[1],
         latent_dim=recipe.latent_dim,
         hidden_dim=recipe.hidden_dim,
         num_groups=recipe.num_groups,
@@ -133,12 +155,14 @@ def train(cfg):
         optimizer, "cosine", num_warmup_steps=recipe.warmup_steps, num_training_steps=total_steps
     )
 
-    checkpoint_path = checkpoint_dir / "last.pt"
+    last_path = checkpoint_dir / "last.pt"
+    best_path = checkpoint_dir / "best_export.pt"
+    best_mae = float("inf")
     for epoch in range(1, recipe.num_epochs + 1):
         vqvae.train()
         sums = torch.zeros(3, device=device, dtype=torch.float64)
         train_count = 0
-        for batch in train_loader:
+        for (batch,) in train_loader:
             batch = batch.to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
             recon_loss, commitment_loss, recon_mse = vqvae(batch)
@@ -167,8 +191,18 @@ def train(cfg):
             "train_total": train_total,
             "lr": lr,
         }
-        if val_loader is not None:
-            metrics["val_lookup_mse"] = evaluate_vq(vqvae, val_loader, device)
+        snapshot = epoch % recipe.save_epochs == 0 or epoch == recipe.num_epochs
+        if val_targets is not None:
+            vqvae.eval()
+            if not selecting:
+                metrics.update(evaluate_vq(vqvae, val_targets, hand_bounds, recipe.batch_size))
+            elif snapshot:
+                # Score the same CPU-decoded prototypes that the policy will receive.
+                poses = ordered_hand_poses(
+                    deepcopy(vqvae).cpu(), hand_bounds.cpu(), hand_affine.scale, hand_affine.offset,
+                    use_learned_weights=True,
+                )
+                metrics.update(score_xhand_table(poses, val_targets))
         logger.info(
             "epoch %4d | lr %.2e | train recon %.5f commitment %.5f recon_mse %.5f",
             epoch,
@@ -177,26 +211,39 @@ def train(cfg):
             metrics["train_vq"],
             metrics["train_mse"],
         )
-        if val_loader is not None:
-            logger.info("val_lookup_mse %.7f", metrics["val_lookup_mse"])
+        if "val_lookup_mse" in metrics:
+            logger.info(
+                "val_recon_mse %.7f | val_lookup_mse %.7f", metrics["val_recon_mse"], metrics["val_lookup_mse"],
+            )
         with (output_dir / "metrics.jsonl").open("a", encoding="utf-8") as file:
             file.write(json.dumps({"epoch": epoch, **metrics}, allow_nan=False) + "\n")
 
-        if epoch % recipe.save_epochs == 0 or epoch == recipe.num_epochs:
+        if snapshot:
+            path = last_path if epoch == recipe.num_epochs else checkpoint_dir / f"epoch_{epoch:04d}.pt"
             payload = {
                 "epoch": int(epoch),
                 "model_state_dict": vqvae.state_dict(),
                 "normalizer_state_dict": normalizer.state_dict(),
                 "model_config": vqvae.model_config,
+                "codebook_export": export,
+                "hand_bounds": hand_bounds.cpu(),
+                "task_name": cfg.task_name,
+                "training_data": OmegaConf.to_container(cfg.training_data, resolve=True),
                 "metrics": metrics,
             }
-            with atomic_path(checkpoint_path) as temporary:
+            with atomic_path(path) as temporary:
                 torch.save(payload, temporary)
-            logger.info("checkpoint saved: %s", checkpoint_path)
+            logger.info("checkpoint saved: %s", path)
+            if selecting and metrics["val_mae_rad"] < best_mae:
+                best_mae = metrics["val_mae_rad"]
+                with atomic_path(best_path) as temporary:
+                    copyfile(path, temporary)
+                logger.info("best XHand table: epoch %d, validation MAE %.5f rad", epoch, best_mae)
 
     codebook_path = output_dir / "codebook.npz"
-    export_codebook(checkpoint_path, codebook_path, device="cpu")
-    print(f"Saved final codebook: {codebook_path}")
+    source = best_path if selecting else last_path
+    export_codebook(source, codebook_path)
+    print(f"Saved {codebook_path} from {source.name}")
 
 
 def main():

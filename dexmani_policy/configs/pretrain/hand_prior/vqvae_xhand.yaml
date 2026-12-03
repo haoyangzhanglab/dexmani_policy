@@ -1,0 +1,16 @@
+# @package _global_
+defaults:
+  - vqvae
+  - _self_
+
+dataset:
+  val_episodes: 10
+
+vq_vae:
+  seed: 42
+  num_layers: 3
+  hidden_dim: 128
+  latent_dim: 32
+  codebook_export: xhand_learned_rvq_pc1
+  num_epochs: 600
+  save_epochs: 50
