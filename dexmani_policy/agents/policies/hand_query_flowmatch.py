@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from dexmani_policy.agents.action_decoders.backbones.ditx import DiTX
-from dexmani_policy.agents.action_decoders.backbones.factorized_action_io import FactorizedActionIO
+from dexmani_policy.agents.action_decoders.backbones.factorized_action_io import (
+    FactorizedActionIO,
+)
 from dexmani_policy.agents.action_decoders.flow import RectifiedFlow
-from dexmani_policy.agents.obs_encoder.hand_query import GeometryAwareHandQueryObservationEncoder
+from dexmani_policy.agents.obs_encoder.hand_query import (
+    GeometryAwareHandQueryObservationEncoder,
+)
 from dexmani_policy.agents.policies.base import Policy
 
 
@@ -29,7 +35,7 @@ class HandQueryFlowMatch(Policy):
         hand_position_num_bands: int = 4,
         hand_position_scale: float = 0.10,
         tactile_hidden_dim: int = 64,
-        tactile_force_scale: tuple[float, float, float] = (1.0, 1.0, 1.0),
+        tactile_force_scale: Sequence[float] = (1.0, 1.0, 1.0),
         tactile_residual_scale: float = 0.1,
         geometry_num_heads: int = 8,
         geometry_num_bands: int = 4,

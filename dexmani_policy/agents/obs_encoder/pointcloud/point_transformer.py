@@ -62,10 +62,10 @@ class LocalPatchEncoder(nn.Module):
         local_hidden_dim: int = 32,
     ) -> None:
         super().__init__()
-        self.effective_config = dict(
-            channels=channels, num_patches=num_patches, group_size=group_size,
-            geometry_scale=geometry_scale, local_hidden_dim=local_hidden_dim,
-        )
+        self.effective_config = {
+            "channels": channels, "num_patches": num_patches, "group_size": group_size,
+            "geometry_scale": geometry_scale, "local_hidden_dim": local_hidden_dim,
+        }
         if input_channels not in (3, 6):
             raise ValueError("input_channels must be 3 (XYZ) or 6 (XYZRGB)")
         sizes = (channels, num_patches, group_size, local_hidden_dim)
@@ -149,10 +149,10 @@ class SpatialContextEncoder(nn.Module):
         mlp_ratio: float = 2.0, rope_scale: float = 0.05, rope_base: float = 100.0,
     ) -> None:
         super().__init__()
-        self.effective_config = dict(
-            channels=channels, depth=depth, num_heads=num_heads,
-            mlp_ratio=mlp_ratio, rope_scale=rope_scale, rope_base=rope_base,
-        )
+        self.effective_config = {
+            "channels": channels, "depth": depth, "num_heads": num_heads,
+            "mlp_ratio": mlp_ratio, "rope_scale": rope_scale, "rope_base": rope_base,
+        }
         if any(type(value) is not int or value <= 0 for value in (channels, depth, num_heads)):
             raise ValueError("sizes must be positive integers")
         if channels % num_heads:
@@ -166,21 +166,19 @@ class SpatialContextEncoder(nn.Module):
         ])
         self.norm = nn.LayerNorm(channels)
 
-    def forward_features(
-        self, tokens: torch.Tensor, xyz: torch.Tensor,
-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
+    def forward_layers(
+        self, tokens: torch.Tensor, xyz: torch.Tensor, *, include_intermediate: bool = True,
+    ) -> tuple[torch.Tensor, ...]:
         cos, sin = self.rope(xyz)
         features = []
         for block in self.blocks:
+            if include_intermediate:
+                features.append(self.norm(tokens))
             tokens = block(tokens, cos, sin)
-            features.append(self.norm(tokens))
-        return features[-1], tuple(features)
+        return (*features, self.norm(tokens))
 
     def forward(self, tokens: torch.Tensor, xyz: torch.Tensor) -> torch.Tensor:
-        cos, sin = self.rope(xyz)
-        for block in self.blocks:
-            tokens = block(tokens, cos, sin)
-        return self.norm(tokens)
+        return self.forward_layers(tokens, xyz, include_intermediate=False)[-1]
 
 
 class PointTransformerEncoder(nn.Module):
@@ -221,18 +219,11 @@ class PointTransformerEncoder(nn.Module):
     def fps_random_config(self) -> dict:
         return self.patch_encoder.fps_random_config
 
-    def forward_features(self, pointcloud: torch.Tensor) -> dict[str, torch.Tensor | tuple[torch.Tensor, ...]]:
+    def forward_features(self, pointcloud: torch.Tensor) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
+        """Return normalized patch and block features in order, with their shared XYZ centers."""
         patches = self.patch_encoder(pointcloud)
-        tokens, layer_features = self.spatial_encoder.forward_features(
-            patches["tokens"], patches["xyz"],
-        )
-        patch_features = self.spatial_encoder.norm(patches["tokens"])
-        return {
-            "tokens": tokens,
-            "xyz": patches["xyz"],
-            "features": (patch_features, *layer_features),
-            "neighbor_idx": patches["neighbor_idx"],
-        }
+        xyz = patches["xyz"]
+        return self.spatial_encoder.forward_layers(patches["tokens"], xyz), xyz
 
     def forward(self, pointcloud: torch.Tensor) -> torch.Tensor:
         patches = self.patch_encoder(pointcloud)

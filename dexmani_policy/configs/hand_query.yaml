@@ -20,7 +20,6 @@ dataloader:
 
 dataset:
   _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
-  pc_dim: 3
   sensor_modalities: [point_cloud, eef_pose, fingertip_xyz, finger_tactile_force]
   augmentation_cfg: null
 

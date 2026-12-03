@@ -1,7 +1,0 @@
-# @package _global_
-defaults:
-  - dexjoco_env
-  - _self_
-
-agent:
-  clip_sample: false

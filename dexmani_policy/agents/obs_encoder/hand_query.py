@@ -11,18 +11,17 @@ from torch import nn
 
 from dexmani_policy.agents.modules import build_mlp
 from dexmani_policy.agents.obs_encoder.pointcloud.ops import preprocess_point_cloud
-from dexmani_policy.agents.obs_encoder.pointcloud.point_transformer import PointTransformerEncoder
+from dexmani_policy.agents.obs_encoder.pointcloud.point_transformer import (
+    PointTransformerEncoder,
+)
+from dexmani_policy.common.config import positive_float, positive_int
 
 
 class FourierPositionEncoding(nn.Module):
     def __init__(self, num_bands: int = 4, scale: float = 0.10) -> None:
         super().__init__()
-        if type(num_bands) is not int or num_bands <= 0:
-            raise ValueError("num_bands must be a positive integer")
-        if not math.isfinite(scale) or scale <= 0:
-            raise ValueError("scale must be finite and positive")
-        self.num_bands = num_bands
-        self.scale = float(scale)
+        positive_int(num_bands, "num_bands")
+        self.scale = positive_float(scale, "scale")
         self.register_buffer(
             "frequencies",
             2.0 ** torch.arange(num_bands, dtype=torch.float32),
@@ -32,11 +31,7 @@ class FourierPositionEncoding(nn.Module):
 
     def forward(self, xyz: torch.Tensor) -> torch.Tensor:
         xyz = xyz.float()
-        angles = (
-            xyz.unsqueeze(-1)
-            * self.frequencies.to(device=xyz.device)
-            * (math.pi / self.scale)
-        )
+        angles = xyz.unsqueeze(-1) * self.frequencies * (math.pi / self.scale)
         return torch.cat(
             (xyz, angles.sin().flatten(-2), angles.cos().flatten(-2)),
             dim=-1,
@@ -70,7 +65,6 @@ class HandKinematicQueryEncoder(nn.Module):
         self.finger_embedding = nn.Embedding(self.num_queries, channels)
         input_dim = 2 * self.position_encoding.out_dim + 2 * channels
         self.query_encoder = build_mlp([input_dim, channels, channels], activate_last=True)
-        self.out_dim = channels
 
     def forward(
         self,
@@ -87,21 +81,16 @@ class HandKinematicQueryEncoder(nn.Module):
         wrist_xyz = eef_pose[:, :3].float()
         wrist_rot6d = eef_pose[:, 3:9].float()
         fingertips = fingertip_xyz.float()
-        rotation = rotation_6d_to_matrix(wrist_rot6d)
-
-        # Row-vector form of R^T (p_finger - p_wrist).
-        relative_fingertips = torch.matmul(fingertips - wrist_xyz.unsqueeze(1), rotation)
         keypoints_xyz = torch.cat((wrist_xyz.unsqueeze(1), fingertips), dim=1)
-        relative_xyz = torch.cat(
-            (torch.zeros_like(wrist_xyz).unsqueeze(1), relative_fingertips),
-            dim=1,
-        )
+        # Keep metric offsets in FP32 before applying the high-frequency Fourier bands.
+        with torch.autocast(device_type=wrist_xyz.device.type, enabled=False):
+            rotation = rotation_6d_to_matrix(wrist_rot6d)
+            relative_xyz = (keypoints_xyz - wrist_xyz.unsqueeze(1)) @ rotation
 
         absolute_features = self.position_encoding(keypoints_xyz)
         relative_features = self.position_encoding(relative_xyz)
         orientation = self.orientation_encoder(wrist_rot6d).unsqueeze(1).expand(-1, self.num_queries, -1)
-        finger_ids = torch.arange(self.num_queries, device=eef_pose.device)
-        finger_features = self.finger_embedding(finger_ids).unsqueeze(0).expand(eef_pose.shape[0], -1, -1)
+        finger_features = self.finger_embedding.weight.expand(eef_pose.shape[0], -1, -1)
 
         queries = self.query_encoder(
             torch.cat(
@@ -150,11 +139,11 @@ class PerFingerForceGate(nn.Module):
                 f"finger_tactile_force must have shape [B,5,3], got {tuple(fingertip_force.shape)}"
             )
 
-        force = fingertip_force.float() / self.force_scale.to(fingertip_force.device)
+        force = fingertip_force.float() / self.force_scale
         force_tokens = self.force_encoder(force.to(self.force_encoder[0].weight.dtype))
-        finger_ids = self.finger_embedding.weight.to(force_tokens.dtype).unsqueeze(0)
+        finger_embedding = self.finger_embedding.weight.to(force_tokens.dtype)
         gate_input = torch.cat(
-            (hand_queries[:, 1:].to(force_tokens.dtype), force_tokens + finger_ids),
+            (hand_queries[:, 1:].to(force_tokens.dtype), force_tokens + finger_embedding),
             dim=-1,
         )
         gate = torch.sigmoid(self.gate(gate_input))
@@ -180,12 +169,10 @@ class GeometryAwareCrossAttention(nn.Module):
         geometry_hidden_dim: int = 64,
     ) -> None:
         super().__init__()
+        self.num_heads = positive_int(num_heads, "geometry_num_heads")
         if channels % num_heads:
             raise ValueError("channels must be divisible by num_heads")
-        self.channels = channels
-        self.num_heads = num_heads
         self.head_dim = channels // num_heads
-        self.num_scene_features = num_scene_features
 
         fused_dim = channels * num_scene_features
         self.scene_feature_fusion = nn.Sequential(
@@ -219,23 +206,18 @@ class GeometryAwareCrossAttention(nn.Module):
         self,
         hand_queries: torch.Tensor,
         hand_xyz: torch.Tensor,
-        scene_features: Sequence[torch.Tensor],
+        scene_features: tuple[torch.Tensor, ...],
         scene_xyz: torch.Tensor,
     ) -> torch.Tensor:
-        if len(scene_features) != self.num_scene_features:
-            raise ValueError(
-                f"Expected {self.num_scene_features} scene feature levels, got {len(scene_features)}"
-            )
-        scene_tokens = self.scene_feature_fusion(torch.cat(tuple(scene_features), dim=-1))
-        batch, num_queries, _ = hand_queries.shape
-        num_scene_points = scene_tokens.shape[1]
+        scene_tokens = self.scene_feature_fusion(torch.cat(scene_features, dim=-1))
 
         query = self.query_projection(self.query_norm(hand_queries))
         key = self.key_projection(self.key_norm(scene_tokens))
         value = self.value_projection(scene_tokens)
-        query = query.reshape(batch, num_queries, self.num_heads, self.head_dim).transpose(1, 2)
-        key = key.reshape(batch, num_scene_points, self.num_heads, self.head_dim).transpose(1, 2)
-        value = value.reshape(batch, num_scene_points, self.num_heads, self.head_dim).transpose(1, 2)
+        heads = (self.num_heads, self.head_dim)
+        query = query.unflatten(-1, heads).transpose(1, 2)
+        key = key.unflatten(-1, heads).transpose(1, 2)
+        value = value.unflatten(-1, heads).transpose(1, 2)
 
         relative_xyz = scene_xyz.unsqueeze(1) - hand_xyz.unsqueeze(2)
         relative_features = self.geometry_encoding(relative_xyz)
@@ -248,7 +230,7 @@ class GeometryAwareCrossAttention(nn.Module):
             value,
             attn_mask=attention_bias.to(query.dtype),
         )
-        update = update.transpose(1, 2).reshape(batch, num_queries, self.channels)
+        update = update.transpose(1, 2).flatten(2)
 
         hand_queries = self.output_norm(hand_queries + self.output_projection(update))
         return hand_queries + self.ffn(self.ffn_norm(hand_queries))
@@ -275,26 +257,19 @@ class GeometryAwareHandQueryObservationEncoder(nn.Module):
         geometry_hidden_dim: int = 64,
     ) -> None:
         super().__init__()
-        if pc_dim not in (3, 6):
-            raise ValueError("pc_dim must be 3 (XYZ) or 6 (XYZRGB)")
-        if type(num_points) is not int or num_points <= 0:
-            raise ValueError("num_points must be a positive integer")
-        if type(n_obs_steps) is not int or n_obs_steps <= 0:
-            raise ValueError("n_obs_steps must be a positive integer")
-
-        self.pc_dim = pc_dim
-        self.num_points = num_points
-        self.n_obs_steps = n_obs_steps
+        self.num_points = positive_int(num_points, "num_points")
+        self.n_obs_steps = positive_int(n_obs_steps, "n_obs_steps")
         fps_config = {
             "use_random": True,
             "use_random_start": True,
             "use_shuffle_output": False,
             **(fps_random_config or {}),
         }
+        pc_config = {"depth": 4, **(pc_encoder_config or {})}
         self.scene_encoder = PointTransformerEncoder(
             input_channels=pc_dim,
             fps_random_config=fps_config,
-            **(pc_encoder_config or {}),
+            **pc_config,
         )
         channels = self.scene_encoder.out_dim
         num_scene_features = len(self.scene_encoder.spatial_encoder.blocks) + 1
@@ -320,23 +295,21 @@ class GeometryAwareHandQueryObservationEncoder(nn.Module):
         )
         self.out_dim = channels
 
-    @property
-    def effective_config(self) -> dict:
-        return {
-            "pc_dim": self.pc_dim,
+        self.effective_config = {
+            "pc_dim": pc_dim,
             "num_points": self.num_points,
             "n_obs_steps": self.n_obs_steps,
             "pc_encoder_config": self.scene_encoder.effective_config,
             "fps_random_config": self.scene_encoder.fps_random_config,
-            "hand_position_num_bands": self.hand_encoder.position_encoding.num_bands,
-            "hand_position_scale": self.hand_encoder.position_encoding.scale,
-            "tactile_hidden_dim": self.tactile_gate.force_encoder[0].out_features,
-            "tactile_force_scale": self.tactile_gate.force_scale.tolist(),
-            "tactile_residual_scale": float(self.tactile_gate.residual_scale.detach()),
-            "geometry_num_heads": self.geometry_attention.num_heads,
-            "geometry_num_bands": self.geometry_attention.geometry_encoding.num_bands,
-            "geometry_scale": self.geometry_attention.geometry_encoding.scale,
-            "geometry_hidden_dim": self.geometry_attention.geometry_bias[0].out_features,
+            "hand_position_num_bands": hand_position_num_bands,
+            "hand_position_scale": hand_position_scale,
+            "tactile_hidden_dim": tactile_hidden_dim,
+            "tactile_force_scale": list(tactile_force_scale),
+            "tactile_residual_scale": tactile_residual_scale,
+            "geometry_num_heads": geometry_num_heads,
+            "geometry_num_bands": geometry_num_bands,
+            "geometry_scale": geometry_scale,
+            "geometry_hidden_dim": geometry_hidden_dim,
         }
 
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
@@ -346,17 +319,8 @@ class GeometryAwareHandQueryObservationEncoder(nn.Module):
             self.scene_encoder.fps_random_config,
             training=self.training,
         )
-        scene = self.scene_encoder.forward_features(points)
+        scene_features, scene_xyz = self.scene_encoder.forward_features(points)
         hand_queries, hand_xyz = self.hand_encoder(obs["eef_pose"], obs["fingertip_xyz"])
         hand_queries = self.tactile_gate(hand_queries, obs["finger_tactile_force"])
-        fused = self.geometry_attention(
-            hand_queries,
-            hand_xyz,
-            scene["features"],
-            scene["xyz"],
-        )
-        if fused.shape[0] % self.n_obs_steps:
-            raise ValueError(
-                f"Flattened observation batch {fused.shape[0]} is not divisible by n_obs_steps={self.n_obs_steps}"
-            )
+        fused = self.geometry_attention(hand_queries, hand_xyz, scene_features, scene_xyz)
         return fused.unflatten(0, (-1, self.n_obs_steps)).flatten(1, 2)
