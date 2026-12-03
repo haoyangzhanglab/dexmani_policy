@@ -123,7 +123,7 @@ class PerFingerForceGate(nn.Module):
         residual_scale: float = 0.1,
     ) -> None:
         super().__init__()
-        scale = torch.as_tensor(force_scale, dtype=torch.float32)
+        scale = torch.as_tensor(tuple(force_scale), dtype=torch.float32)
         if scale.shape != (3,) or not torch.isfinite(scale).all() or (scale <= 0).any():
             raise ValueError("force_scale must contain three finite positive values")
         if not math.isfinite(residual_scale) or residual_scale < 0:

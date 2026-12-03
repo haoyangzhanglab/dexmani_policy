@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Literal
-
 from dexmani_policy.agents.action_decoders.backbones.ditx import DiTX
 from dexmani_policy.agents.action_decoders.backbones.factorized_action_io import FactorizedActionIO
 from dexmani_policy.agents.action_decoders.flow import RectifiedFlow

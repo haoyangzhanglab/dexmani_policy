@@ -34,10 +34,13 @@ class HandQueryEncoderTest(unittest.TestCase):
         zero_force = torch.zeros(2, 5, 3)
         torch.testing.assert_close(gate(queries, zero_force), queries)
 
-        force = torch.randn(2, 5, 3)
+        force = torch.zeros(2, 5, 3)
+        force[:, 2] = torch.tensor([0.4, -0.2, 0.1])
         modulated = gate(queries, force)
         torch.testing.assert_close(modulated[:, 0], queries[:, 0])
-        self.assertFalse(torch.allclose(modulated[:, 1:], queries[:, 1:]))
+        for finger_index in (0, 1, 3, 4):
+            torch.testing.assert_close(modulated[:, finger_index + 1], queries[:, finger_index + 1])
+        self.assertFalse(torch.allclose(modulated[:, 3], queries[:, 3]))
 
     def test_geometry_attention_consumes_intermediate_scene_features(self):
         attention = GeometryAwareCrossAttention(
