@@ -5,7 +5,7 @@ zarr_path: robot_data/dexmani_sim/${task_name}.zarr
 dataset:
   zarr_path: ${zarr_path}
   seed: 42
-  val_episodes: 0
+  val_episodes: 0  # 官方配方从末轮导出；XHand 选表配方有独立的示范验证集。
   max_train_episodes: null
 
 vq_vae:
@@ -13,7 +13,7 @@ vq_vae:
   hidden_dim: 512
   num_groups: 2  # 码本总大小为 codebook_size ** num_groups。
   codebook_size: 4
-  num_layers: 6
+  num_layers: 6  # 官方首个隐藏层加上 vae_layer_num=5 次重复。
   vq_decay: 0.8
   threshold_ema_dead_code: 0
 
@@ -22,6 +22,7 @@ vq_vae:
 
   num_epochs: 1500
   batch_size: 256
+  codebook_export: equal_weight_pc1_radians
   lr: 3.0e-4
   betas: [0.95, 0.999]
   weight_decay: 1.0e-6
@@ -30,7 +31,7 @@ vq_vae:
   max_grad_norm: 0.0
   warmup_steps: 150
   save_epochs: 100
-  seed: 42
+  seed: 233
   device: cuda
 
 workspace:

@@ -53,17 +53,30 @@ bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate --checkp
 | `r3d` | 预训练三维表征 | [R3D: Revisiting 3D Policy Learning](https://arxiv.org/abs/2604.15281) | [Wushr-Lance/R3D-Policy](https://github.com/Wushr-Lance/R3D-Policy) |
 | `maniflow` | 流匹配与一致性训练 | [ManiFlow: A General Robot Manipulation Policy via Consistency Flow Training](https://arxiv.org/abs/2509.01819) | [allenai/maniflow](https://github.com/allenai/maniflow) |
 | `sat` | 按关节生成轨迹 | [Structural Action Transformer for 3D Dexterous Manipulation](https://arxiv.org/abs/2603.03960) | [XiaohanLei/SAT](https://github.com/XiaohanLei/SAT) |
-| `dqrise` | 离散手姿码本 | [Learning Dexterous Manipulation with Quantized Hand State](https://arxiv.org/abs/2509.17450) | [rise-policy/DQ-RISE](https://github.com/rise-policy/DQ-RISE) |
+| `dqrise` | 7 维手臂动作与单个手型编号联合预测。[XHand 码本预训练与初始化](data/README.md#项目内预训练产物) | [Learning Dexterous Manipulation with Quantized Hand State](https://arxiv.org/abs/2509.17450) | [rise-policy/DQ-RISE](https://github.com/rise-policy/DQ-RISE) |
 | `dexlatent` | 采用 XHand 连续手姿先验 | [Cross-Hand Latent Representation for Vision-Language-Action Models](https://openaccess.thecvf.com/content/CVPR2026/html/Jiang_Cross-Hand_Latent_Representation_for_Vision-Language-Action_Models_CVPR_2026_paper.html) | [EmptyBlueBox/DexLatent](https://github.com/EmptyBlueBox/DexLatent) |
 | `afro` | 场景动力学预训练 | [Bootstrap Dynamic-Aware 3D Visual Representation for Scalable Robot Learning](https://arxiv.org/abs/2512.00074) | [KolaKivy/AFRO](https://github.com/KolaKivy/AFRO) |
 | `cordvip` | 手物接触与协调表征 | [CordViP: Correspondence-based Visuomotor Policy for Dexterous Manipulation in Real-World](https://arxiv.org/abs/2502.08449) | [xuanxuanzzzii/cordvip](https://github.com/xuanxuanzzzii/cordvip) |
 | `adaptac` | 未来接触力引导动作 | [Adaptive Visuo-Tactile Fusion with Predictive Force Attention for Dexterous Manipulation](https://arxiv.org/abs/2505.13982) | [kingchou007/adaptac-dex](https://github.com/kingchou007/adaptac-dex) |
+| `hand_query` | 腕部与五指关键点 Query、逐指局部力门控、多层点云特征和 3D 几何交叉注意力 | 本仓库方法 | — |
 
 **本仓库配方**
 
 - `flowmatch` 是 19 维关节空间的流匹配基线。可选的手臂与手部分解模式借鉴了 DeCAL 的动作表示。[本地配方](dexmani_policy/configs/flowmatch.yaml) · [DeCAL: Towards Physically-Grounded Dexterous Vision-Language-Action Models via Contact-Aware Latent Co-Imagination](https://arxiv.org/abs/2609.09119) · [AureleoPKU/DeCAL](https://github.com/AureleoPKU/DeCAL)
+- `hand_query` 使用 4 层 Point Transformer 提取场景点特征，以 Wrist + 五指 XYZ 构造 6 个空间 Query；局部 3D Force 仅通过逐指残差门控调制对应指尖 Query，再由相对 3D 几何偏置 Cross-Attention 检索点云初始特征及各层中间特征。[本地配方](dexmani_policy/configs/hand_query.yaml)
 
 ## 文档
 
 - [预训练权重](data/README.md)
 - [SSH 远程训练](SSH服务器训练部署.md)
+
+
+训练示例：
+
+```bash
+RUN=experiments/train/hand_query/multi_grasp/run01
+bash scripts/training/train.sh hand_query task_name=multi_grasp hydra.run.dir="$RUN"
+```
+
+
+`hand_query` 数据约定：`point_cloud`、`eef_pose` 和 `fingertip_xyz` 必须处于同一机器人 Base Frame；`eef_pose` 为 `[xyz, rot6d]`，`fingertip_xyz` 和 `finger_tactile_force` 的五指顺序均为拇指、食指、中指、无名指、小指。配套 `dexmani_sim` 的 `finger_tactile_force` 已按传感器量程归一化；若使用原始牛顿值，应通过 `agent.tactile_force_scale` 设置每轴缩放量。

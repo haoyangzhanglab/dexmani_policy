@@ -33,6 +33,34 @@
 ## 项目内预训练产物
 
 - AFRO 和 CordViP 从示教训练 `encoder.pt`，将观测表征迁移到下游策略。
-- DQ-RISE 从手部关节目标训练 `codebook.npz`，用于将手姿索引还原为关节目标。
+- DQ-RISE 从单帧 XHand 的 12 维关节目标学习两级残差码本，每级 4 项，共 16 个组合。策略联合预测 7 维手臂动作和 1 个连续手姿编号。 [DQ-RISE 论文 §III-B/C](https://arxiv.org/html/2509.17450v2)
+
+默认的 `vqvae` 配方沿用 DQ-RISE 官方训练脚本的设置。编码器和解码器各 6 层、宽度 512、潜变量 256，均匀采样，batch 256，训练 1500 个 epoch。两层组合权重在训练中通过 softmax 学习，末轮导出按官方代码各取 0.5。本地默认配方将解码后的 XHand 手姿恢复为弧度做 PC1 排序，保存原型及其训练归一化参数，供策略在归一化空间标注。LAMP 的 DQ-style 基线同样等权导出，其训练参数 `1500` 指优化步数。 [DQ-RISE 训练命令](https://github.com/rise-policy/DQ-RISE/blob/2889d27fce823288e8dd12ec6e91506b52ed086a/scripts/command_train_vqvae.sh) · [官方导出代码](https://github.com/rise-policy/DQ-RISE/blob/2889d27fce823288e8dd12ec6e91506b52ed086a/eval_vqvae.py#L88-L114) · [LAMP 基线](https://github.com/dex-lamp/LAMP/blob/0467ba3504e0d199727a0586ba525c5fe14f8138/vq-vae/scripts/train_jax.py)
+
+所有任务都可以显式选用 `vqvae_xhand`。它将编码器和解码器各缩到 3 层、宽度 128、潜变量 32，训练 600 个 epoch。两套配方都对训练帧均匀采样，使用 AdamW、学习率 `3e-4`、150 步 warmup、码字 EMA 衰减率 0.8，以及 3 倍逐关节加权 L1 加 5 倍 commitment MSE。 [默认配方](../dexmani_policy/configs/pretrain/hand_prior/vqvae.yaml) · [XHand 配方](../dexmani_policy/configs/pretrain/hand_prior/vqvae_xhand.yaml)
+
+两套 VQ 配方按相同的规则划分原始示范。显式留出验证集时，验证示范取自打乱顺序中紧随训练集的部分。XHand 配方默认留出 10 条。下例取前 90 条训练 VQ 并拟合归一化参数，接下来的 10 条选择 VQ 权重，下游策略可使用全部 100 条。更换任务只需修改 `task`。
+
+```bash
+task=multi_grasp
+vq_run="experiments/pretrain/vqvae/$task/xhand_seed42"
+bash scripts/pretrain/vqvae.sh --config=pretrain/hand_prior/vqvae_xhand task_name="$task" \
+  dataset.max_train_episodes=90 dataset.val_episodes=10 workspace.output_dir="$vq_run"
+bash scripts/training/train.sh dqrise task_name="$task" dataset.max_train_episodes=100 dataset.seed=42 training.seed=42 \
+  initialization.codebook="$vq_run/codebook.npz" training.loop.total_train_steps=50000
+```
+
+XHand 配方每 50 轮评估一次，共评估 12 个快照。每次评估用学得的 RVQ 层权重直接解码手姿，在 12 维物理关节角上做中心化 PCA，按 PC1 升序编号。每个验证帧在完整的 12 维弧度空间匹配最近原型。所有验证帧、所有手关节的平均绝对误差（`val_mae_rad`）最低的快照用于导出。
+
+两套配方用 `vq_vae.codebook_export` 指定导出方式。默认值 `equal_weight_pc1_radians` 保存等权原型及其训练归一化参数，`xhand_learned_rvq_pc1` 保存学得权重直接解码的弧度原型及恒等归一化参数。两者都在物理关节角上做 PC1 稳定排序。
+
+策略从 `codebook.npz` 读取有序的 `sorted_hand_poses` 和手部归一化参数。VQ 快照记录导出方式、权重和训练数据划分。XHand 的 `checkpoints/best_export.pt` 是全帧 MAE 最低的快照，验证指标保存在该快照的 `metrics` 及训练目录的 `metrics.jsonl`。默认配方使用 `checkpoints/last.pt`，显式留出验证集时也会记录重建误差和最近邻误差。单独导出在 CPU 上按快照记录的方式生成同一张表。
+
+```bash
+python -m dexmani_policy.training.pretrain.hand_prior.codebook \
+  --checkpoint "$vq_run/checkpoints/best_export.pt" --output "$vq_run/reexport.npz"
+```
+
+新策略从第一步起使用 `initialization.codebook` 指定的固定码本。通过 `initialization.policy` 加载已有策略时，手型表和手部归一化参数一起从策略 checkpoint 恢复。
 
 在远端使用这些权重时，按 SSH 指南同步所需文件。 [SSH 服务器训练部署](../SSH服务器训练部署.md)

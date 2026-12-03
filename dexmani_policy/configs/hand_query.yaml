@@ -1,0 +1,89 @@
+defaults:
+  - common
+  - _self_
+
+# 3D scene points are expected in the robot base frame.
+policy_name: hand_query
+horizon: 16
+n_obs_steps: 2
+n_action_steps: 8
+
+normalization:
+  point_cloud: identity
+  eef_pose: identity
+  fingertip_xyz: identity
+  finger_tactile_force: identity
+
+dataloader:
+  batch_size: 128
+  drop_last: true
+
+dataset:
+  _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
+  pc_dim: 3
+  sensor_modalities: [point_cloud, eef_pose, fingertip_xyz, finger_tactile_force]
+  augmentation_cfg: null
+
+agent:
+  action_repeat: 4
+  action_dim: null
+  _target_: dexmani_policy.agents.policies.hand_query_flowmatch.HandQueryFlowMatch
+
+  pc_dim: 3
+  num_points: 1024
+  fps_random_config:
+    use_random: true
+    use_random_start: true
+    use_shuffle_output: false
+
+  # Local patch embedding + four global 3D point-transformer blocks.
+  pc_encoder_config:
+    channels: 192
+    local_hidden_dim: 32
+    num_patches: 128
+    group_size: 32
+    depth: 4
+    num_heads: 8
+    mlp_ratio: 2.0
+    geometry_scale: 0.10
+    rope_scale: 0.05
+    rope_base: 100.0
+
+  hand_position_num_bands: 4
+  hand_position_scale: 0.10
+
+  # finger_tactile_force is already sensor-normalized in dexmani_sim.
+  tactile_hidden_dim: 64
+  tactile_force_scale: [1.0, 1.0, 1.0]
+  tactile_residual_scale: 0.1
+
+  geometry_num_heads: 8
+  geometry_num_bands: 4
+  geometry_scale: 0.10
+  geometry_hidden_dim: 64
+
+  n_layers: 6
+  hidden_dim: 768
+  n_head: 8
+  mlp_ratio: 4.0
+  p_drop_attn: 0.1
+  timestep_embed_dim: 128
+  num_inference_steps: 10
+  qkv_bias: false
+  qk_norm: true
+  time_sample_mode: beta
+  time_shift_alpha: 3.0
+  factorized: false
+
+optimizer:
+  lr: 1.0e-4
+  weight_decay: 1.0e-6
+  betas: [0.95, 0.999]
+  obs_lr: 1.0e-4
+  obs_weight_decay: 1.0e-6
+
+training:
+  use_compile: false
+
+eval:
+  inference_steps: ${agent.num_inference_steps}

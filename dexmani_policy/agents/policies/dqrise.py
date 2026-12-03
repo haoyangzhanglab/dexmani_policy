@@ -16,7 +16,7 @@ class DQRISE(Policy):
     supported_action_keys = ("action",)
     arm_dim = 7
     hand_dim = 12
-    decoder_action_dim = 8
+    decoder_action_dim = arm_dim + 1
 
     @classmethod
     def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
@@ -24,20 +24,24 @@ class DQRISE(Policy):
 
         from dexmani_policy.agents.hand_prior.codebook import load_codebook
         from dexmani_policy.training.data import iter_validated_actions
-        from dexmani_policy.training.initialization import create_policy, initialize_policy
+        from dexmani_policy.training.initialization import (
+            create_policy,
+            initialize_policy,
+        )
 
+        source = cfg.initialization.codebook
         if checkpoint is not None:
-            if cfg.agent.get("num_codes") is None:
-                with open_dict(cfg.agent):
-                    cfg.agent.num_codes = checkpoint.effective_config["agent"]["num_codes"]
+            if source is not None:
+                raise ValueError("Omit initialization.codebook when loading the fixed DQ-RISE table from initialization.policy")
+            with open_dict(cfg.agent):
+                cfg.agent.num_codes = checkpoint.effective_config["agent"]["num_codes"]
             for _ in iter_validated_actions(dataset):
                 pass
             return super().build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint)
 
-        source = cfg.initialization.codebook
         if source is None:
             raise ValueError("Fresh DQ-RISE training requires initialization.codebook")
-        codebook, hand_affine = load_codebook(source)
+        codebook, hand_affine = load_codebook(source, task_name=cfg.task_name, training_data=cfg.training_data)
         with open_dict(cfg.agent):
             cfg.agent.num_codes = codebook.num_codes
         model = create_policy(cfg, dataset)
@@ -48,6 +52,7 @@ class DQRISE(Policy):
         self,
         *,
         num_codes: int,
+        hand_coordinate_dim: Literal[1] = 1,
         horizon: int = 16,
         n_obs_steps: int = 2,
         n_action_steps: int = 8,
@@ -73,8 +78,8 @@ class DQRISE(Policy):
         time_shift_alpha: float = 3.0,
         action_repeat: int = 4,
     ) -> None:
-        if action_dim != 19:
-            raise ValueError("DQ-RISE requires joint action=7+12")
+        if action_dim != self.arm_dim + self.hand_dim or hand_coordinate_dim != 1:
+            raise ValueError("DQ-RISE requires 7 arm joints and 12 hand joints represented by one scalar hand rank")
 
         obs_encoder = RGBPointObservationEncoder(
             pc_dim=pc_dim,
@@ -120,16 +125,13 @@ class DQRISE(Policy):
             n_action_steps=n_action_steps,
             action_dim=action_dim,
         )
-        self.hand_codebook = HandStateCodebook(
-            hand_dim=self.hand_dim,
-            num_codes=num_codes,
-        )
+        self.hand_codebook = HandStateCodebook(self.hand_dim, num_codes)
 
     def _encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
         normalized = self.normalizer["action"].normalize(actions)
         arm = normalized[..., : self.arm_dim]
-        index = self.hand_codebook.encode(normalized[..., self.arm_dim :])
-        return torch.cat((arm, index), dim=-1)
+        rank = self.hand_codebook.encode(normalized[..., self.arm_dim :])
+        return torch.cat((arm, rank), dim=-1)
 
     def _decode_actions(self, prediction: torch.Tensor) -> torch.Tensor:
         arm = prediction[..., : self.arm_dim]

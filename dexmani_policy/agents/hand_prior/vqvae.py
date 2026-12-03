@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import cast
 
 import torch
 from torch import Tensor, nn
@@ -49,9 +48,8 @@ class EMAVectorQuantizer(nn.Module):
         # Preserve DQ-RISE's fan-in for its original (1, K, D) embedding.
         embed = nn.init.kaiming_uniform_(torch.empty(1, codebook_size, dim)).squeeze(0)
         self.register_buffer("embed", embed)
-        # Random centers and their accumulated sums use the same unit pseudocount.
         self.register_buffer("embed_avg", embed.clone())
-        self.register_buffer("cluster_size", torch.ones(codebook_size))
+        self.register_buffer("cluster_size", torch.zeros(codebook_size))
 
     @torch.no_grad()
     def update_codebook(self, samples: Tensor, indices: Tensor) -> None:
@@ -99,12 +97,9 @@ class ResidualVectorQuantizer(nn.Module):
             [EMAVectorQuantizer(dim, codebook_size, **kwargs) for _ in range(num_quantizers)]
         )
 
-    @property
-    def codebooks(self) -> Tensor:
-        return torch.stack([layer.embed for layer in self.layers])
-
     def forward(self, x: Tensor) -> tuple[Tensor, Tensor]:
-        residual, output = x, 0.0
+        residual = x
+        output = torch.zeros_like(x)
         losses = []
         weights = self.layer_weights.softmax(0)
         for weight, layer in zip(weights, self.layers):
@@ -112,7 +107,7 @@ class ResidualVectorQuantizer(nn.Module):
             residual = residual - quantized.detach()
             output = output + weight * quantized
             losses.append(loss)
-        return cast(Tensor, output), torch.stack(losses).sum()
+        return output, torch.stack(losses).sum()
 
 
 class HandVQVAE(nn.Module):
@@ -142,6 +137,13 @@ class HandVQVAE(nn.Module):
         self.codebook_size = codebook_size
         self.num_layers = num_layers
         self.register_buffer("loss_weight", torch.tensor(loss_weight, dtype=torch.float32))
+        self.quantizer = ResidualVectorQuantizer(
+            latent_dim,
+            num_groups,
+            codebook_size,
+            decay=vq_decay,
+            threshold_ema_dead_code=threshold_ema_dead_code,
+        )
         self.encoder = build_mlp(
             [hand_dim] + [hidden_dim] * num_layers + [latent_dim],
             activation=nn.ReLU, normalize=False,
@@ -152,13 +154,6 @@ class HandVQVAE(nn.Module):
             activation=nn.ReLU, normalize=False,
         )
         self.decoder.apply(orthogonal_init)
-        self.quantizer = ResidualVectorQuantizer(
-            latent_dim,
-            num_groups,
-            codebook_size,
-            decay=vq_decay,
-            threshold_ema_dead_code=threshold_ema_dead_code,
-        )
 
     @property
     def model_config(self) -> dict:
@@ -182,10 +177,10 @@ class HandVQVAE(nn.Module):
 
     @property
     def codebooks(self) -> Tensor:
-        return self.quantizer.codebooks
+        return torch.stack([layer.embed for layer in self.quantizer.layers])
 
     @classmethod
-    def from_checkpoint(cls, checkpoint: dict, *, device: str | torch.device = "cpu") -> HandVQVAE:
+    def from_checkpoint(cls, checkpoint: dict) -> HandVQVAE:
         model = cls(**checkpoint["model_config"])
         model.load_state_dict(checkpoint["model_state_dict"], strict=True)
-        return model.to(device)
+        return model

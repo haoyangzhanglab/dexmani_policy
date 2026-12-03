@@ -2,16 +2,38 @@
 
 在本地仓库根目录的同一个 Bash 会话中执行。示例使用 DP3 训练 `pick_apple_messy`。本地需要 SSH 和 rsync，远端需要 Bash、rsync、tmux、GPU 和已安装项目依赖的 Python 环境。
 
-## 准备与同步
+## SSH 登录
 
-将 `HOST` 改为 SSH 地址或别名，其余变量改为远端绝对路径。新训练使用新的 `RUN`。
+在能访问服务器内网的本机终端执行以下命令，按提示输入 `zjuri` 的密码。登录后用 `exit` 返回本机。
 
 ```bash
-HOST=user@server.example.com
-REPO=/home/user/dexmani_policy
+ssh -p 51822 zjuri@192.168.88.230
+```
+
+同步和训练脚本通过 `--host` 共用 SSH 别名。若本机 `~/.ssh/config` 已有相同地址和端口的 `dexserver` 条目，可直接复用，否则加入以下配置。
+
+```sshconfig
+Host dexserver
+    HostName 192.168.88.230
+    Port 51822
+```
+
+在本机设置后续命令共用的 `HOST`，显式指定登录账号。运行下面的检查，第一行应为 `zjuri`，第二行为远端主机名。
+
+```bash
+HOST=zjuri@dexserver
+ssh "$HOST" 'id -un && hostname'
+```
+
+## 准备与同步
+
+将以下示例路径改为远端实际的绝对路径。新训练使用新的 `RUN`。
+
+```bash
+REPO=/home/zjuri/dexmani_policy
 DATA_ROOT=/data/project
-RUN=/data/project/experiments/train/dp3/pick_apple_messy/run01
-PYTHON=/home/user/miniconda3/envs/policy/bin/python
+RUN="$DATA_ROOT/experiments/train/dp3/pick_apple_messy/run01"
+PYTHON=/home/zjuri/miniconda3/envs/policy/bin/python
 
 printf -v REMOTE_DIRS '%q ' "$DATA_ROOT/robot_data" "$DATA_ROOT/data"
 ssh "$HOST" "mkdir -p -- $REMOTE_DIRS"
