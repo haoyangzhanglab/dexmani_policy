@@ -64,4 +64,12 @@ bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episod
 - [SSH 远程训练](SSH服务器训练部署.md)
 
 
+训练示例：
+
+```bash
+RUN=experiments/train/hand_query/multi_grasp/run01
+bash scripts/training/train.sh hand_query task_name=multi_grasp hydra.run.dir="$RUN"
+```
+
+
 `hand_query` 数据约定：`point_cloud`、`eef_pose` 和 `fingertip_xyz` 必须处于同一机器人 Base Frame；`eef_pose` 为 `[xyz, rot6d]`，`fingertip_xyz` 和 `finger_tactile_force` 的五指顺序均为拇指、食指、中指、无名指、小指。配套 `dexmani_sim` 的 `finger_tactile_force` 已按传感器量程归一化；若使用原始牛顿值，应通过 `agent.tactile_force_scale` 设置每轴缩放量。
