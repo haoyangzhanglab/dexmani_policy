@@ -10,7 +10,7 @@ import torch
 
 from dexmani_policy.common.config import TACTILE_FEATURE_SHAPES, positive_int
 from dexmani_policy.common.io_util import cleanup_after_error, cleanup_on_exit
-from dexmani_policy.deployment import prepare_observations, predict_actions
+from dexmani_policy.deployment import predict_actions, prepare_observations
 
 
 def resolve_action_steps(steps: int | None, *, n_action_steps: int, future_steps: int) -> int:
@@ -21,6 +21,9 @@ def resolve_action_steps(steps: int | None, *, n_action_steps: int, future_steps
 
 
 class SimRunner:
+    default_env_rebuild_interval = 25
+    seed_action_noise_per_episode = True
+
     @staticmethod
     def load_seed_pool(task_name):
         from dexmani_sim import DATA_DIR
@@ -35,13 +38,17 @@ class SimRunner:
         rgb_preprocessing: dict[str, Any],
         control_dt_s: float,
         env_kwargs: dict[str, Any] | None = None,
-        env_rebuild_interval: int = 25,
+        env_rebuild_interval: int | None = None,
         *,
         skip_intermediate_observations: bool = False,
     ):
         self.task_name = task_name
         self.control_dt_s = control_dt_s
         self.env_kwargs = env_kwargs or {}
+        if env_rebuild_interval is None:
+            env_rebuild_interval = self.default_env_rebuild_interval
+        if type(env_rebuild_interval) is not int or env_rebuild_interval < 0:
+            raise ValueError("env_rebuild_interval must be a non-negative integer")
         self.env_rebuild_interval = env_rebuild_interval
         self.n_obs_steps = n_obs_steps
         self.sensor_modalities = list(sensor_modalities)
@@ -76,8 +83,7 @@ class SimRunner:
         self.reset()
         self.update_obs(initial_observation)
         device = next(agent.parameters()).device
-        # Environment and policy own separate random streams.
-        generator = torch.Generator(device=device).manual_seed(episode_seed)
+        generator = torch.Generator(device=device).manual_seed(episode_seed) if self.seed_action_noise_per_episode else None
 
         task_done_step = None
         skip_observations = self.skip_intermediate_observations and action_steps > self.n_obs_steps
@@ -116,7 +122,7 @@ class SimRunner:
         unsupported = (TACTILE_FEATURE_SHAPES.keys() & set(self.sensor_modalities)) - {"finger_tactile_force"}
         if unsupported:
             raise ValueError(f"Sim has no dense tactile producer for: {sorted(unsupported)}")
-        reset_rejections = ()
+        reset_rejections: tuple[type[Exception], ...] = ()
         if type(self) is SimRunner:
             from dexmani_sim import EpisodeRejected
 
@@ -160,9 +166,8 @@ class SimRunner:
                 if video_save_dir is not None:
                     from dexmani_policy.env_runner.video import save_episode_video
 
-                    result["video"] = save_episode_video(
-                        env.get_video(), 1 / env.dt, Path(video_save_dir) / f"episode_{seed}.mp4",
-                    )
+                    fps = getattr(env, "metadata", {}).get("render_fps", 1 / env.dt)
+                    result["video"] = save_episode_video(env.get_video(), fps, Path(video_save_dir) / f"episode_{seed}.mp4")
                 yield result
 
     def _make_env(self, *, record_video: bool):

@@ -3,7 +3,9 @@ from __future__ import annotations
 from typing import Literal
 
 from dexmani_policy.agents.action_decoders.backbones.ditx import DiTX
-from dexmani_policy.agents.action_decoders.backbones.factorized_action_io import FactorizedActionIO
+from dexmani_policy.agents.action_decoders.backbones.factorized_action_io import (
+    FactorizedActionIO,
+)
 from dexmani_policy.agents.action_decoders.flow import RectifiedFlow
 from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
 from dexmani_policy.agents.policies.base import Policy
@@ -12,7 +14,7 @@ from dexmani_policy.agents.policies.base import Policy
 class FlowMatch(Policy):
     required_identity_fields = frozenset({"point_cloud", "camera_intrinsic", "camera_extrinsic"})
     supports_rtc = True
-    supported_action_keys = ("action",)
+    supported_action_keys = ("action", "action_rotvec")
 
     def __init__(
         self,
@@ -41,13 +43,16 @@ class FlowMatch(Policy):
         time_shift_alpha: float = 3.0,
         factorized: bool = False,
         action_repeat: int = 4,
+        state_key: str = "joint_state",
+        center_rotvec: bool = False,
     ) -> None:
-        if action_dim != 19:
-            raise ValueError("FlowMatch requires joint action=7+12")
+        if (state_key == "joint_state" or factorized) and action_dim != 19:
+            raise ValueError("Joint-state and factorized FlowMatch require the 7+12 joint action layout")
 
         obs_encoder = RGBPointObservationEncoder(
             pc_dim=pc_dim,
             state_dim=state_dim,
+            state_key=state_key,
             num_points=num_points,
             n_obs_steps=n_obs_steps,
             pc_encoder_config=pc_encoder_config,
@@ -89,4 +94,5 @@ class FlowMatch(Policy):
             n_obs_steps=n_obs_steps,
             n_action_steps=n_action_steps,
             action_dim=action_dim,
+            center_rotvec=center_rotvec,
         )

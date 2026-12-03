@@ -9,7 +9,11 @@ import torch
 from omegaconf import OmegaConf, open_dict
 from torch.utils.data import DataLoader
 
-from dexmani_policy.common.checkpoint import Checkpoint, load_checkpoint, save_checkpoint
+from dexmani_policy.common.checkpoint import (
+    Checkpoint,
+    load_checkpoint,
+    save_checkpoint,
+)
 from dexmani_policy.common.config import positive_int
 from dexmani_policy.common.io_util import atomic_path, cleanup_on_exit
 from dexmani_policy.common.pytorch_util import (
@@ -26,7 +30,6 @@ from dexmani_policy.training.data import (
     fit_observation_normalizer,
     record_data_processing,
     record_training_data,
-    validate_resume_data,
 )
 from dexmani_policy.training.logging import (
     ExperimentLogger,
@@ -34,7 +37,10 @@ from dexmani_policy.training.logging import (
     to_log_scalars,
 )
 from dexmani_policy.training.optimization import (
-    backward_microbatches, build_scheduler, clip_gradients, restore_optimizer,
+    backward_microbatches,
+    build_scheduler,
+    clip_gradients,
+    restore_optimizer,
 )
 from dexmani_policy.training.runtime import lock_run_directory, training_signals
 
@@ -149,13 +155,12 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
     torch.backends.cudnn.deterministic = False
     torch.backends.cudnn.benchmark = True
     dataset = hydra.utils.instantiate(cfg.dataset, _convert_="all")
+    record_training_data(
+        cfg, dataset.episode_store, dataset.train_mask, dataset.val_mask,
+        saved=checkpoint.effective_config if resuming else None,
+    )
     if not resuming:
-        record_training_data(cfg, dataset.episode_store, dataset.train_mask, dataset.val_mask)
         record_data_processing(cfg, dataset)
-    else:
-        validate_resume_data(
-            dataset.episode_store, dataset.train_mask, dataset.val_mask, saved=checkpoint.effective_config,
-        )
     print(f"[Dataset] {dataset.training_summary()}")
     validation = dataset.get_validation_dataset()
     if validation is not None:

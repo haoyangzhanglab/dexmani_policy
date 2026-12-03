@@ -26,7 +26,7 @@ dataloader:
 
 dataset:
   _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
-  sensor_modalities: ["joint_state", "point_cloud", "rgb", "camera_intrinsic", "camera_extrinsic"]
+  sensor_modalities: ["${agent.state_key}", "point_cloud", "rgb", "camera_intrinsic", "camera_extrinsic"]
 
   augmentation_cfg:
     state:
@@ -39,6 +39,7 @@ agent:
   factorized: false
 
   pc_dim: 3
+  state_key: joint_state
   state_dim: 19
   num_points: 1024
 

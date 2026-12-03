@@ -26,6 +26,7 @@ class RGBPointObservationEncoder(nn.Module):
         rgb_backbone_config: dict | None = None,
         rgb_backbone_name: Literal["dino", "dinov3", "siglip"] = "dino",
         rgb_semantic_sampling: Literal["center", "group_mean"] = "center",
+        state_key: str = "joint_state",
     ) -> None:
         super().__init__()
         if rgb_backbone_name not in ("dino", "dinov3", "siglip"):
@@ -36,6 +37,7 @@ class RGBPointObservationEncoder(nn.Module):
         self.num_points = num_points
         self.rgb_backbone_name = rgb_backbone_name
         self.n_obs_steps = n_obs_steps
+        self.state_key = state_key
 
         patch_config = dict(pc_encoder_config or {})
         spatial_config = {
@@ -89,7 +91,7 @@ class RGBPointObservationEncoder(nn.Module):
         )
         tokens = self.rgb_fusion(patches["tokens"], image_grid, projection)
         spatial = self.spatial_encoder(tokens, patches["xyz"])
-        joint = self.joint_encoder(obs["joint_state"]).unsqueeze(1)
+        joint = self.joint_encoder(obs[self.state_key]).unsqueeze(1)
         spatial = spatial + self.token_type_embedding[:, :1].to(spatial.dtype)
         joint = joint + self.token_type_embedding[:, 1:].to(joint.dtype)
         frames = self.token_norm(torch.cat((spatial, joint), dim=1))

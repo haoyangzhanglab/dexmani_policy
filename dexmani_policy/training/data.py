@@ -15,7 +15,7 @@ from dexmani_policy.datasets.episode_store import check_finite
 from dexmani_policy.env_runner.dexjoco_runner import observation_processing
 
 
-def _episode_layout(store):
+def record_training_data(cfg, store, train, val, *, dexjoco=False, saved=None):
     layout = {"episode_ends": store.episode_ends.tolist(), "episode_groups": store.episode_groups}
     seeds = store.meta.get("episode_seeds")
     if seeds is not None:
@@ -23,35 +23,24 @@ def _episode_layout(store):
     ranges = store.attrs.get("source_row_ranges")
     if ranges is not None:
         layout["source_row_ranges"] = ranges
-    return layout
-
-
-def record_training_data(cfg, store, train, val):
-    layout = _episode_layout(store)
-    train_groups = store.source_groups(train)
-    val_groups = store.source_groups(val)
-    record = {"train_source_episodes": sorted(train_groups), "val_source_episodes": sorted(val_groups)}
+    record: dict[str, list | str] = {
+        "train_source_episodes": sorted(store.source_groups(train)),
+        "val_source_episodes": sorted(store.source_groups(val)),
+    }
+    if dexjoco:
+        record["train_group"] = "rand_full" if store.attrs["randomize"] else "rand_obj"
+    if saved is not None:
+        if store.path != saved["dataset"]["zarr_path"]:
+            raise ValueError(f"Resume Zarr path mismatch: {store.path} vs {saved['dataset']['zarr_path']}")
+        if record != saved["training_data"]:
+            raise ValueError(f"Resume training data mismatch: dataset={record}, checkpoint={saved['training_data']}")
+        if layout != saved["episode_layout"]:
+            raise ValueError(f"Resume episode layout mismatch for {store.path}")
+        return
     with open_dict(cfg):
         cfg.zarr_path = cfg.dataset.zarr_path = store.path
         cfg.training_data = record
         cfg.episode_layout = layout
-
-
-def validate_resume_data(store, train, val, *, saved: dict):
-    saved_path = saved["dataset"]["zarr_path"]
-    if store.path != saved_path:
-        raise ValueError(f"Resume Zarr path mismatch (dataset={store.path!r}, checkpoint={saved_path!r})")
-    record = saved["training_data"]
-    for split, mask in (("train", train), ("val", val)):
-        expected = record[f"{split}_source_episodes"]
-        groups = store.source_groups(mask)
-        if groups != set(expected):
-            raise ValueError(
-                f"Resume {split} source groups mismatch (dataset={sorted(groups)}, checkpoint={expected})"
-            )
-    layout = saved["episode_layout"]
-    if _episode_layout(store) != layout:
-        raise ValueError(f"Resume episode layout mismatch for {store.path}")
 
 
 def fit_observation_normalizer(
@@ -186,10 +175,11 @@ def epoch_batch_groups(loader, step, updates_per_epoch, accumulation):
 
 def record_data_processing(cfg, dataset, *, dexjoco=False):
     """记录实际读取字段的处理参数。"""
-    processing = dataset.episode_store.attrs.get("data_processing")
     if dexjoco:
-        metadata = observation_processing(processing, dataset.sensor_modalities)
+        metadata = observation_processing(dataset.episode_store.attrs["data_processing"], dataset.sensor_modalities)
     else:
-        metadata = {key: processing[key] for key in dataset.episode_store.keys() if key in (processing or {})}
+        processing = dataset.episode_store.attrs.get("data_processing") or {}
+        fields = dataset.episode_store.keys()
+        metadata = {key: value for key, value in processing.items() if key in fields}
     with open_dict(cfg):
         cfg.data_processing = metadata or None

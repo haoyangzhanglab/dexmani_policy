@@ -10,22 +10,42 @@ import torch
 from omegaconf import OmegaConf, open_dict
 from tqdm import tqdm
 
-from dexmani_policy.common.checkpoint import Checkpoint, load_checkpoint, policy_state_dict, save_checkpoint
+from dexmani_policy.common.checkpoint import (
+    Checkpoint,
+    load_checkpoint,
+    policy_state_dict,
+    save_checkpoint,
+)
 from dexmani_policy.common.config import positive_int
 from dexmani_policy.common.io_util import cleanup_on_exit
 from dexmani_policy.common.pytorch_util import dict_apply, set_seed
 from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
 from dexmani_policy.training import initialization
-from dexmani_policy.training.config import check_fresh_output, normalize_output_dir, validate_config
+from dexmani_policy.training.config import (
+    check_fresh_output,
+    normalize_output_dir,
+    validate_config,
+)
 from dexmani_policy.training.data import (
-    build_dataset, build_train_loader, close_data_loader, epoch_batch_groups, record_data_processing,
-    record_training_data, validate_resume_data,
+    build_dataset,
+    build_train_loader,
+    close_data_loader,
+    epoch_batch_groups,
+    record_data_processing,
+    record_training_data,
 )
 from dexmani_policy.training.logging import (
-    ExperimentLogger, print_param_count, print_training_recipe, to_log_scalars,
+    ExperimentLogger,
+    print_param_count,
+    print_training_recipe,
+    to_log_scalars,
 )
 from dexmani_policy.training.optimization import (
-    backward_microbatches, build_optimizer, build_scheduler, clip_gradients, restore_optimizer,
+    backward_microbatches,
+    build_optimizer,
+    build_scheduler,
+    clip_gradients,
+    restore_optimizer,
 )
 from dexmani_policy.training.runtime import training_signals
 
@@ -62,25 +82,21 @@ def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTraine
     runner_class = hydra.utils.get_class(cfg.env_runner._target_)
     dexjoco = issubclass(runner_class, DexJoCoRunner)
     record_data_processing(cfg, dataset, dexjoco=dexjoco)
-    if checkpoint is None:
-        record_training_data(cfg, store, dataset.train_mask, dataset.val_mask)
-        policy_dt = data_dt
-    else:
-        saved = checkpoint.effective_config
-        validate_resume_data(store, dataset.train_mask, dataset.val_mask, saved=saved)
+    saved = checkpoint.effective_config if checkpoint is not None else None
+    record_training_data(cfg, store, dataset.train_mask, dataset.val_mask, dexjoco=dexjoco, saved=saved)
+    if saved is not None:
         if dexjoco and cfg.data_processing != saved["data_processing"]:
             raise ValueError(
                 f"Resume DexJoCo observation processing mismatch: "
                 f"checkpoint={saved['data_processing']}, dataset={cfg.data_processing}"
             )
-        policy_dt = saved["control_dt_s"]
-        if not np.isclose(data_dt, policy_dt, rtol=1e-6, atol=1e-9):
+        if not np.isclose(data_dt, saved["control_dt_s"], rtol=1e-6, atol=1e-9):
             raise ValueError(
                 f"Resume control_dt_s mismatch: dataset dt={data_dt} s, "
-                f"checkpoint control_dt_s={policy_dt} s"
+                f"checkpoint control_dt_s={saved['control_dt_s']} s"
             )
     with open_dict(cfg):
-        cfg.control_dt_s = policy_dt
+        cfg.control_dt_s = saved["control_dt_s"] if saved is not None else data_dt
     model = initialization.build_policy(
         cfg, dataset, data_description["field_dims"], checkpoint=model_checkpoint, resuming=checkpoint is not None,
     )

@@ -35,7 +35,14 @@ bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episod
 
 ### DexJoCo
 
-将导出的示教放在 `robot_data/dexjoco/<task>.zarr`。在 `dexmani_policy/configs/` 下新建配方，`defaults` 依次引用 `dp` 或 `dp3`、`eval/dexjoco` 和 `_self_`。训练时将配方名和 `task_name=<task>` 传给 `train.sh`。评测使用与数据导出相同的 DexJoCo 提交，并设置 `MUJOCO_GL=egl`。 [DexJoCo 示教导出与评测](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md)
+将导出的示教放在 `robot_data/dexjoco/<task>.zarr`。`dp3_dexjoco` 使用点云和本体状态，`flowmatch_dexjoco` 还使用 RGB 和相机标定。两者均预测绝对动作 `action_rotvec`。数据导出、专家回放和评测协议见 [DexJoCo 使用指南](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md)。
+
+```bash
+RECIPE=flowmatch_dexjoco  # 也可使用 dp3_dexjoco
+RUN=experiments/train/${RECIPE}/water_plant/run01
+bash scripts/training/train.sh "$RECIPE" task_name=water_plant hydra.run.dir="$RUN"
+bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate --checkpoint "$RUN/checkpoints/latest.pt"
+```
 
 ## 策略配置
 
