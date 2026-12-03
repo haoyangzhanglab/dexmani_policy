@@ -166,6 +166,16 @@ class SpatialContextEncoder(nn.Module):
         ])
         self.norm = nn.LayerNorm(channels)
 
+    def forward_features(
+        self, tokens: torch.Tensor, xyz: torch.Tensor,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
+        cos, sin = self.rope(xyz)
+        features = []
+        for block in self.blocks:
+            tokens = block(tokens, cos, sin)
+            features.append(self.norm(tokens))
+        return features[-1], tuple(features)
+
     def forward(self, tokens: torch.Tensor, xyz: torch.Tensor) -> torch.Tensor:
         cos, sin = self.rope(xyz)
         for block in self.blocks:
@@ -210,6 +220,19 @@ class PointTransformerEncoder(nn.Module):
     @property
     def fps_random_config(self) -> dict:
         return self.patch_encoder.fps_random_config
+
+    def forward_features(self, pointcloud: torch.Tensor) -> dict[str, torch.Tensor | tuple[torch.Tensor, ...]]:
+        patches = self.patch_encoder(pointcloud)
+        tokens, layer_features = self.spatial_encoder.forward_features(
+            patches["tokens"], patches["xyz"],
+        )
+        patch_features = self.spatial_encoder.norm(patches["tokens"])
+        return {
+            "tokens": tokens,
+            "xyz": patches["xyz"],
+            "features": (patch_features, *layer_features),
+            "neighbor_idx": patches["neighbor_idx"],
+        }
 
     def forward(self, pointcloud: torch.Tensor) -> torch.Tensor:
         patches = self.patch_encoder(pointcloud)

@@ -51,12 +51,17 @@ bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episod
 | `afro` | 场景动力学预训练 | [Bootstrap Dynamic-Aware 3D Visual Representation for Scalable Robot Learning](https://arxiv.org/abs/2512.00074) | [KolaKivy/AFRO](https://github.com/KolaKivy/AFRO) |
 | `cordvip` | 手物接触与协调表征 | [CordViP: Correspondence-based Visuomotor Policy for Dexterous Manipulation in Real-World](https://arxiv.org/abs/2502.08449) | [xuanxuanzzzii/cordvip](https://github.com/xuanxuanzzzii/cordvip) |
 | `adaptac` | 未来接触力引导动作 | [Adaptive Visuo-Tactile Fusion with Predictive Force Attention for Dexterous Manipulation](https://arxiv.org/abs/2505.13982) | [kingchou007/adaptac-dex](https://github.com/kingchou007/adaptac-dex) |
+| `hand_query` | 腕部与五指关键点 Query、逐指局部力门控、多层点云特征和 3D 几何交叉注意力 | 本仓库方法 | — |
 
 **本仓库配方**
 
 - `flowmatch` 是 19 维关节空间的流匹配基线。可选的手臂与手部分解模式借鉴了 DeCAL 的动作表示。[本地配方](dexmani_policy/configs/flowmatch.yaml) · [DeCAL: Towards Physically-Grounded Dexterous Vision-Language-Action Models via Contact-Aware Latent Co-Imagination](https://arxiv.org/abs/2609.09119) · [AureleoPKU/DeCAL](https://github.com/AureleoPKU/DeCAL)
+- `hand_query` 使用 4 层 Point Transformer 提取场景点特征，以 Wrist + 五指 XYZ 构造 6 个空间 Query；局部 3D Force 仅通过逐指残差门控调制对应指尖 Query，再由相对 3D 几何偏置 Cross-Attention 检索点云初始特征及各层中间特征。[本地配方](dexmani_policy/configs/hand_query.yaml)
 
 ## 文档
 
 - [预训练权重](data/README.md)
 - [SSH 远程训练](SSH服务器训练部署.md)
+
+
+`hand_query` 数据约定：`point_cloud`、`eef_pose` 和 `fingertip_xyz` 必须处于同一机器人 Base Frame；`eef_pose` 为 `[xyz, rot6d]`，`fingertip_xyz` 和 `finger_tactile_force` 的五指顺序均为拇指、食指、中指、无名指、小指。配套 `dexmani_sim` 的 `finger_tactile_force` 已按传感器量程归一化；若使用原始牛顿值，应通过 `agent.tactile_force_scale` 设置每轴缩放量。
