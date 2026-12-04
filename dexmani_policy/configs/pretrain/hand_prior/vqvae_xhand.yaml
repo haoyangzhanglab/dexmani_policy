@@ -9,7 +9,7 @@ dataset:
 vq_vae:
   seed: 42
   num_layers: 3
-  hidden_dim: 128
+  hidden_dim: 256
   latent_dim: 32
   codebook_export: xhand_learned_rvq_pc1
   num_epochs: 600

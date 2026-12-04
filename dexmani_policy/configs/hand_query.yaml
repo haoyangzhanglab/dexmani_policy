@@ -21,7 +21,17 @@ dataloader:
 dataset:
   _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
   sensor_modalities: [point_cloud, eef_pose, fingertip_xyz, finger_tactile_force]
-  augmentation_cfg: null
+
+  augmentation_cfg:
+    pc:
+      coord_noise:
+        noise_std: 0.002
+        clip_range: 0.004
+        prob: 1.0
+
+      dropout:
+        max_dropout_ratio: 0.2
+        prob: 1.0
 
 agent:
   action_repeat: 4
@@ -38,7 +48,7 @@ agent:
   # Local patch embedding + four global 3D point-transformer blocks.
   pc_encoder_config:
     channels: 192
-    local_hidden_dim: 32
+    local_hidden_dim: 48
     num_patches: 128
     group_size: 32
     depth: 4

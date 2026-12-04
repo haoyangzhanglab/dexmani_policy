@@ -37,7 +37,7 @@ def modulate(x, shift, scale):
 
 
 class SinusoidalTimestepEmbedding(nn.Module):
-    """Discrete diffusion sin/cos features with endpoint-inclusive log frequencies."""
+    """Sine then cosine features for integer or continuous timesteps."""
 
     def __init__(self, dim: int):
         super().__init__()

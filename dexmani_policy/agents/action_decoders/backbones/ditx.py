@@ -269,12 +269,8 @@ class ConsistencyDiTX(nn.Module):
 
         self.context_embedder = nn.Linear(obs_token_dim, hidden_dim)
         self.context_frame_pos_embed = nn.Parameter(torch.zeros(1, n_obs_steps, hidden_dim))
-        self.timestep_embedder = TimestepMLP(
-            timestep_embed_dim, hidden_dim, embedding=FlowTimestepEmbedding(timestep_embed_dim),
-        )
-        self.target_t_embedder = TimestepMLP(
-            target_t_embed_dim, hidden_dim, embedding=FlowTimestepEmbedding(target_t_embed_dim),
-        )
+        self.timestep_embedder = TimestepMLP(timestep_embed_dim, hidden_dim)
+        self.target_t_embedder = TimestepMLP(target_t_embed_dim, hidden_dim)
 
         self.timestep_and_target_t_fusion = nn.Linear(hidden_dim * 2, hidden_dim)
         self.adaln_modulation = AdaLNModulation(hidden_dim, n_layers)
@@ -315,20 +311,12 @@ class ConsistencyDiTX(nn.Module):
         nn.init.normal_(self.context_embedder.weight, std=WEIGHT_INIT_STD)
         nn.init.zeros_(self.context_frame_pos_embed)
 
-        for layer in self.timestep_embedder.net:
-            if isinstance(layer, nn.Linear):
-                nn.init.normal_(layer.weight, std=WEIGHT_INIT_STD)
-                if layer.bias is not None:
-                    nn.init.zeros_(layer.bias)
-
-        for layer in self.target_t_embedder.net:
-            if isinstance(layer, nn.Linear):
-                nn.init.normal_(layer.weight, std=WEIGHT_INIT_STD)
-                if layer.bias is not None:
-                    nn.init.zeros_(layer.bias)
+        for encoder in (self.timestep_embedder, self.target_t_embedder):
+            for layer in encoder.net:
+                if isinstance(layer, nn.Linear):
+                    nn.init.normal_(layer.weight, std=WEIGHT_INIT_STD)
 
         nn.init.normal_(self.timestep_and_target_t_fusion.weight, std=WEIGHT_INIT_STD)
-        nn.init.zeros_(self.timestep_and_target_t_fusion.bias)
 
         nn.init.zeros_(self.final_layer.ffn_final.fc2.weight)
 
