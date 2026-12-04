@@ -46,7 +46,7 @@ class FieldNormalizer(nn.Module):
     def normalize(self, value) -> torch.Tensor:
         scale, offset = self.scale, self.offset
         value = torch.as_tensor(value, dtype=scale.dtype, device=scale.device)
-        return (value * scale).add_(offset)
+        return torch.addcmul(offset, value, scale)
 
     def unnormalize(self, value) -> torch.Tensor:
         scale, offset = self.scale, self.offset

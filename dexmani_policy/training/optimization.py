@@ -1,21 +1,23 @@
 import torch
 from torch.nn.modules.batchnorm import _BatchNorm
-from torch.optim.swa_utils import get_ema_multi_avg_fn
 
-from dexmani_policy.training.logging import accumulate_metrics
+from dexmani_policy.training.logging import accumulate_metrics, scalar_metrics
 
 
 def restore_optimizer(optimizer, state):
     groups, saved = optimizer.param_groups, state["param_groups"]
-    if len(groups) != len(saved) or any(
-        current["param_names"] != previous["param_names"]
-        for current, previous in zip(groups, saved)
-    ):
+    if [g["param_names"] for g in groups] != [g["param_names"] for g in saved]:
         raise ValueError("Optimizer parameter groups changed")
     optimizer.load_state_dict(state)
 
 
 def backward_microbatches(iterator, group_size, parameters, forward, *, device, log_metrics):
+    if group_size == 1:
+        loss, metrics, _ = forward(next(iterator))
+        finite_loss = torch.isfinite(loss.detach())
+        loss.backward()
+        return finite_loss, dict(scalar_metrics(metrics)) if log_metrics else {}
+
     finite_loss = torch.ones((), dtype=torch.bool, device=device)
     totals: dict[str, torch.Tensor | float] = {}
     sample_count = 0
@@ -23,20 +25,17 @@ def backward_microbatches(iterator, group_size, parameters, forward, *, device, 
         loss, metrics, count = forward(next(iterator))
         sample_count += count
         finite_loss.logical_and_(torch.isfinite(loss.detach()))
-        (loss * count if group_size > 1 and count != 1 else loss).backward()
+        (loss * count if count != 1 else loss).backward()
         if log_metrics:
             accumulate_metrics(totals, metrics, weight=count)
-    if group_size > 1:
-        for parameter in parameters:
-            if parameter.grad is not None:
-                parameter.grad.div_(sample_count)
+    grads = [p.grad for p in parameters if p.grad is not None]
+    if grads:
+        torch._foreach_div_(grads, sample_count)
     return finite_loss, {key: value / sample_count for key, value in totals.items()}
 
 
 def clip_gradients(parameters, finite_loss, max_grad_norm=0.0, *, step):
-    norm = torch.nn.utils.clip_grad_norm_(
-        parameters, max_grad_norm or float("inf"), error_if_nonfinite=False,
-    ).detach()
+    norm = torch.nn.utils.clip_grad_norm_(parameters, max_grad_norm or float("inf"))
     if not (finite_loss & torch.isfinite(norm)):
         raise FloatingPointError(f"Non-finite loss or gradient norm at step {step}")
     return norm
@@ -57,8 +56,9 @@ def build_optimizer(
     groups = model.optimizer_groups(lr, obs_lr, weight_decay, obs_weight_decay)
     groups = [group for group in groups if group["params"]]
     names = {id(param): name for name, param in model.named_parameters() if param.requires_grad}
-    if {id(param) for group in groups for param in group["params"]} != names.keys():
-        raise ValueError("Optimizer groups must cover all trainable parameters and only those parameters")
+    grouped_ids = [id(param) for group in groups for param in group["params"]]
+    if len(grouped_ids) != len(names) or set(grouped_ids) != names.keys():
+        raise ValueError("Optimizer groups must contain each trainable parameter exactly once")
 
     for group in groups:
         group["param_names"] = [names[id(p)] for p in group["params"]]
@@ -96,8 +96,8 @@ class EMA:
                     ema_module.buffers(recurse=False), module.buffers(recurse=False),
                 ))
 
-        self.parameters = []
-        self.ema_parameters = []
+        self.parameters: list[torch.Tensor] = []
+        self.ema_parameters: list[torch.Tensor] = []
         for param, ema_param in zip(model.parameters(), ema_model.parameters()):
             if param in batch_norm_parameters:
                 self.batch_norm_state.append((ema_param, param))
@@ -120,8 +120,7 @@ class EMA:
     @torch.no_grad()
     def step(self, global_step: int) -> None:
         if self.parameters:
-            update = get_ema_multi_avg_fn(self.get_decay(global_step))
-            update(self.ema_parameters, self.parameters, global_step)
+            torch._foreach_lerp_(self.ema_parameters, self.parameters, 1 - self.get_decay(global_step))
         for ema_tensor, tensor in self.batch_norm_state:
             ema_tensor.copy_(tensor)
 
@@ -140,7 +139,9 @@ def build_scheduler(
     # LambdaLR takes its first step during construction using the current budget.
     last_epoch = state["last_epoch"] - 1 if state is not None else -1
     if name == "cosine_with_min_lr":
-        from transformers.optimization import get_cosine_with_min_lr_schedule_with_warmup
+        from transformers.optimization import (
+            get_cosine_with_min_lr_schedule_with_warmup,
+        )
 
         if lr_min is None or not 0 <= lr_min < optimizer.defaults["lr"] < float("inf"):
             raise ValueError("training.lr_min must satisfy 0 <= lr_min < optimizer.lr < inf")

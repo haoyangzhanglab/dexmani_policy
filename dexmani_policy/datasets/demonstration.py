@@ -8,9 +8,14 @@ import numpy as np
 import torch
 
 from dexmani_policy.common.config import (
-    CALIBRATED_POINT_CLOUD_FIELDS, POINT_CLOUD_FIELDS, validate_nonempty_point_cloud,
+    CALIBRATED_POINT_CLOUD_FIELDS,
+    POINT_CLOUD_FIELDS,
+    validate_nonempty_point_cloud,
 )
-from dexmani_policy.common.image_util import preprocess_rgb_train, validate_rgb_preprocessing
+from dexmani_policy.common.image_util import (
+    preprocess_rgb_train,
+    validate_rgb_preprocessing,
+)
 from dexmani_policy.common.pytorch_util import dict_apply
 from dexmani_policy.datasets.episode_store import EpisodeStore
 from dexmani_policy.datasets.sampler import SequenceSampler
@@ -58,9 +63,11 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         self.pad_after = pad_after
 
         self.sensor_modalities = sensor_modalities
-        self.episode_store = EpisodeStore(zarr_path, keys=self.data_keys, pc_dim=pc_dim)
+        self.consumed_fields = self._build_fields()
+        self.episode_store = EpisodeStore(zarr_path, keys=self.consumed_fields, pc_dim=pc_dim)
         self.build_augmentors(augmentation_cfg)
-        if CALIBRATED_POINT_CLOUD_FIELDS.issubset(sensor_modalities):
+        self._calibrated_point_cloud = CALIBRATED_POINT_CLOUD_FIELDS.issubset(sensor_modalities)
+        if self._calibrated_point_cloud:
             if rgb_preprocess_size is not None:
                 raise ValueError(
                     "Pinhole RGB must retain its input resolution in Dataset; resize in ImageProcessor"
@@ -81,17 +88,11 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         if not len(self.sampler):
             raise ValueError("No training sequence windows: selected episodes are too short")
 
-    @property
-    def data_keys(self):
-        return list(self.sensor_modalities) + [self.action_key]
-
-    @property
-    def consumed_fields(self):
-        fields = dict.fromkeys(self.data_keys)
-        if self.pc_dim is not None:
-            for key in POINT_CLOUD_FIELDS.intersection(fields):
-                fields[key] = slice(0, self.pc_dim)
-        return fields
+    def _build_fields(self) -> dict[str, slice | None]:
+        return {
+            key: slice(0, self.pc_dim) if self.pc_dim is not None and key in POINT_CLOUD_FIELDS else None
+            for key in (*self.sensor_modalities, self.action_key)
+        }
 
     @property
     def action_dim(self):
@@ -107,7 +108,7 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         return (
             f"{Path(store.path).name}: {format_split_summary(store, self.train_mask, self.val_mask)}; "
             f"{validation_note}train windows={len(self):,}; "
-            f"fields={', '.join(self.data_keys)}"
+            f"fields={', '.join(self.consumed_fields)}"
         )
 
     def build_sampler(self, episode_mask):
@@ -141,7 +142,7 @@ class DemonstrationDataset(torch.utils.data.Dataset):
 
     def _prepare_sample(self, data, index):
         obs = data["obs"]
-        if CALIBRATED_POINT_CLOUD_FIELDS.issubset(obs):
+        if self._calibrated_point_cloud:
             validate_nonempty_point_cloud(
                 obs["point_cloud"], source=f"{self.episode_store.path}, sample {index}",
             )

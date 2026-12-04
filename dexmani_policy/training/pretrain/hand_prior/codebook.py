@@ -62,7 +62,11 @@ def export_codebook(checkpoint_path: str | Path, output_path: str | Path, *, ove
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     export = validate_codebook_export(checkpoint["codebook_export"])
     learned = export == XHAND_EXPORT
-    model = HandVQVAE.from_checkpoint(checkpoint).eval()
+    # The checkpoint supplies every parameter and EMA buffer for this read-only export.
+    with torch.device("meta"):
+        model = HandVQVAE(**checkpoint["model_config"])
+    model.load_state_dict(checkpoint["model_state_dict"], strict=True, assign=True)
+    model.float().eval()
     state = checkpoint["normalizer_state_dict"]
     scale, offset = state["fields.hand.scale"], state["fields.hand.offset"]
     poses = ordered_hand_poses(model, checkpoint["hand_bounds"], scale, offset, use_learned_weights=learned)

@@ -2,11 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from dexmani_policy.agents.action_decoders.backbones.ditx import DiTX
-from dexmani_policy.agents.action_decoders.backbones.factorized_action_io import (
-    FactorizedActionIO,
-)
-from dexmani_policy.agents.action_decoders.flow import RectifiedFlow
+from dexmani_policy.agents.action_decoders.ditx_flow import build_ditx_flow
 from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
 from dexmani_policy.agents.policies.base import Policy
 
@@ -62,31 +58,13 @@ class FlowMatch(Policy):
             rgb_semantic_sampling=rgb_semantic_sampling,
         )
 
-        backbone = DiTX(
-            horizon=horizon,
-            action_dim=action_dim,
-            n_obs_steps=n_obs_steps,
-            obs_token_dim=obs_encoder.out_dim,
-            timestep_embed_dim=timestep_embed_dim,
-            hidden_dim=hidden_dim,
-            n_layers=n_layers,
-            n_head=n_head,
-            mlp_ratio=mlp_ratio,
-            p_drop_attn=p_drop_attn,
-            qkv_bias=qkv_bias,
-            qk_norm=qk_norm,
-            action_io=FactorizedActionIO(horizon, hidden_dim) if factorized else None,
+        action_decoder = build_ditx_flow(
+            horizon=horizon, action_dim=action_dim, n_obs_steps=n_obs_steps, obs_token_dim=obs_encoder.out_dim,
+            hidden_dim=hidden_dim, n_layers=n_layers, n_head=n_head, mlp_ratio=mlp_ratio,
+            p_drop_attn=p_drop_attn, timestep_embed_dim=timestep_embed_dim, qkv_bias=qkv_bias, qk_norm=qk_norm,
+            factorized=factorized, num_inference_steps=num_inference_steps, action_repeat=action_repeat,
+            time_sample_mode=time_sample_mode, time_shift_alpha=time_shift_alpha,
         )
-
-        action_decoder = RectifiedFlow(
-            model=backbone,
-            num_inference_steps=num_inference_steps,
-            action_repeat=action_repeat,
-            share_context_kv=True,
-            time_sample_mode=time_sample_mode,
-            time_shift_alpha=time_shift_alpha,
-        )
-
         super().__init__(
             obs_encoder=obs_encoder,
             action_decoder=action_decoder,

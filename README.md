@@ -25,7 +25,7 @@ python -m pip install -e . --no-deps
 以 `multi_grasp` 为例。安装 `dexmani_sim`，将示教放在 `robot_data/dexmani_sim/multi_grasp.zarr`，并准备该任务的评测种子池。 [仿真数据准备](https://github.com/haoyangzhanglab/dexmani_sim)
 
 ```bash
-RECIPE=dp3  # 使用四路手部与场景观测时可选 hand_query
+RECIPE=dp3  # 四路手部与场景观测可选 hand_query，启用未来触觉监督可选 hand_query_foresight
 RUN=experiments/train/${RECIPE}/multi_grasp/run01
 bash scripts/training/train.sh "$RECIPE" task_name=multi_grasp hydra.run.dir="$RUN"
 bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episodes 100
@@ -59,12 +59,14 @@ bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate --checkp
 | `cordvip` | 手物接触与协调表征 | [CordViP: Correspondence-based Visuomotor Policy for Dexterous Manipulation in Real-World](https://arxiv.org/abs/2502.08449) | [xuanxuanzzzii/cordvip](https://github.com/xuanxuanzzzii/cordvip) |
 | `adaptac` | 未来接触力引导动作 | [Adaptive Visuo-Tactile Fusion with Predictive Force Attention for Dexterous Manipulation](https://arxiv.org/abs/2505.13982) | [kingchou007/adaptac-dex](https://github.com/kingchou007/adaptac-dex) |
 | [hand_query](dexmani_policy/configs/hand_query.yaml) | 用腕部与指尖位置、触觉力查询场景点云 | 本仓库方法 | — |
+| [hand_query_foresight](dexmani_policy/configs/hand_query_foresight.yaml) | 训练时用手部 Query 和专家动作预测执行 `n_action_steps` 步后的五指触觉力 | 本仓库方法 | — |
 
 **本仓库配方**
 
 - `flowmatch` 是 19 维关节空间的流匹配基线。可选的手臂与手部分解模式借鉴了 DeCAL 的动作表示。[本地配方](dexmani_policy/configs/flowmatch.yaml) · [DeCAL: Towards Physically-Grounded Dexterous Vision-Language-Action Models via Contact-Aware Latent Co-Imagination](https://arxiv.org/abs/2609.09119) · [AureleoPKU/DeCAL](https://github.com/AureleoPKU/DeCAL)
 - `sat` 用两帧 RGB、点云、相机标定和关节状态预测 xArm7 + XHand 的 19 维绝对关节动作。默认预测 16 步，返回 15 步未来动作，仿真每轮执行前 8 步。推理从零开始做 10 步 Euler 积分，RTC 关闭。训练前用 `bash scripts/utils/download_pretrained.sh dinov2` 准备 DINOv2 权重。
 - `hand_query` 要求 `point_cloud`、`eef_pose` 和 `fingertip_xyz` 使用同一机器人基座坐标系，位置单位为米。`eef_pose` 的腕部 XYZ 后依次存放旋转矩阵第一列和第二列。`fingertip_xyz` 与 `finger_tactile_force` 均按拇指、食指、中指、无名指、小指排列。力使用各指传感器的局部坐标系，并按量程归一化。
+- `hand_query_foresight` 复用上述观测与推理路径。默认两帧观测 `O[0:2]` 与专家动作 `A[1:9]` 对应标签 `F[9]`。采样时仅保留标签仍在同一 episode 内的窗口。调整执行步数时，覆盖顶层 `n_action_steps` 即可同步动作窗口和标签。
 
 ## 文档
 

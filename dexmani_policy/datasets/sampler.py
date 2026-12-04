@@ -11,20 +11,14 @@ def window_indices(
     pad_after: int = 0,
 ) -> np.ndarray:
     """Rows are (window start before clipping, episode start, exclusive episode end)."""
-    episode_starts = np.r_[0, episode_ends[:-1]]
+    episode_starts = np.r_[0, episode_ends][:-1]
     counts = np.maximum(episode_ends - episode_starts - sequence_length + pad_before + pad_after + 1, 0)
     counts[~episode_mask] = 0
-    indices = np.empty((counts.sum(), 3), dtype=np.int64)
-    cursor = 0
-    for episode in np.flatnonzero(counts):
-        start_idx, end_idx = episode_starts[episode], episode_ends[episode]
-        window_starts = np.arange(-pad_before, counts[episode] - pad_before, dtype=np.int64)
-        next_cursor = cursor + counts[episode]
-        indices[cursor:next_cursor, 0] = start_idx + window_starts
-        indices[cursor:next_cursor, 1] = start_idx
-        indices[cursor:next_cursor, 2] = end_idx
-        cursor = next_cursor
-
+    # At each episode's first output row the window starts at episode_start - pad_before.
+    first_rows = counts.cumsum() - counts
+    offsets = episode_starts - pad_before - first_rows
+    indices = np.repeat(np.column_stack((offsets, episode_starts, episode_ends)), counts, axis=0)
+    indices[:, 0] += np.arange(len(indices))
     return indices
 
 

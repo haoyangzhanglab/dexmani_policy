@@ -1,0 +1,16 @@
+defaults:
+  - hand_query
+  - _self_
+
+policy_name: hand_query_foresight
+
+dataset:
+  _target_: dexmani_policy.datasets.variants.hand_query_foresight.HandQueryForesightDataset
+  foresight_horizon: ${n_action_steps}
+
+agent:
+  foresight_enabled: true
+  foresight_loss_weight: 0.05
+  foresight_action_embed_dim: 128
+  foresight_hidden_dim: 128
+  foresight_smooth_l1_beta: 0.1

@@ -78,3 +78,5 @@ def validate_config(cfg):
         raise ValueError(f"{cls.__name__} does not support {cfg.action_key}")
     if cfg.agent.get("center_rotvec", False) and cfg.action_key != "action_rotvec":
         raise ValueError("agent.center_rotvec requires action_rotvec")
+    if cfg.agent.get("foresight_enabled", False) and cfg.dataset.get("foresight_horizon") != cfg.n_action_steps:
+        raise ValueError("HQ-Foresight requires dataset.foresight_horizon == n_action_steps")

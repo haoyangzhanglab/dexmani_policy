@@ -4,6 +4,14 @@ import torch
 BT601_LUMA = (0.299, 0.587, 0.114)
 
 
+def _noise_parameters(noise_std, clip_range):
+    std = float(noise_std)
+    limit = 2.0 * std if clip_range is None else float(clip_range)
+    if not np.isfinite((std, limit)).all() or min(std, limit) < 0:
+        raise ValueError("noise_std/clip_range must be finite and non-negative")
+    return std, limit
+
+
 def clipped_gaussian_noise(shape, std, clip_range, dtype):
     noise = np.random.normal(0, std, shape)
     np.clip(noise, -clip_range, clip_range, out=noise)
@@ -12,6 +20,11 @@ def clipped_gaussian_noise(shape, std, clip_range, dtype):
 
 def sample_range(bounds):
     return bounds[0] if bounds[0] == bounds[1] else np.random.uniform(*bounds)
+
+
+def _validate_color_strengths(*strengths):
+    if any(not isinstance(value, (int, float)) or not np.isfinite(value) or value < 0 for value in strengths):
+        raise ValueError("color strengths must be finite non-negative scalars")
 
 
 class Augmentation:
@@ -31,50 +44,32 @@ class PointColorJitter(Augmentation):
 
     def __init__(self, brightness=0.125, contrast=0.5, saturation=0.5, prob=1.0):
         super().__init__(prob=prob)
-        self.brightness = self.make_range(brightness, center=0.0, symmetric=True)
-        self.contrast = self.make_range(contrast, center=1.0)
-        self.saturation = self.make_range(saturation, center=1.0)
-
-    @staticmethod
-    def make_range(value, center, symmetric=False):
-        if not isinstance(value, (int, float)) or not np.isfinite(value) or value < 0:
-            raise ValueError("color strengths must be finite non-negative scalars")
-        return [-value, value] if symmetric else [max(0.0, center - value), center + value]
+        _validate_color_strengths(brightness, contrast, saturation)
+        self.brightness = (-brightness, brightness)
+        self.contrast = (max(0.0, 1.0 - contrast), 1.0 + contrast)
+        self.saturation = (max(0.0, 1.0 - saturation), 1.0 + saturation)
 
     def augment(self, x):
-        rgb = x[..., -3:].reshape(-1, 3)
-
-        self.apply_brightness(rgb)
-        self.apply_contrast(rgb)
-        self.apply_saturation(rgb)
-
-        np.clip(rgb, 0.0, 1.0, out=rgb)
-
-    def apply_brightness(self, rgb):
+        # Pack the interleaved RGB channels once for the repeated arithmetic passes.
+        target = x[..., -3:]
+        rgb = target.copy()
         delta = sample_range(self.brightness)
-        if delta == 0:
-            return
-        rgb += delta
+        if delta != 0:
+            rgb += delta
+        contrast = sample_range(self.contrast)
+        if contrast != 1:
+            mean = rgb.mean()
+            rgb -= mean
+            rgb *= contrast
+            rgb += mean
+        saturation = sample_range(self.saturation)
+        if saturation != 1:
+            gray = rgb @ BT601_LUMA
+            gray *= 1.0 - saturation
+            rgb *= saturation
+            rgb += gray[..., None]
+        np.clip(rgb, 0.0, 1.0, out=target)
 
-    def apply_contrast(self, rgb):
-        factor = sample_range(self.contrast)
-        if factor == 1:
-            return
-        mean = rgb.mean()
-        rgb -= mean
-        rgb *= factor
-        rgb += mean
-
-    def apply_saturation(self, rgb):
-        factor = sample_range(self.saturation)
-        if factor == 1:
-            return
-        gray = np.dot(rgb, BT601_LUMA)
-        inv_factor = 1.0 - factor
-        rgb *= factor
-        rgb[:, 0] += gray * inv_factor
-        rgb[:, 1] += gray * inv_factor
-        rgb[:, 2] += gray * inv_factor
 
 class PointDropout(Augmentation):
     """Replace dropped rows with the first point, sampling a dropout ratio per frame."""
@@ -101,10 +96,7 @@ class PointCoordinateNoise(Augmentation):
 
     def __init__(self, noise_std=0.002, clip_range=None, prob=1.0):
         super().__init__(prob=prob)
-        self.noise_std = float(noise_std)
-        self.clip_range = float(clip_range) if clip_range is not None else 2.0 * self.noise_std
-        if not np.isfinite((self.noise_std, self.clip_range)).all() or min(self.noise_std, self.clip_range) < 0:
-            raise ValueError("noise_std/clip_range must be finite and non-negative")
+        self.noise_std, self.clip_range = _noise_parameters(noise_std, clip_range)
 
     def augment(self, x):
         if self.noise_std <= 0:
@@ -119,10 +111,7 @@ class StateNoise(Augmentation):
 
     def __init__(self, noise_std=0.0002, clip_range=None, prob=1.0):
         super().__init__(prob=prob)
-        self.noise_std = float(noise_std)
-        self.clip_range = float(clip_range) if clip_range is not None else 2.0 * self.noise_std
-        if not np.isfinite((self.noise_std, self.clip_range)).all() or min(self.noise_std, self.clip_range) < 0:
-            raise ValueError("noise_std/clip_range must be finite and non-negative")
+        self.noise_std, self.clip_range = _noise_parameters(noise_std, clip_range)
 
     def augment(self, x):
         x += clipped_gaussian_noise(x.shape, self.noise_std, self.clip_range, x.dtype)
@@ -140,12 +129,10 @@ class ImageAugmentation:
         grayscale_prob=0.2,
         prob=1.0,
     ):
-        import torchvision.transforms.v2 as v2
+        from torchvision.transforms import v2
 
-        if any(not isinstance(value, (int, float)) or not np.isfinite(value) or value < 0
-               for value in (brightness, contrast, saturation, hue)):
-            raise ValueError("color strengths must be finite non-negative scalars")
-        if not np.isfinite((grayscale_prob, prob)).all() or not 0 <= grayscale_prob <= 1 or not 0 <= prob <= 1:
+        _validate_color_strengths(brightness, contrast, saturation, hue)
+        if not (0 <= grayscale_prob <= 1 and 0 <= prob <= 1):
             raise ValueError("RGB augmentation probabilities must be finite in [0,1]")
         operations = []
         if prob > 0:

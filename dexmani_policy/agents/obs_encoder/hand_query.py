@@ -18,24 +18,25 @@ from dexmani_policy.common.config import positive_float, positive_int
 
 
 class FourierPositionEncoding(nn.Module):
-    def __init__(self, num_bands: int = 4, scale: float = 0.10) -> None:
+    def __init__(self, num_bands: int = 4, scale: float = 0.10, *, include_distance: bool = False) -> None:
         super().__init__()
         positive_int(num_bands, "num_bands")
         self.scale = positive_float(scale, "scale")
         self.register_buffer(
             "frequencies",
-            2.0 ** torch.arange(num_bands, dtype=torch.float32),
+            (math.pi / self.scale) * 2.0 ** torch.arange(num_bands, dtype=torch.float32),
             persistent=False,
         )
-        self.out_dim = 3 + 6 * num_bands
+        self.include_distance = include_distance
+        self.out_dim = 3 + 6 * num_bands + int(include_distance)
 
     def forward(self, xyz: torch.Tensor) -> torch.Tensor:
-        xyz = xyz.float()
-        angles = xyz.unsqueeze(-1) * self.frequencies * (math.pi / self.scale)
-        return torch.cat(
-            (xyz, angles.sin().flatten(-2), angles.cos().flatten(-2)),
-            dim=-1,
-        )
+        coords = xyz.float()
+        angles = coords.unsqueeze(-1) * self.frequencies
+        features = [coords, angles.sin().flatten(-2), angles.cos().flatten(-2)]
+        if self.include_distance:
+            features.append(xyz.norm(dim=-1, keepdim=True) / self.scale)
+        return torch.cat(features, dim=-1)
 
 
 def rotation_6d_to_matrix(rotation_6d: torch.Tensor) -> torch.Tensor:
@@ -71,33 +72,20 @@ class HandKinematicQueryEncoder(nn.Module):
         eef_pose: torch.Tensor,
         fingertip_xyz: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        if eef_pose.ndim != 2 or eef_pose.shape[-1] != 9:
-            raise ValueError(f"eef_pose must have shape [B,9], got {tuple(eef_pose.shape)}")
-        if fingertip_xyz.shape != (eef_pose.shape[0], 5, 3):
-            raise ValueError(
-                f"fingertip_xyz must have shape [B,5,3], got {tuple(fingertip_xyz.shape)}"
-            )
-
-        wrist_xyz = eef_pose[:, :3].float()
-        wrist_rot6d = eef_pose[:, 3:9].float()
-        fingertips = fingertip_xyz.float()
-        keypoints_xyz = torch.cat((wrist_xyz.unsqueeze(1), fingertips), dim=1)
+        wrist_xyz, wrist_rot6d = eef_pose.float().split((3, 6), dim=-1)
+        wrist_xyz = wrist_xyz.unsqueeze(1)
+        keypoints_xyz = torch.cat((wrist_xyz, fingertip_xyz.float()), dim=1)
         # Keep metric offsets in FP32 before applying the high-frequency Fourier bands.
         with torch.autocast(device_type=wrist_xyz.device.type, enabled=False):
             rotation = rotation_6d_to_matrix(wrist_rot6d)
-            relative_xyz = (keypoints_xyz - wrist_xyz.unsqueeze(1)) @ rotation
+            relative_xyz = (keypoints_xyz - wrist_xyz) @ rotation
 
-        absolute_features = self.position_encoding(keypoints_xyz)
-        relative_features = self.position_encoding(relative_xyz)
+        positions = torch.stack((keypoints_xyz, relative_xyz), dim=-2)
+        position_features = self.position_encoding(positions).flatten(-2)
         orientation = self.orientation_encoder(wrist_rot6d).unsqueeze(1).expand(-1, self.num_queries, -1)
         finger_features = self.finger_embedding.weight.expand(eef_pose.shape[0], -1, -1)
 
-        queries = self.query_encoder(
-            torch.cat(
-                (absolute_features, relative_features, orientation, finger_features),
-                dim=-1,
-            )
-        )
+        queries = self.query_encoder(torch.cat((position_features, orientation, finger_features), dim=-1))
         return queries, keypoints_xyz
 
 
@@ -126,11 +114,7 @@ class PerFingerForceGate(nn.Module):
         self.force_projection = nn.Linear(channels, channels, bias=False)
         self.finger_embedding = nn.Embedding(5, channels)
         gate_hidden = max(channels // 2, 16)
-        self.gate = nn.Sequential(
-            nn.Linear(2 * channels, gate_hidden),
-            nn.GELU(),
-            nn.Linear(gate_hidden, 1),
-        )
+        self.gate = build_mlp([2 * channels, gate_hidden, 1], normalize=False)
         self.residual_scale = nn.Parameter(torch.tensor(float(residual_scale)))
 
     def forward(self, hand_queries: torch.Tensor, fingertip_force: torch.Tensor) -> torch.Tensor:
@@ -142,18 +126,12 @@ class PerFingerForceGate(nn.Module):
         force = fingertip_force.float() / self.force_scale
         force_tokens = self.force_encoder(force.to(self.force_encoder[0].weight.dtype))
         finger_embedding = self.finger_embedding.weight.to(force_tokens.dtype)
-        gate_input = torch.cat(
-            (hand_queries[:, 1:].to(force_tokens.dtype), force_tokens + finger_embedding),
-            dim=-1,
-        )
-        gate = torch.sigmoid(self.gate(gate_input))
+        wrist, fingers = hand_queries.split((1, 5), dim=1)
+        gate_input = torch.cat((fingers.to(force_tokens.dtype), force_tokens + finger_embedding), dim=-1)
+        gate = torch.sigmoid(self.gate(gate_input)).to(fingers.dtype)
         force_delta = self.force_projection(force_tokens).to(hand_queries.dtype)
-        updated_fingers = (
-            hand_queries[:, 1:]
-            + self.residual_scale.to(hand_queries.dtype) * gate.to(hand_queries.dtype) * force_delta
-        )
-        # The wrist query has no corresponding fingertip sensor and remains unchanged.
-        return torch.cat((hand_queries[:, :1], updated_fingers), dim=1)
+        updated_fingers = torch.addcmul(fingers, gate * self.residual_scale.to(fingers.dtype), force_delta)
+        return torch.cat((wrist, updated_fingers), dim=1)
 
 
 class GeometryAwareCrossAttention(nn.Module):
@@ -188,11 +166,9 @@ class GeometryAwareCrossAttention(nn.Module):
         self.value_projection = nn.Linear(channels, channels, bias=False)
         self.output_projection = nn.Linear(channels, channels)
 
-        self.geometry_encoding = FourierPositionEncoding(geometry_num_bands, geometry_scale)
-        self.geometry_bias = nn.Sequential(
-            nn.Linear(self.geometry_encoding.out_dim + 1, geometry_hidden_dim),
-            nn.GELU(),
-            nn.Linear(geometry_hidden_dim, num_heads),
+        self.geometry_encoding = FourierPositionEncoding(geometry_num_bands, geometry_scale, include_distance=True)
+        self.geometry_bias = build_mlp(
+            [self.geometry_encoding.out_dim, geometry_hidden_dim, num_heads], normalize=False,
         )
         # Start from ordinary cross-attention and let training learn the useful metric bias.
         nn.init.zeros_(self.geometry_bias[-1].weight)
@@ -220,16 +196,10 @@ class GeometryAwareCrossAttention(nn.Module):
         value = value.unflatten(-1, heads).transpose(1, 2)
 
         relative_xyz = scene_xyz.unsqueeze(1) - hand_xyz.unsqueeze(2)
-        relative_features = self.geometry_encoding(relative_xyz)
-        relative_distance = relative_xyz.norm(dim=-1, keepdim=True) / self.geometry_encoding.scale
-        geometry_input = torch.cat((relative_features, relative_distance), dim=-1)
-        attention_bias = self.geometry_bias(geometry_input).permute(0, 3, 1, 2)
-        update = F.scaled_dot_product_attention(
-            query,
-            key,
-            value,
-            attn_mask=attention_bias.to(query.dtype),
-        )
+        geometry_input = self.geometry_encoding(relative_xyz)
+        # Fused SDPA needs unit stride along the scene-token dimension.
+        attention_bias = self.geometry_bias(geometry_input).permute(0, 3, 1, 2).contiguous()
+        update = F.scaled_dot_product_attention(query, key, value, attn_mask=attention_bias)
         update = update.transpose(1, 2).flatten(2)
 
         hand_queries = self.output_norm(hand_queries + self.output_projection(update))

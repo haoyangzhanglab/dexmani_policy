@@ -178,9 +178,3 @@ class HandVQVAE(nn.Module):
     @property
     def codebooks(self) -> Tensor:
         return torch.stack([layer.embed for layer in self.quantizer.layers])
-
-    @classmethod
-    def from_checkpoint(cls, checkpoint: dict) -> HandVQVAE:
-        model = cls(**checkpoint["model_config"])
-        model.load_state_dict(checkpoint["model_state_dict"], strict=True)
-        return model
