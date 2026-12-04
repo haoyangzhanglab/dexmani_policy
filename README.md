@@ -52,7 +52,7 @@ bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate --checkp
 | `dp3` | XYZ 点云与关节状态扩散策略 | [3D Diffusion Policy: Generalizable Visuomotor Policy Learning via Simple 3D Representations](https://arxiv.org/abs/2403.03954) | [YanjieZe/3D-Diffusion-Policy](https://github.com/YanjieZe/3D-Diffusion-Policy) |
 | `r3d` | 预训练三维表征 | [R3D: Revisiting 3D Policy Learning](https://arxiv.org/abs/2604.15281) | [Wushr-Lance/R3D-Policy](https://github.com/Wushr-Lance/R3D-Policy) |
 | [maniflow](dexmani_policy/configs/maniflow.yaml) | 流匹配与一致性训练 | [ManiFlow: A General Robot Manipulation Policy via Consistency Flow Training](https://arxiv.org/abs/2509.01819) | [allenai/maniflow](https://github.com/allenai/maniflow) |
-| `sat` | 按关节生成轨迹 | [Structural Action Transformer for 3D Dexterous Manipulation](https://arxiv.org/abs/2603.03960) | [XiaohanLei/SAT](https://github.com/XiaohanLei/SAT) |
+| [sat](dexmani_policy/configs/sat.yaml) | 官方 SAT 动作 Backbone 与 DexMani RGB‑3D 观测编码器 | [Structural Action Transformer for 3D Dexterous Manipulation](https://arxiv.org/abs/2603.03960) | [XiaohanLei/SAT 固定提交](https://github.com/XiaohanLei/SAT/tree/cd7c0a8877d6090a9a85ebee0ceca961830b3654) |
 | `dqrise` | 7 维手臂动作与单个手型编号联合预测。[XHand 码本预训练与初始化](data/README.md#项目内预训练产物) | [Learning Dexterous Manipulation with Quantized Hand State](https://arxiv.org/abs/2509.17450) | [rise-policy/DQ-RISE](https://github.com/rise-policy/DQ-RISE) |
 | `dexlatent` | 采用 XHand 连续手姿先验 | [Cross-Hand Latent Representation for Vision-Language-Action Models](https://openaccess.thecvf.com/content/CVPR2026/html/Jiang_Cross-Hand_Latent_Representation_for_Vision-Language-Action_Models_CVPR_2026_paper.html) | [EmptyBlueBox/DexLatent](https://github.com/EmptyBlueBox/DexLatent) |
 | `afro` | 场景动力学预训练 | [Bootstrap Dynamic-Aware 3D Visual Representation for Scalable Robot Learning](https://arxiv.org/abs/2512.00074) | [KolaKivy/AFRO](https://github.com/KolaKivy/AFRO) |
@@ -63,6 +63,7 @@ bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate --checkp
 **本仓库配方**
 
 - `flowmatch` 是 19 维关节空间的流匹配基线。可选的手臂与手部分解模式借鉴了 DeCAL 的动作表示。[本地配方](dexmani_policy/configs/flowmatch.yaml) · [DeCAL: Towards Physically-Grounded Dexterous Vision-Language-Action Models via Contact-Aware Latent Co-Imagination](https://arxiv.org/abs/2609.09119) · [AureleoPKU/DeCAL](https://github.com/AureleoPKU/DeCAL)
+- `sat` 用两帧 RGB、点云、相机标定和关节状态预测 xArm7 + XHand 的 19 维绝对关节动作。默认预测 16 步，返回 15 步未来动作，仿真每轮执行前 8 步。推理从零开始做 10 步 Euler 积分，RTC 关闭。训练前用 `bash scripts/utils/download_pretrained.sh dinov2` 准备 DINOv2 权重。
 - `hand_query` 要求 `point_cloud`、`eef_pose` 和 `fingertip_xyz` 使用同一机器人基座坐标系，位置单位为米。`eef_pose` 的腕部 XYZ 后依次存放旋转矩阵第一列和第二列。`fingertip_xyz` 与 `finger_tactile_force` 均按拇指、食指、中指、无名指、小指排列。力使用各指传感器的局部坐标系，并按量程归一化。
 
 ## 文档

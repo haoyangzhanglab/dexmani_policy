@@ -1,23 +1,43 @@
 from __future__ import annotations
 
-from functools import partial
 from typing import Literal
 
-from dexmani_policy.agents.action_decoders.backbones.dit import DiT
-from dexmani_policy.agents.action_decoders.backbones.ditx import DiTX
-from dexmani_policy.agents.action_decoders.backbones.sat_action_io import (
-    JointMapping,
-    ReadoutType,
-    SATActionIO,
+import torch
+from torch import nn
+
+from dexmani_policy.agents.action_decoders.backbones.sat import (
+    XARM7_XHAND_JOINTS, OfficialSATBackbone,
 )
 from dexmani_policy.agents.action_decoders.flow import RectifiedFlow
 from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
-from dexmani_policy.agents.policies.base import Policy
+from dexmani_policy.agents.policies.base import Policy, module_parameter_group, parameter_groups
+
+
+class SATObservationEncoder(nn.Module):
+    """Adapt frame-major RGB-3D tokens to SAT's observation context."""
+
+    def __init__(self, encoder: RGBPointObservationEncoder, out_dim: int) -> None:
+        super().__init__()
+        self.encoder = encoder
+        self.projection = nn.Linear(encoder.out_dim, out_dim)
+        self.frame_embedding = nn.Parameter(torch.zeros(1, encoder.n_obs_steps, 1, out_dim))
+
+    @property
+    def rgb_encoder(self):
+        return self.encoder.rgb_encoder
+
+    @property
+    def effective_config(self) -> dict:
+        return self.encoder.effective_config
+
+    def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
+        tokens = self.projection(self.encoder(obs))
+        frames = tokens.unflatten(1, (self.encoder.n_obs_steps, -1))
+        return (frames + self.frame_embedding.to(tokens.dtype)).flatten(1, 2)
 
 
 class SAT(Policy):
     required_identity_fields = frozenset({"point_cloud", "camera_intrinsic", "camera_extrinsic"})
-    supports_rtc = True
     supported_action_keys = ("action",)
 
     def __init__(
@@ -34,28 +54,25 @@ class SAT(Policy):
         rgb_backbone_config: dict | None = None,
         rgb_backbone_name: Literal["dino", "dinov3", "siglip"] = "dino",
         rgb_semantic_sampling: Literal["center", "group_mean"] = "center",
-        n_layers: int = 8,
-        hidden_dim: int = 256,
-        n_head: int = 8,
+        global_cond_dim: int = 128,
+        depth: int = 8,
+        num_heads: int = 8,
+        dim_head: int = 64,
         mlp_ratio: float = 4.0,
-        p_drop_attn: float = 0.0,
-        timestep_embed_dim: int = 128,
+        softclamp_value: float = 50.0,
+        fm_sigma: float = 0.0,
         num_inference_steps: int = 10,
-        qkv_bias: bool = True,
-        qk_norm: bool = True,
-        time_sample_mode: str = "beta",
-        time_shift_alpha: float = 3.0,
-        backbone_type: Literal["ditx", "dit"] = "ditx",
-        action_repeat: int = 4,
-        joint_mapping: JointMapping = "legacy",
-        readout: ReadoutType = "baseline",
+        time_sample_mode: str = "uniform",
+        action_repeat: int = 1,
+        inference_init: str = "zeros",
+        training_shuffle: bool = True,
     ) -> None:
-        if action_dim != 19 or hidden_dim % 4:
-            raise ValueError("SAT requires joint action_dim=19 and hidden_dim divisible by 4")
-        if backbone_type not in {"ditx", "dit"}:
-            raise ValueError("SAT backbone_type must be 'ditx' or 'dit'")
+        if (horizon, action_dim) != (16, len(XARM7_XHAND_JOINTS)):
+            raise ValueError("SAT requires horizon=16 and xArm7 + XHand12 actions")
+        if fm_sigma != 0.0:
+            raise ValueError("SAT uses RectifiedFlow with fm_sigma=0.0")
 
-        obs_encoder = RGBPointObservationEncoder(
+        rgb_point = RGBPointObservationEncoder(
             pc_dim=pc_dim,
             state_dim=state_dim,
             num_points=num_points,
@@ -66,32 +83,25 @@ class SAT(Policy):
             rgb_backbone_name=rgb_backbone_name,
             rgb_semantic_sampling=rgb_semantic_sampling,
         )
+        obs_encoder = SATObservationEncoder(rgb_point, out_dim=2 * global_cond_dim)
 
-        backbone_class = DiT if backbone_type == "dit" else partial(DiTX, horizon=horizon, action_dim=action_dim)
-        backbone = backbone_class(
-            n_obs_steps=n_obs_steps,
-            obs_token_dim=obs_encoder.out_dim,
-            timestep_embed_dim=timestep_embed_dim,
-            hidden_dim=hidden_dim,
-            n_layers=n_layers,
-            n_head=n_head,
+        backbone = OfficialSATBackbone(
+            horizon=horizon,
+            global_cond_dim=global_cond_dim,
+            depth=depth,
+            num_heads=num_heads,
+            dim_head=dim_head,
             mlp_ratio=mlp_ratio,
-            p_drop_attn=p_drop_attn,
-            qkv_bias=qkv_bias,
-            qk_norm=qk_norm,
-            action_io=SATActionIO(
-                horizon, hidden_dim, joint_mapping=joint_mapping, readout=readout,
-                time_dim=hidden_dim if backbone_type == "ditx" else timestep_embed_dim,
-            ),
+            softclamp_value=softclamp_value,
         )
 
         action_decoder = RectifiedFlow(
             model=backbone,
             num_inference_steps=num_inference_steps,
             action_repeat=action_repeat,
-            share_context_kv=backbone_type == "ditx",
             time_sample_mode=time_sample_mode,
-            time_shift_alpha=time_shift_alpha,
+            inference_init=inference_init,
+            training_shuffle=training_shuffle,
         )
 
         super().__init__(
@@ -102,3 +112,12 @@ class SAT(Policy):
             n_action_steps=n_action_steps,
             action_dim=action_dim,
         )
+
+    def optimizer_groups(
+        self, lr: float, obs_lr: float, weight_decay: float, obs_weight_decay: float,
+    ) -> list[dict]:
+        # Official SAT applies AdamW decay to the whole action backbone.
+        return [
+            module_parameter_group(self.action_decoder, lr=lr, weight_decay=weight_decay),
+            *parameter_groups(self.obs_encoder, lr=obs_lr, weight_decay=obs_weight_decay),
+        ]

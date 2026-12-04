@@ -18,6 +18,7 @@ def interpolate_flow(noise, target, timestep):
 
 class _FlowDecoder(nn.Module):
     target_t_sample_mode: str | None = None
+    inference_init = "gaussian"
 
     def __init__(self, model: nn.Module, num_inference_steps: int, action_repeat: int):
         super().__init__()
@@ -73,7 +74,10 @@ class _FlowDecoder(nn.Module):
             if guided:
                 # RTC differentiates through x, and autograd may need to save the condition.
                 cond = cond.detach().clone()
-            sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
+            if self.inference_init == "zeros":
+                sample = torch.zeros(action_shape, device=cond.device, dtype=torch.float32)
+            else:
+                sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
             timesteps = euler_time_grid(steps, sample)
             velocity = self._sampling_velocity(cond, timesteps)
             if guided:
@@ -98,15 +102,21 @@ class RectifiedFlow(_FlowDecoder):
         time_shift_alpha: float = 3.0,
         action_repeat: int = 4,
         share_context_kv: bool = False,
+        inference_init: str = "gaussian",
+        training_shuffle: bool = False,
     ) -> None:
         super().__init__(model, num_inference_steps, action_repeat)
         if time_sample_mode not in {"beta", "uniform", "shifted_uniform"}:
             raise ValueError(f"Unsupported RectifiedFlow time sampling mode: {time_sample_mode}")
+        if inference_init not in {"gaussian", "zeros"}:
+            raise ValueError(f"Unsupported RectifiedFlow inference initialization: {inference_init}")
 
         self.time_sampler = TimeSampler()
         self.share_context_kv = share_context_kv
         self.time_sample_mode = time_sample_mode
         self.time_shift_alpha = time_shift_alpha
+        self.inference_init = inference_init
+        self.training_shuffle = training_shuffle
 
     def compute_loss(
         self,
@@ -115,7 +125,9 @@ class RectifiedFlow(_FlowDecoder):
         *,
         log_metrics: bool = True,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        model_kwargs = {}
+        model_kwargs: dict[str, bool | int] = {}
+        if self.training_shuffle:
+            model_kwargs["shuffle"] = True
         if self.action_repeat > 1:
             actions = actions.repeat_interleave(self.action_repeat, dim=0)
             if self.share_context_kv:

@@ -15,6 +15,8 @@
 
 `all` 一次下载 DINOv2-small、Uni3D 和 DexLatent 手部先验。DP 默认从头训练 ResNet18。切换 RGB 主干时，同时设置 `agent.rgb_backbone_name` 和 `initialization.rgb`。 [DP 配置示例](../dexmani_policy/configs/dp.yaml)
 
+SAT 从 DINOv2-small 初始化观测主干，动作 Backbone 随策略训练。新 SAT Checkpoint 包含重建模型所需的 RGB 架构和权重。
+
 ## 项目内预训练产物
 
 **AFRO 和 CordViP** 用各自的预训练脚本从示教生成 `encoder.pt`。训练下游策略时，将 `initialization.encoder` 指向该文件。 [AFRO 脚本](../scripts/pretrain/afro.sh) · [CordViP 脚本](../scripts/pretrain/cordvip.sh)
