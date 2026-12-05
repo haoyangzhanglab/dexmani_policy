@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 import torch
@@ -12,21 +13,21 @@ from dexmani_policy.agents.obs_encoder.hand_query import (
     GeometryAwareHandQueryObservationEncoder,
 )
 from dexmani_policy.agents.policies.base import Policy, parameter_groups
+from dexmani_policy.common.config import positive_int
 
 
-class FutureForcePredictor(nn.Module):
-    def __init__(self, query_dim: int, action_chunk_dim: int, action_embed_dim: int, hidden_dim: int):
+class FutureQueryPredictor(nn.Module):
+    def __init__(self, action_chunk_dim: int, query_dim: int, action_embed_dim: int, hidden_dim: int):
         super().__init__()
-        self.action_encoder = build_mlp([action_chunk_dim, hidden_dim, action_embed_dim], normalize=False)
-        self.force_head = build_mlp([3 * query_dim + action_embed_dim, hidden_dim, 3], normalize=False)
+        self.action_encoder = build_mlp([action_chunk_dim, action_embed_dim, action_embed_dim], normalize=False)
+        self.residual = build_mlp([2 * query_dim + action_embed_dim, hidden_dim, query_dim], normalize=False)
+        nn.init.zeros_(self.residual[-1].weight)
+        nn.init.zeros_(self.residual[-1].bias)
 
-    def forward(self, queries: torch.Tensor, action_chunk: torch.Tensor) -> torch.Tensor:
-        # Each observation contributes one wrist query followed by five finger queries.
-        _, previous_fingers, wrist, fingers = queries.split((1, 5, 1, 5), dim=1)
+    def forward(self, q_prev, q_now, action_chunk):
         action = self.action_encoder(action_chunk.flatten(1))
-        action = action.unsqueeze(1).expand(-1, fingers.size(1), -1)
-        features = torch.cat((previous_fingers, fingers, wrist.expand_as(fingers), action), dim=-1)
-        return self.force_head(features)
+        action = action.unsqueeze(1).expand(-1, q_now.size(1), -1)
+        return q_now.detach() + self.residual(torch.cat((q_prev, q_now, action), dim=-1))
 
 
 class HandQueryFlowMatch(Policy):
@@ -69,15 +70,12 @@ class HandQueryFlowMatch(Policy):
         factorized: bool = False,
         action_repeat: int = 4,
         foresight_enabled: bool = False,
-        foresight_loss_weight: float = 0.05,
         foresight_action_embed_dim: int = 128,
-        foresight_hidden_dim: int = 128,
-        foresight_smooth_l1_beta: float = 0.1,
+        foresight_hidden_dim: int = 256,
+        foresight_loss_weight: float = 0.05,
     ) -> None:
         if action_dim != 19:
             raise ValueError("HandQueryFlowMatch requires joint action=7+12")
-        if foresight_enabled and n_obs_steps != 2:
-            raise ValueError("HQ-Foresight requires two observation steps")
 
         obs_encoder = GeometryAwareHandQueryObservationEncoder(
             pc_dim=pc_dim,
@@ -111,33 +109,59 @@ class HandQueryFlowMatch(Policy):
             n_action_steps=n_action_steps,
             action_dim=action_dim,
         )
+        self.foresight_action_embed_dim = foresight_action_embed_dim
+        self.foresight_hidden_dim = foresight_hidden_dim
         self.foresight_loss_weight = foresight_loss_weight
-        self.foresight_smooth_l1_beta = foresight_smooth_l1_beta
-        self.future_force_predictor = FutureForcePredictor(
-            obs_encoder.out_dim, n_action_steps * action_dim, foresight_action_embed_dim, foresight_hidden_dim
-        ) if foresight_enabled else None
+        self.future_query_predictor = None
+        if foresight_enabled:
+            if n_obs_steps < 2:
+                raise ValueError("Future query prediction requires at least two observation frames")
+            if not math.isfinite(foresight_loss_weight) or foresight_loss_weight < 0:
+                raise ValueError("foresight_loss_weight must be finite and nonnegative")
+            self.future_query_predictor = FutureQueryPredictor(
+                n_action_steps * action_dim, obs_encoder.out_dim,
+                positive_int(foresight_action_embed_dim, "foresight_action_embed_dim"),
+                positive_int(foresight_hidden_dim, "foresight_hidden_dim"),
+            )
 
-    def compute_loss(self, batch: dict, *, log_metrics: bool = True, **kwargs) -> tuple[torch.Tensor, dict]:
-        queries = self._encode_obs(batch["obs"])
-        actions = self._encode_actions(batch["action"])
-        loss_rf, metrics = self.action_decoder.compute_loss(queries, actions, log_metrics=log_metrics, **kwargs)
-        if self.future_force_predictor is None:
-            return loss_rf, metrics
+    @property
+    def effective_config(self) -> dict:
+        return {
+            **super().effective_config,
+            "foresight_enabled": self.future_query_predictor is not None,
+            "foresight_action_embed_dim": self.foresight_action_embed_dim,
+            "foresight_hidden_dim": self.foresight_hidden_dim,
+            "foresight_loss_weight": self.foresight_loss_weight,
+        }
 
+    def training_microbatches(self, batches, ema_agent):
+        options = {"ema_obs_encoder": ema_agent.obs_encoder} if self.future_query_predictor is not None else {}
+        for batch in batches:
+            yield batch, options
+
+    def compute_loss(self, batch, *, log_metrics=True, ema_obs_encoder=None):
+        condition = self._encode_obs(batch["obs"])
+        target = self._encode_actions(batch["action"])
+        loss_fm, metrics = self.action_decoder.compute_loss(condition, target, log_metrics=log_metrics)
+        if self.future_query_predictor is None:
+            return loss_fm, metrics
+
+        if ema_obs_encoder is None or ema_obs_encoder.training:
+            raise ValueError("Future query prediction requires an EMA observation encoder in eval mode")
+        history = condition.unflatten(1, (self.n_obs_steps, self.obs_encoder.hand_encoder.num_queries))
         start = self.action_start_index
-        prediction = self.future_force_predictor(queries, actions[:, start : start + self.n_action_steps])
-        loss_fcp = F.smooth_l1_loss(
-            prediction.float(), batch["future_finger_tactile_force"].float(), beta=self.foresight_smooth_l1_beta
-        )
-        loss = torch.add(loss_rf, loss_fcp, alpha=self.foresight_loss_weight)
+        chunk = target[:, start:start + self.n_action_steps]
+        prediction = self.future_query_predictor(history[:, -2], history[:, -1], chunk)
+        with torch.no_grad():
+            future = ema_obs_encoder.encode_frames(batch["future_obs"])
+        loss_fq = (1 - F.cosine_similarity(prediction.float(), future.float(), dim=-1)).mean()
+        loss = torch.add(loss_fm, loss_fq, alpha=self.foresight_loss_weight)
         if log_metrics:
-            metrics.update(loss_rf=metrics["loss"], loss_fcp=loss_fcp.detach(), loss=loss.detach())
+            metrics.update(loss=loss.detach(), loss_fm=loss_fm.detach(), loss_fq=loss_fq.detach())
         return loss, metrics
 
-    def optimizer_groups(
-        self, lr: float, obs_lr: float, weight_decay: float, obs_weight_decay: float
-    ) -> list[dict]:
+    def optimizer_groups(self, lr, obs_lr, weight_decay, obs_weight_decay):
         groups = super().optimizer_groups(lr, obs_lr, weight_decay, obs_weight_decay)
-        if self.future_force_predictor is not None:
-            groups.extend(parameter_groups(self.future_force_predictor, lr=lr, weight_decay=weight_decay))
+        if self.future_query_predictor is not None:
+            groups += parameter_groups(self.future_query_predictor, lr=lr, weight_decay=weight_decay)
         return groups

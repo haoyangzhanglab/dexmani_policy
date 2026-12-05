@@ -60,7 +60,7 @@ agent:
     tune_mode: freeze
     image_size: [224, 224]
 
-  global_cond_dim: 128
+  hidden_dim: 384
   depth: 8
   num_heads: 8
   dim_head: 64

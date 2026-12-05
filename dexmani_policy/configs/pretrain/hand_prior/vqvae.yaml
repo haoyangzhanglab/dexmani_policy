@@ -35,4 +35,4 @@ vq_vae:
   device: cuda
 
 workspace:
-  output_dir: experiments/pretrain/vqvae/${task_name}/${run_id:}_seed${vq_vae.seed}
+  output_dir: experiments/pretrain/vqvae/${task_name}/${now:%Y-%m-%d_%H-%M-%S}_seed${vq_vae.seed}

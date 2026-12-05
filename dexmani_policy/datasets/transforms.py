@@ -84,11 +84,10 @@ class PointDropout(Augmentation):
         if self.max_dropout_ratio <= 0:
             return
 
-        T, N = x.shape[:2]
-        for t in range(T):
-            ratio = np.random.uniform(0.0, self.max_dropout_ratio)
-            drop_mask = np.random.random(N) <= ratio
-            x[t, drop_mask] = x[t, 0]
+        for frame in x:
+            ratio = self.max_dropout_ratio * np.random.random()
+            drop_mask = np.random.random(len(frame)) <= ratio
+            frame[drop_mask] = frame[0]
 
 
 class PointCoordinateNoise(Augmentation):
@@ -118,7 +117,7 @@ class StateNoise(Augmentation):
 
 
 class ImageAugmentation:
-    """Color jitter and grayscale on float32 observation windows."""
+    """Color jitter and grayscale on float32 observation windows in [0, 1]."""
 
     def __init__(
         self,
@@ -148,7 +147,7 @@ class ImageAugmentation:
 
     def __call__(self, x: torch.Tensor) -> torch.Tensor:
         # Transform decisions and color parameters are shared across the T-frame window.
-        return self.transform(x).clamp(0, 1)
+        return self.transform(x)
 
 
 # NumPy transforms run in this order before RGB processing.

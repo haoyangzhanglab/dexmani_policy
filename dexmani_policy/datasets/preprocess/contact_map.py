@@ -13,7 +13,6 @@ import zarr
 from dexmani_policy.common.config import positive_int
 from dexmani_policy.datasets.episode_store import EpisodeStore, check_finite
 
-
 CHUNK_ROWS = 16
 FRAME_BATCH = 4
 POINT_TILE = 256
@@ -39,15 +38,16 @@ def batched_contact_maps(object_points, object_normals, hand_points, device):
     # Bound the dense pairwise tensors independently of the point counts.
     for frame_start in range(0, len(objects), FRAME_BATCH):
         batch = slice(frame_start, frame_start + FRAME_BATCH)
+        hand_tiles = hand[batch].split(POINT_TILE, dim=1)
         for start in range(0, objects.shape[1], POINT_TILE):
             columns = slice(start, start + POINT_TILE)
             points = objects[batch, columns]
-            nx, ny, nz = normals[batch, columns].unbind(dim=-1)
+            nx, ny, nz = normals[batch, columns, None].unbind(dim=-1)
             minimum = points.new_full(points.shape[:2], torch.inf)
-            for hand_tile in hand[batch].split(POINT_TILE, dim=1):
+            for hand_tile in hand_tiles:
                 dx, dy, dz = (hand_tile[:, None] - points[:, :, None]).unbind(dim=-1)
-                distance = (dx.square() + dy.square() + dz.square()).sqrt()
-                projection = dx * nx[..., None] + dy * ny[..., None] + dz * nz[..., None]
+                distance = dx.square().addcmul_(dy, dy).addcmul_(dz, dz).sqrt_()
+                projection = (dx * nx).addcmul_(dy, ny).addcmul_(dz, nz)
                 projection.abs_().div_(distance + 1e-8)
                 score = (1 - projection).exp_().mul_(distance)
                 minimum = torch.minimum(minimum, score.amin(dim=-1))
@@ -78,10 +78,11 @@ def generate(zarr_path, output=None, num_workers=1, *, device="cpu"):
         group.attrs.update(buffer.attrs)
         zarr.copy(buffer.meta, group)
         data = group.create_group("data")
+        outputs = {}
         for key, columns in fields.items():
             array = buffer[key]
             shape = (*array.shape[:-1], 3) if columns is not None else array.shape
-            data.create_dataset(
+            outputs[key] = data.create_dataset(
                 key, shape=shape, chunks=(CHUNK_ROWS, *shape[1:]), dtype="float32",
             )
         labels = data.create_dataset(
@@ -106,7 +107,7 @@ def generate(zarr_path, output=None, num_workers=1, *, device="cpu"):
                     if columns is not None:
                         check_finite(buffer, key, start, values, columns)
                         points[key] = values
-                    data[key][start:stop] = values
+                    outputs[key][start:stop] = values
                 objects, hand = points["object_pointcloud"], points["hand_pointcloud"]
                 normals = np.stack(list(map_frames(estimate_normals, objects)))
                 labels[start:stop] = batched_contact_maps(objects, normals, hand, device)

@@ -1,9 +1,8 @@
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import hydra
-from omegaconf import OmegaConf, open_dict
+from omegaconf import open_dict
 
 from dexmani_policy.common.config import positive_int
 
@@ -11,11 +10,6 @@ if TYPE_CHECKING:
     from dexmani_policy.agents.policies.base import Policy
 
 CONFIG_ROOT = Path(__file__).resolve().parents[1] / "configs"
-LAUNCH_ID = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-
-
-def register_resolvers():
-    OmegaConf.register_new_resolver("run_id", lambda: LAUNCH_ID, replace=True)
 
 
 def load_config(config, overrides=()):
@@ -23,7 +17,6 @@ def load_config(config, overrides=()):
     if path.is_absolute() or ".." in path.parts or not str(config) or str(config).startswith("~"):
         raise ValueError("Config must be a name or relative path under the config directory")
     name = path.with_suffix("").as_posix() if path.suffix == ".yaml" else path.as_posix()
-    register_resolvers()
     with hydra.initialize_config_dir(config_dir=str(CONFIG_ROOT), version_base=None):
         return hydra.compose(config_name=name, overrides=list(overrides))
 
@@ -78,5 +71,10 @@ def validate_config(cfg):
         raise ValueError(f"{cls.__name__} does not support {cfg.action_key}")
     if cfg.agent.get("center_rotvec", False) and cfg.action_key != "action_rotvec":
         raise ValueError("agent.center_rotvec requires action_rotvec")
-    if cfg.agent.get("foresight_enabled", False) and cfg.dataset.get("foresight_horizon") != cfg.n_action_steps:
-        raise ValueError("HQ-Foresight requires dataset.foresight_horizon == n_action_steps")
+    foresight = cfg.agent.get("foresight_enabled", False)
+    if foresight and not cfg.training.use_ema:
+        raise ValueError("Hand Query Foresight requires training.use_ema=true")
+    if cfg.dataset.get("foresight_enabled", False) != foresight:
+        raise ValueError("Dataset and agent foresight_enabled settings must match")
+    if "future_horizon" in cfg.dataset and cfg.dataset.future_horizon != cfg.n_action_steps:
+        raise ValueError("Hand Query Foresight requires dataset.future_horizon == n_action_steps")

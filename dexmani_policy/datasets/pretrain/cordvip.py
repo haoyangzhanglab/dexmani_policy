@@ -28,12 +28,10 @@ class CordViPPretrainDataset(ObservationPretrainDataset):
         )
 
     def build_sampler(self, mask):
-        fields = dict(self.normalization_fields)
-        if "contact_map" in self.episode_store.data:
-            fields["contact_map"] = None
         return SequenceSampler(
             self.episode_store, self.obs_horizon, self.pad_before, self.pad_after,
-            episode_mask=mask, fields=fields,
+            episode_mask=mask,
+            fields={**dict.fromkeys(self.episode_store.keys()), **self.normalization_fields},
         )
 
     def sample_to_data(self, sample):

@@ -13,7 +13,7 @@ def restore_optimizer(optimizer, state):
 
 def backward_microbatches(iterator, group_size, parameters, forward, *, device, log_metrics):
     if group_size == 1:
-        loss, metrics, _ = forward(next(iterator))
+        loss, metrics, _ = forward(next(iterator), log_metrics=log_metrics)
         finite_loss = torch.isfinite(loss.detach())
         loss.backward()
         return finite_loss, dict(scalar_metrics(metrics)) if log_metrics else {}
@@ -22,7 +22,7 @@ def backward_microbatches(iterator, group_size, parameters, forward, *, device, 
     totals: dict[str, torch.Tensor | float] = {}
     sample_count = 0
     for _ in range(group_size):
-        loss, metrics, count = forward(next(iterator))
+        loss, metrics, count = forward(next(iterator), log_metrics=log_metrics)
         sample_count += count
         finite_loss.logical_and_(torch.isfinite(loss.detach()))
         (loss * count if count != 1 else loss).backward()
@@ -34,8 +34,21 @@ def backward_microbatches(iterator, group_size, parameters, forward, *, device, 
     return finite_loss, {key: value / sample_count for key, value in totals.items()}
 
 
+@torch.no_grad()
 def clip_gradients(parameters, finite_loss, max_grad_norm=0.0, *, step):
-    norm = torch.nn.utils.clip_grad_norm_(parameters, max_grad_norm or float("inf"))
+    if max_grad_norm:
+        norm = torch.nn.utils.clip_grad_norm_(parameters, max_grad_norm)
+    else:
+        # Clipping at infinity still writes every gradient in PyTorch 2.4.
+        if isinstance(parameters, torch.Tensor):
+            parameters = (parameters,)
+        grads = [p.grad for p in parameters if p.grad is not None]
+        if grads:
+            device = grads[0].device
+            norms = torch._foreach_norm(grads)
+            norm = torch.linalg.vector_norm(torch.stack([n.to(device) for n in norms]))
+        else:
+            norm = finite_loss.new_zeros((), dtype=torch.float32)
     if not (finite_loss & torch.isfinite(norm)):
         raise FloatingPointError(f"Non-finite loss or gradient norm at step {step}")
     return norm
@@ -55,13 +68,13 @@ def build_optimizer(
     obs_weight_decay = obs_weight_decay if obs_weight_decay is not None else weight_decay
     groups = model.optimizer_groups(lr, obs_lr, weight_decay, obs_weight_decay)
     groups = [group for group in groups if group["params"]]
-    names = {id(param): name for name, param in model.named_parameters() if param.requires_grad}
-    grouped_ids = [id(param) for group in groups for param in group["params"]]
-    if len(grouped_ids) != len(names) or set(grouped_ids) != names.keys():
+    names = {param: name for name, param in model.named_parameters() if param.requires_grad}
+    grouped = [param for group in groups for param in group["params"]]
+    if len(grouped) != len(names) or set(grouped) != names.keys():
         raise ValueError("Optimizer groups must contain each trainable parameter exactly once")
 
     for group in groups:
-        group["param_names"] = [names[id(p)] for p in group["params"]]
+        group["param_names"] = [names[p] for p in group["params"]]
     beta1, beta2 = betas
     return torch.optim.AdamW(
         groups,
@@ -87,20 +100,21 @@ class EMA:
     ) -> None:
         ema_model.eval()
         ema_model.requires_grad_(False)
-        self.batch_norm_state: list[tuple[torch.Tensor, torch.Tensor]] = []
+        self.batch_norm_state: list[torch.Tensor] = []
+        self.ema_batch_norm_state: list[torch.Tensor] = []
         batch_norm_parameters: set[torch.nn.Parameter] = set()
         for module, ema_module in zip(model.modules(), ema_model.modules()):
             if isinstance(module, _BatchNorm):
                 batch_norm_parameters.update(module.parameters(recurse=False))
-                self.batch_norm_state.extend(zip(
-                    ema_module.buffers(recurse=False), module.buffers(recurse=False),
-                ))
+                self.batch_norm_state.extend(module.buffers(recurse=False))
+                self.ema_batch_norm_state.extend(ema_module.buffers(recurse=False))
 
         self.parameters: list[torch.Tensor] = []
         self.ema_parameters: list[torch.Tensor] = []
         for param, ema_param in zip(model.parameters(), ema_model.parameters()):
             if param in batch_norm_parameters:
-                self.batch_norm_state.append((ema_param, param))
+                self.batch_norm_state.append(param)
+                self.ema_batch_norm_state.append(ema_param)
             elif param.requires_grad:
                 self.parameters.append(param)
                 self.ema_parameters.append(ema_param)
@@ -121,8 +135,8 @@ class EMA:
     def step(self, global_step: int) -> None:
         if self.parameters:
             torch._foreach_lerp_(self.ema_parameters, self.parameters, 1 - self.get_decay(global_step))
-        for ema_tensor, tensor in self.batch_norm_state:
-            ema_tensor.copy_(tensor)
+        if self.batch_norm_state:
+            torch._foreach_copy_(self.ema_batch_norm_state, self.batch_norm_state)
 
 
 def build_scheduler(

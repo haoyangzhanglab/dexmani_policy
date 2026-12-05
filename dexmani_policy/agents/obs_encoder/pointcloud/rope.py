@@ -24,16 +24,15 @@ class RotaryPositionEmbedding3D(nn.Module):
         )
 
     def forward(self, xyz: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        with torch.autocast(device_type=xyz.device.type, enabled=False):
-            # A shared origin improves phase precision without changing pairwise offsets.
-            positions = xyz.float()
-            positions = (positions - positions.mean(dim=1, keepdim=True)) / self.scale
-            angles = positions.unsqueeze(-1) * self.inv_freq.float()
-            angles = angles.repeat_interleave(2, dim=-1).flatten(-2)
-            return angles.cos().unsqueeze(1), angles.sin().unsqueeze(1)
+        # A shared origin improves phase precision without changing pairwise offsets.
+        positions = xyz.float()
+        positions = (positions - positions.mean(dim=1, keepdim=True)) / self.scale
+        angles = (positions.unsqueeze(-1) * self.inv_freq.float()).flatten(-2).unsqueeze(1)
+        return angles.cos(), angles.sin()
 
     @staticmethod
     def apply_rotary(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-        pairs = x.float().unflatten(-1, (-1, 2))
-        rotated = torch.stack((-pairs[..., 1], pairs[..., 0]), dim=-1).flatten(-2)
-        return (x.float() * cos + rotated * sin).to(x.dtype)
+        even, odd = x.float().unflatten(-1, (-1, 2)).unbind(-1)
+        real = torch.addcmul(even * cos, odd, sin, value=-1)
+        imag = torch.addcmul(odd * cos, even, sin)
+        return torch.stack((real, imag), dim=-1).flatten(-2).to(x.dtype)

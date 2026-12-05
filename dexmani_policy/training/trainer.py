@@ -1,5 +1,4 @@
 import copy
-from functools import partial
 from itertools import islice
 from pathlib import Path
 from typing import cast
@@ -207,7 +206,7 @@ class PolicyTrainer:
     def _backward_group(self, iterator, group_size, *, log_metrics):
         batches = self.model.training_microbatches(islice(iterator, group_size), self.ema_model)
         return backward_microbatches(
-            batches, group_size, self.trainable_parameters, partial(self._forward_microbatch, log_metrics=log_metrics),
+            batches, group_size, self.trainable_parameters, self._forward_microbatch,
             device=self.device, log_metrics=log_metrics,
         )
 

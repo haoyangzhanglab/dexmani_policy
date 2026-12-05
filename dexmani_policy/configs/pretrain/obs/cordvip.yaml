@@ -39,5 +39,5 @@ training:
     gradient_accumulation_steps: 1
     log_interval_steps: 100
 workspace:
-  output_dir: experiments/pretrain/cordvip/${task_name}/${run_id:}_seed${training.seed}
+  output_dir: experiments/pretrain/cordvip/${task_name}/${now:%Y-%m-%d_%H-%M-%S}_seed${training.seed}
   wandb_cfg: null

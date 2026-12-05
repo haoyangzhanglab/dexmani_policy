@@ -5,14 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-from copy import deepcopy
 from math import isfinite
 from shutil import copyfile
+from typing import cast
 
 import torch
 from omegaconf import OmegaConf
 from torch import Tensor
-from torch.utils.data import BatchSampler, DataLoader, RandomSampler, TensorDataset
+from torch.utils.data import BatchSampler, DataLoader, Dataset, RandomSampler
 
 from dexmani_policy.agents.hand_prior.codebook import (
     XHAND_EXPORT,
@@ -49,7 +49,7 @@ def codebook_chunk_size(num_codes: int) -> int:
     return min(4096, max(1, (16 * 1024 * 1024) // (num_codes * 4)))
 
 
-def prepare_hand_data(cfg) -> tuple[Tensor, Tensor | None, LinearNormalizer]:
+def load_hand_splits(cfg) -> tuple[Tensor, Tensor | None]:
     buffer = EpisodeStore(cfg.dataset.zarr_path, keys=["action"])
     if buffer.attrs["task_name"] != cfg.task_name:
         raise ValueError(f"VQ dataset task {buffer.attrs['task_name']!r} differs from {cfg.task_name!r}")
@@ -63,15 +63,10 @@ def prepare_hand_data(cfg) -> tuple[Tensor, Tensor | None, LinearNormalizer]:
 
     train_hand = torch.from_numpy(load_hand_array(buffer, train))
     val_hand = torch.from_numpy(load_hand_array(buffer, val)) if val.any() else None
-    normalizer = LinearNormalizer()
-    normalizer.fit_field(
-        "hand", (train_hand[start:start + 8192] for start in range(0, len(train_hand), 8192)),
-    )
     logger.info(
         "VQ %s; train frames=%d", format_split_summary(buffer, train, val), len(train_hand),
     )
-    logger.info("Hand normalization: fitted from train episodes only")
-    return train_hand, val_hand, normalizer
+    return train_hand, val_hand
 
 
 @torch.no_grad()
@@ -98,8 +93,8 @@ def evaluate_vq(vqvae: HandVQVAE, targets: Tensor, hand_bounds: Tensor, batch_si
 def score_xhand_table(poses: Tensor, targets: Tensor) -> dict[str, float]:
     batches = targets.split(codebook_chunk_size(len(poses)))
     indices = torch.cat([codebook_distances(batch, poses).argmin(1) for batch in batches])
-    mae = (targets - poses[indices]).abs().mean().item()
-    return {"val_mae_rad": mae, "val_used_codes": indices.unique().numel()}
+    mae = (targets - poses.index_select(0, indices)).abs_().mean().item()
+    return {"val_mae_rad": mae, "val_used_codes": indices.bincount().count_nonzero().item()}
 
 
 def train(cfg):
@@ -118,21 +113,27 @@ def train(cfg):
     set_seed(recipe.seed)
     torch.backends.cudnn.deterministic = False
     torch.backends.cudnn.benchmark = True
-    train_hand, val_targets, normalizer = prepare_hand_data(cfg)
+    train_hand, val_targets = load_hand_splits(cfg)
+    # Positive per-joint scales preserve the order of the training extrema.
+    raw_bounds = torch.stack(torch.aminmax(train_hand, dim=0))
+    normalizer = LinearNormalizer()
+    normalizer.fit_field("hand", (raw_bounds,))
     hand_affine = normalizer["hand"]
-    train_norm = hand_affine.normalize(train_hand)
-    hand_bounds = torch.stack(torch.aminmax(train_norm, dim=0)).to(device)
+    hand_bounds = hand_affine.normalize(raw_bounds).to(device)
+    train_hand = hand_affine.normalize(train_hand)
     checkpoint_dir = output_dir / "checkpoints"
     checkpoint_dir.mkdir(parents=True)
     logger.info("VQ run: %s", output_dir)
     OmegaConf.save(cfg, output_dir / "config.yaml", resolve=True)
     # Index whole batches in the tensor. Drop the partial batch unless it is the only one.
-    batches = BatchSampler(RandomSampler(train_norm), recipe.batch_size, drop_last=len(train_norm) >= recipe.batch_size)
-    train_loader = DataLoader(TensorDataset(train_norm), batch_size=None, sampler=batches, pin_memory=device.type == "cuda")
+    batches = BatchSampler(RandomSampler(train_hand), recipe.batch_size, drop_last=len(train_hand) >= recipe.batch_size)
+    train_loader = DataLoader(
+        cast(Dataset[Tensor], train_hand), batch_size=None, sampler=batches, pin_memory=device.type == "cuda",
+    )
     if val_targets is not None and not selecting:
         val_targets = hand_affine.normalize(val_targets)
     vqvae = HandVQVAE(
-        hand_dim=train_norm.shape[1],
+        hand_dim=train_hand.shape[1],
         latent_dim=recipe.latent_dim,
         hidden_dim=recipe.hidden_dim,
         num_groups=recipe.num_groups,
@@ -143,8 +144,9 @@ def train(cfg):
         threshold_ema_dead_code=recipe.threshold_ema_dead_code,
     ).to(device)
 
+    parameters = list(vqvae.parameters())
     optimizer = torch.optim.AdamW(
-        vqvae.parameters(),
+        parameters,
         lr=recipe.lr,
         betas=tuple(recipe.betas),
         weight_decay=recipe.weight_decay,
@@ -162,14 +164,14 @@ def train(cfg):
         vqvae.train()
         sums = torch.zeros(3, device=device, dtype=torch.float64)
         train_count = 0
-        for (batch,) in train_loader:
+        for batch in train_loader:
             batch = batch.to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
             recon_loss, commitment_loss, recon_mse = vqvae(batch)
             total_loss = recipe.enc_loss_weight * recon_loss + recipe.vq_loss_weight * commitment_loss
             total_loss.backward()
             clip_gradients(
-                vqvae.parameters(), torch.isfinite(total_loss.detach()),
+                parameters, torch.isfinite(total_loss.detach()),
                 recipe.max_grad_norm, step=scheduler.last_epoch,
             )
             lr = optimizer.param_groups[0]["lr"]
@@ -192,17 +194,16 @@ def train(cfg):
             "lr": lr,
         }
         snapshot = epoch % recipe.save_epochs == 0 or epoch == recipe.num_epochs
-        if val_targets is not None:
+        if val_targets is not None and (not selecting or snapshot):
             vqvae.eval()
-            if not selecting:
-                metrics.update(evaluate_vq(vqvae, val_targets, hand_bounds, recipe.batch_size))
-            elif snapshot:
-                # Score the same CPU-decoded prototypes that the policy will receive.
+            if selecting:
                 poses = ordered_hand_poses(
-                    deepcopy(vqvae).cpu(), hand_bounds.cpu(), hand_affine.scale, hand_affine.offset,
+                    vqvae, hand_bounds, hand_affine.scale, hand_affine.offset,
                     use_learned_weights=True,
                 )
                 metrics.update(score_xhand_table(poses, val_targets))
+            else:
+                metrics.update(evaluate_vq(vqvae, val_targets, hand_bounds, recipe.batch_size))
         logger.info(
             "epoch %4d | lr %.2e | train recon %.5f commitment %.5f recon_mse %.5f",
             epoch,

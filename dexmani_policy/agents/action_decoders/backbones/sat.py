@@ -7,6 +7,10 @@ from timm.layers import GELUTanh, Mlp
 from torch import nn
 from torch.nn import functional as F
 
+from dexmani_policy.common.config import positive_int
+
+from .modules import initialize_linear, modulate
+
 # DexMani_Sim action order: (drive name, robot_id, joint_id), with action index and role.
 # Robot types 10/11 and joint roles 57/58 extend the active upstream task tables.
 XARM7_XHAND_JOINTS = (
@@ -30,10 +34,6 @@ XARM7_XHAND_JOINTS = (
     ("right_hand_pinky_joint1", 11, 32),  # 17: Little MCP flexion
     ("right_hand_pinky_joint2", 11, 35),  # 18: Little PIP flexion
 )
-
-
-def modulate(x, scale, shift):
-    return x * (1 + scale.unsqueeze(1)) + shift.unsqueeze(1)
 
 
 class TimestepEmbedder(nn.Module):
@@ -77,29 +77,27 @@ class MultiModalAttention(nn.Module):
         self.to_actions_qkvg = nn.Linear(dim, 4 * dim_inner, bias=False)
         self.to_actions_out = nn.Linear(dim_inner, dim, bias=False)
 
-    def split_heads(self, x):
-        return x.unflatten(-1, (self.heads, self.dim_head)).transpose(1, 2)
+    def _split_projections(self, x):
+        # [batch, tokens, projections * heads * width] -> one [batch, heads, tokens, width] per projection.
+        return x.unflatten(-1, (-1, self.heads, self.dim_head)).permute(2, 0, 3, 1, 4).unbind(0)
 
     def context_keys_values(self, context):
         # Observation outputs never feed back into the blocks. Keep the upstream
         # QKV weights and project only the K and V rows used by action queries.
         kv_weight = self.to_qkv.weight[self.heads * self.dim_head :]
-        key, value = F.linear(self.rmsnorm(context), kv_weight).chunk(2, dim=-1)
-        return self.split_heads(key), self.split_heads(value)
+        return self._split_projections(F.linear(self.rmsnorm(context), kv_weight))
 
     def forward(self, actions, context_kv):
         mk, mv = context_kv
-        aq, ak, av, ag = (
-            self.split_heads(x) for x in self.to_actions_qkvg(actions).chunk(4, dim=-1)
-        )
+        aq, ak, av, ag = self._split_projections(self.to_actions_qkvg(actions))
         # These are the action rows of the upstream block-causal mask, all unmasked.
         k = torch.cat((mk, ak), dim=-2)
         v = torch.cat((mv, av), dim=-2)
-        sim = torch.einsum("b h i d, b h j d -> b h i j", aq * self.scale, k)
+        sim = (aq * self.scale) @ k.transpose(-2, -1)
         if self.softclamp_value > 0:
             sim = (sim / self.softclamp_value).tanh() * self.softclamp_value
         attn = sim.softmax(dim=-1)
-        out = torch.einsum("b h i j, b h j d -> b h i d", attn, v)
+        out = attn @ v
         out = out * ag.sigmoid()
         return self.to_actions_out(out.transpose(1, 2).flatten(2))
 
@@ -118,14 +116,12 @@ class DiTBlock(nn.Module):
 
     def forward(self, actions, time, context_kv):
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = (
-            self.adaLN_modulation(time).chunk(6, dim=-1)
+            self.adaLN_modulation(time).unsqueeze(1).chunk(6, dim=-1)
         )
-        actions = actions + gate_msa.unsqueeze(1) * self.attn(
-            modulate(self.norm1(actions), scale_msa, shift_msa), context_kv,
+        actions = actions + gate_msa * self.attn(
+            modulate(self.norm1(actions), shift_msa, scale_msa), context_kv,
         )
-        return actions + gate_mlp.unsqueeze(1) * self.mlp(
-            modulate(self.norm2(actions), scale_mlp, shift_mlp)
-        )
+        return actions + gate_mlp * self.mlp(modulate(self.norm2(actions), shift_mlp, scale_mlp))
 
 
 class FinalLayer(nn.Module):
@@ -136,32 +132,35 @@ class FinalLayer(nn.Module):
         self.adaLN_modulation = nn.Sequential(nn.SiLU(), nn.Linear(dim, 2 * dim))
 
     def forward(self, x, c):
-        shift, scale = self.adaLN_modulation(c).chunk(2, dim=-1)
-        # Upstream passes the first chunk to the multiplicative argument here.
+        scale, shift = self.adaLN_modulation(c).unsqueeze(1).chunk(2, dim=-1)
         x = modulate(self.norm_final(x), shift, scale)
         return self.linear(x)
 
 
 class OfficialSATBackbone(nn.Module):
     def __init__(
-        self, horizon: int = 16, global_cond_dim: int = 128, depth: int = 8,
+        self, horizon: int = 16, hidden_dim: int = 256, depth: int = 8,
         num_heads: int = 8, dim_head: int = 64, mlp_ratio: float = 4.0,
         softclamp_value: float = 50.0,
     ) -> None:
         super().__init__()
+        if positive_int(hidden_dim, "hidden_dim") % 4:
+            raise ValueError("hidden_dim must be divisible by 4")
+        positive_int(depth, "depth")
         self.register_buffer(
             "joint_desc",
             torch.tensor([(robot, joint) for _, robot, joint in XARM7_XHAND_JOINTS]),
             persistent=False,
         )
 
+        trajectory_dim = hidden_dim // 2
+        joint_embedding_dim = hidden_dim // 4
         self.x_embedder = nn.Sequential(
-            nn.Linear(horizon, 64), nn.Mish(), nn.Linear(64, global_cond_dim),
+            nn.Linear(horizon, 64), nn.Mish(), nn.Linear(64, trajectory_dim),
         )
-        hidden_dim = 2 * global_cond_dim
         self.t_embedder = TimestepEmbedder(hidden_dim)
-        self.robot_embed = nn.Embedding(100, global_cond_dim // 2)
-        self.joint_embed = nn.Embedding(100, global_cond_dim // 2)
+        self.robot_embed = nn.Embedding(100, joint_embedding_dim)
+        self.joint_embed = nn.Embedding(100, joint_embedding_dim)
         self.blocks = nn.ModuleList(
             DiTBlock(hidden_dim, num_heads, mlp_ratio, dim_head, softclamp_value)
             for _ in range(depth)
@@ -170,13 +169,7 @@ class OfficialSATBackbone(nn.Module):
         self.initialize_weights()
 
     def initialize_weights(self) -> None:
-        def basic_init(module):
-            if isinstance(module, nn.Linear):
-                nn.init.xavier_uniform_(module.weight)
-                if module.bias is not None:
-                    nn.init.zeros_(module.bias)
-
-        self.apply(basic_init)
+        self.apply(initialize_linear)
         nn.init.normal_(self.t_embedder.mlp[0].weight, std=0.02)
         for block in self.blocks:
             nn.init.zeros_(block.adaLN_modulation[-1].weight)
@@ -187,13 +180,13 @@ class OfficialSATBackbone(nn.Module):
         nn.init.zeros_(self.final_layer.linear.bias)
 
     def tokenize_actions(self, x: torch.Tensor) -> torch.Tensor:
-        trajectories = x.transpose(1, 2)
-        robot_embeds = self.robot_embed(self.joint_desc[:, 0])
-        joint_embeds = self.joint_embed(self.joint_desc[:, 1])
-        descriptor = torch.cat((robot_embeds, joint_embeds), dim=-1).expand(x.shape[0], -1, -1)
-        return torch.cat((self.x_embedder(trajectories), descriptor), dim=-1)
+        trajectories = self.x_embedder(x.transpose(1, 2))
+        robot = self.robot_embed(self.joint_desc[:, 0]).expand(x.shape[0], -1, -1)
+        joint = self.joint_embed(self.joint_desc[:, 1]).expand_as(robot)
+        return torch.cat((trajectories, robot, joint), dim=-1)
 
     def prepare_context_kv(self, context):
+        """Project a shared context. Use grad mode here to differentiate through its K/V."""
         return tuple(block.attn.context_keys_values(context) for block in self.blocks)
 
     def forward(
@@ -210,8 +203,6 @@ class OfficialSATBackbone(nn.Module):
             tokens = tokens.gather(1, permutation.unsqueeze(-1).expand_as(tokens))
 
         time = self.t_embedder(timestep)
-        if context_kv is not None and (self.training or torch.is_grad_enabled()):
-            context_kv = None
         for layer, block in enumerate(self.blocks):
             kv = block.attn.context_keys_values(context) if context_kv is None else context_kv[layer]
             tokens = block(tokens, time, kv)

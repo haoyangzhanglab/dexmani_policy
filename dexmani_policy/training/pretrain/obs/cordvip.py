@@ -7,8 +7,13 @@ from torch import nn
 from torch.nn import functional as F
 
 from dexmani_policy.agents.modules import build_mlp
-from dexmani_policy.agents.obs_encoder.interaction.correspondence import ContactCoordinationEncoder
-from dexmani_policy.common.normalizer import LinearNormalizer, normalization_feature_shapes
+from dexmani_policy.agents.obs_encoder.interaction.correspondence import (
+    ContactCoordinationEncoder,
+)
+from dexmani_policy.common.normalizer import (
+    LinearNormalizer,
+    normalization_feature_shapes,
+)
 
 
 class PointContactHead(nn.Module):
@@ -56,7 +61,7 @@ class CordViP(nn.Module):
         self.arm_loss_weight = arm_loss_weight
         self.hand_loss_weight = hand_loss_weight
 
-    def forward(self, batch):
+    def forward(self, batch, *, log_metrics=True):
         obs = {
             key: self.normalizer[key].normalize(value) if key in self.normalizer.fields else value
             for key, value in batch["obs"].items()
@@ -68,20 +73,23 @@ class CordViP(nn.Module):
             condition = torch.cat((robot_pc.flatten(1), object_pc.flatten(1), hand_state.flatten(1)), dim=1)
             arm_loss = F.mse_loss(self.arm_head(condition), obs["joint_state"][:, self.n_obs_steps - 1, :7])
             loss = loss + self.arm_loss_weight * arm_loss
-            metrics["arm"] = arm_loss.detach()
+            if log_metrics:
+                metrics["arm"] = arm_loss.detach()
         if self.hand_loss_weight > 0:
             condition = torch.cat((robot_pc.flatten(1), object_pc.flatten(1), arm_state.flatten(1)), dim=1)
             hand_loss = F.mse_loss(self.hand_head(condition), obs["joint_state"][:, self.n_obs_steps - 1, 7:19])
             loss = loss + self.hand_loss_weight * hand_loss
-            metrics["hand"] = hand_loss.detach()
+            if log_metrics:
+                metrics["hand"] = hand_loss.detach()
         if self.contact_loss_weight > 0:
             contact = self.contact_head(
                 obs["object_pointcloud"], torch.cat((robot_pc, object_pc), dim=-1),
             )
             contact_loss = F.mse_loss(contact, batch["contact_map"])
             loss = loss + self.contact_loss_weight * contact_loss
-            metrics["contact"] = contact_loss.detach()
-        return loss, {"loss": loss.detach(), **metrics}
+            if log_metrics:
+                metrics["contact"] = contact_loss.detach()
+        return loss, {"loss": loss.detach(), **metrics} if log_metrics else {}
 
 
 def main(argv=None):

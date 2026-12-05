@@ -7,7 +7,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from dexmani_policy.agents.modules import build_mlp
-from dexmani_policy.common.config import positive_float
+from dexmani_policy.common.config import positive_float, positive_int
 
 from .ops import index_points, sample_point_patches
 from .rope import RotaryPositionEmbedding3D
@@ -68,14 +68,11 @@ class LocalPatchEncoder(nn.Module):
         }
         if input_channels not in (3, 6):
             raise ValueError("input_channels must be 3 (XYZ) or 6 (XYZRGB)")
-        sizes = (channels, num_patches, group_size, local_hidden_dim)
-        if any(type(value) is not int or value <= 0 for value in sizes):
-            raise ValueError("sizes must be positive integers")
-
         self.input_channels = input_channels
-        self.out_dim = channels
-        self.num_patches = num_patches
-        self.group_size = group_size
+        self.out_dim = positive_int(channels, "channels")
+        self.num_patches = positive_int(num_patches, "num_patches")
+        self.group_size = positive_int(group_size, "group_size")
+        positive_int(local_hidden_dim, "local_hidden_dim")
         self.fps_random_config = dict(fps_random_config or {})
 
         self.geometry_embedding = LocalGeometryEmbedding(
@@ -153,13 +150,13 @@ class SpatialContextEncoder(nn.Module):
             "channels": channels, "depth": depth, "num_heads": num_heads,
             "mlp_ratio": mlp_ratio, "rope_scale": rope_scale, "rope_base": rope_base,
         }
-        if any(type(value) is not int or value <= 0 for value in (channels, depth, num_heads)):
-            raise ValueError("sizes must be positive integers")
+        self.out_dim = positive_int(channels, "channels")
+        positive_int(depth, "depth")
+        positive_int(num_heads, "num_heads")
         if channels % num_heads:
             raise ValueError("channels must be divisible by num_heads")
         if int(channels * mlp_ratio) < 1:
             raise ValueError("mlp_ratio must produce a positive hidden dimension")
-        self.out_dim = channels
         self.rope = RotaryPositionEmbedding3D(channels // num_heads, rope_scale, rope_base)
         self.blocks = nn.ModuleList([
             SpatialTransformerBlock(channels, num_heads, mlp_ratio) for _ in range(depth)

@@ -86,7 +86,7 @@ class _FlowDecoder(nn.Module):
                 )
             dt = 1.0 / steps
             for index, timestep in enumerate(timesteps):
-                sample = sample + dt * velocity(sample, index, timestep)
+                sample = torch.add(sample, velocity(sample, index, timestep), alpha=dt)
             return sample
 
 

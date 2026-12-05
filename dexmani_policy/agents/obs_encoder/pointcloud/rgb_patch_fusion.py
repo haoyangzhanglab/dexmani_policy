@@ -29,24 +29,23 @@ def project_rgb_patches(
     if height % patch_size or width % patch_size:
         raise ValueError("RGB input height and width must be divisible by the encoder patch_size")
     patch_grid = (height // patch_size, width // patch_size)
-    sample_xyz = patches["xyz"].unsqueeze(2)
-    if sampling == "group_mean":
-        sample_xyz = index_points(points[..., :3], patches["neighbor_idx"])
     intrinsics = obs["camera_intrinsic"]
     extrinsics = obs["camera_extrinsic"]
     projection = project_to_image(
-        points=sample_xyz.flatten(1, 2),
+        points=points[..., :3] if sampling == "group_mean" else patches["xyz"],
         intrinsics=intrinsics.unflatten(-1, (3, 3)) if intrinsics.ndim == 2 else intrinsics,
         extrinsics=extrinsics.unflatten(-1, (3, 4)) if extrinsics.ndim == 2 else extrinsics,
         image_transform=image_transform,
         image_hw=(height, width),
     )
     image_grid = rgb_encoder(rgb)["patch_tokens"].unflatten(1, patch_grid)
-    group_shape = sample_xyz.shape[1:3]
-    return image_grid, ImageProjection(
-        projection.grid_xy.unflatten(1, group_shape),
-        projection.valid.unflatten(1, group_shape),
-    )
+    if sampling == "group_mean":
+        # Overlapping neighborhoods share projected points, including their validity.
+        neighbors = patches["neighbor_idx"]
+        return image_grid, ImageProjection(
+            index_points(projection.grid_xy, neighbors), index_points(projection.valid, neighbors),
+        )
+    return image_grid, ImageProjection(projection.grid_xy.unsqueeze(2), projection.valid.unsqueeze(2))
 
 
 class RGBPatchFusion(nn.Module):
@@ -75,9 +74,8 @@ class RGBPatchFusion(nn.Module):
                 ).squeeze(-1).transpose(1, 2)
                 group_valid = valid.squeeze(2)
             else:
-                counts = valid.sum(dim=2, keepdim=True)
-                group_valid = counts.squeeze(-1) > 0
-                counts = counts.clamp_min(1)
+                counts = valid.sum(dim=2)
+                group_valid = counts > 0
                 sampled_groups = []
                 # Bound temporary FP32 samples while retaining every KNN neighbor.
                 for start in range(0, grid.shape[1], 8):
@@ -87,8 +85,8 @@ class RGBPatchFusion(nn.Module):
                         mode="bilinear", padding_mode="border", align_corners=False,
                     ).permute(0, 2, 3, 1)
                     sampled = torch.where(neighbor_valid.unsqueeze(-1), sampled, 0.0).sum(dim=2)
-                    sampled_groups.append(sampled / counts[:, start : start + 8])
-                sampled = torch.cat(sampled_groups, dim=1)
+                    sampled_groups.append(sampled)
+                sampled = torch.cat(sampled_groups, dim=1).div_(counts.clamp_min(1).unsqueeze(-1))
         semantic = self.semantic_projection(
             self.rgb_norm(sampled.to(self.rgb_norm.weight.dtype)),
         )

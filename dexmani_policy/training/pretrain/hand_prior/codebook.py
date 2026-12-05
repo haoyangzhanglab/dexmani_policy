@@ -22,17 +22,24 @@ def build_hand_prototypes(
     model: HandVQVAE, hand_bounds: Tensor, *, use_learned_weights: bool = False,
 ) -> Tensor:
     """Directly decode all RVQ combinations in the VQ training coordinates."""
-    embeddings = model.codebooks
+    device = hand_bounds.device
+    embeddings = model.codebooks.to(device)
     codes = torch.arange(model.codebook_size, device=embeddings.device)
     indices = torch.cartesian_prod(*([codes] * model.num_groups)).reshape(-1, model.num_groups)
     groups = torch.arange(model.num_groups, device=embeddings.device)
     combinations = embeddings[groups, indices]
     if use_learned_weights:
-        weights = model.quantizer.layer_weights.softmax(0)
+        weights = model.quantizer.layer_weights.to(device).softmax(0)
         latent = (combinations * weights[:, None]).sum(dim=1)
     else:
         latent = combinations.mean(dim=1)
-    poses = model.decoder(latent).float()
+    if device == model.quantizer.layer_weights.device:
+        poses = model.decoder(latent)
+    else:
+        # Score GPU snapshots with the same CPU decoder arithmetic used by export.
+        state = {name: tensor.to(device) for name, tensor in model.decoder.state_dict().items()}
+        poses = torch.func.functional_call(model.decoder, state, (latent,), strict=True)
+    poses = poses.float()
     if not torch.isfinite(poses).all():
         raise ValueError("VQ decoder produced non-finite hand states")
     return poses.clamp(min=hand_bounds[0], max=hand_bounds[1])
@@ -41,7 +48,7 @@ def build_hand_prototypes(
 def ordered_hand_poses(
     model: HandVQVAE, hand_bounds: Tensor, scale: Tensor, offset: Tensor, *, use_learned_weights: bool,
 ) -> Tensor:
-    poses = build_hand_prototypes(model, hand_bounds, use_learned_weights=use_learned_weights).cpu()
+    poses = build_hand_prototypes(model, hand_bounds.cpu(), use_learned_weights=use_learned_weights)
     # The learned table stores float32 radians. The equal-weight table stores normalized poses.
     angles = ((poses if use_learned_weights else poses.double()) - offset) / scale
     centered = angles.double().numpy()

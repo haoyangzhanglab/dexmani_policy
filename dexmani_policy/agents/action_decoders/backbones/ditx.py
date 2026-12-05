@@ -37,9 +37,9 @@ class CrossAttention(nn.Module):
         k, v = kv.unbind(0)
         return self.k_norm(k), v
 
-    def forward(self, x, context, *, context_kv=None):
+    def forward(self, x, context_kv):
         batch, length, channels = x.shape
-        k, v = self.prepare_kv(context) if context_kv is None else context_kv
+        k, v = context_kv
         # Group the independent queries of repeated actions against one observation's K/V.
         q = self.q(x).reshape(k.shape[0], -1, self.num_heads, self.head_dim).transpose(1, 2)
         x = F.scaled_dot_product_attention(self.q_norm(q), k, v)
@@ -94,10 +94,7 @@ class DiTXBlock(nn.Module):
         self.norm2 = nn.LayerNorm(hidden_size, elementwise_affine=False, eps=1e-6)
         self.norm3 = nn.LayerNorm(hidden_size, elementwise_affine=False, eps=1e-6)
 
-    def prepare_context_kv(self, context):
-        return self.cross_attn.prepare_kv(context)
-
-    def forward(self, x, modulation, context_c, *, context_kv=None):
+    def forward(self, x, modulation, context_kv):
         (
             shift_msa,
             scale_msa,
@@ -117,7 +114,7 @@ class DiTXBlock(nn.Module):
         x = x + gate_msa * self_attn_output
 
         normed_x_cross = modulate(self.norm2(x), shift_cross, scale_cross)
-        cross_attn_output = self.cross_attn(normed_x_cross, context_c, context_kv=context_kv)
+        cross_attn_output = self.cross_attn(normed_x_cross, context_kv)
         x = x + gate_cross * cross_attn_output
 
         normed_x_mlp = modulate(self.norm3(x), shift_mlp, scale_mlp)
@@ -216,10 +213,8 @@ class DiTX(nn.Module):
         return add_temporal_embedding(tokens, self.context_frame_pos_embed.to(tokens.dtype))
 
     def prepare_context_kv(self, context):
-        if self.training:
-            return None
         memory = self.embed_context(context)
-        return tuple(block.prepare_context_kv(memory) for block in self.ditx_blocks)
+        return tuple(block.cross_attn.prepare_kv(memory) for block in self.ditx_blocks)
 
     def forward(
         self, x: torch.Tensor, timestep, context: torch.Tensor, *, context_kv=None, action_repeat=1,
@@ -236,10 +231,8 @@ class DiTX(nn.Module):
         else:
             x = self.action_io.encode(x)
         for index, (block, modulation) in enumerate(zip(self.ditx_blocks, modulations.unbind(1))):
-            x = block(
-                x, modulation, memory,
-                context_kv=None if context_kv is None else context_kv[index],
-            )
+            kv = block.cross_attn.prepare_kv(memory) if context_kv is None else context_kv[index]
+            x = block(x, modulation, kv)
         if self.action_io is None:
             return self.final_layer(x)
         return self.action_io.decode_velocity(x, time)
@@ -325,11 +318,8 @@ class ConsistencyDiTX(nn.Module):
         return add_temporal_embedding(tokens, self.context_frame_pos_embed.to(tokens.dtype))
 
     def prepare_context_kv(self, context):
-        # The caller owns this cache for one eval sample with time-independent context.
-        if self.training:
-            return None
         context_c = self.embed_context(context)
-        return tuple(block.prepare_context_kv(context_c) for block in self.ditx_blocks)
+        return tuple(block.cross_attn.prepare_kv(context_c) for block in self.ditx_blocks)
 
     def forward(self, x, timestep, target_t, context, *, context_kv=None):
         x = self.input_embedder(x)
@@ -345,14 +335,10 @@ class ConsistencyDiTX(nn.Module):
             torch.cat([timestep_embed, target_t_embed], dim=-1)
         )
 
-        context_c = self.embed_context(context) if context_kv is None else None
+        memory = self.embed_context(context) if context_kv is None else None
         modulations = self.adaln_modulation(time_c)
         for index, (block, modulation) in enumerate(zip(self.ditx_blocks, modulations.unbind(1))):
-            x = block(
-                x,
-                modulation,
-                context_c,
-                context_kv=None if context_kv is None else context_kv[index],
-            )
+            kv = block.cross_attn.prepare_kv(memory) if context_kv is None else context_kv[index]
+            x = block(x, modulation, kv)
 
         return self.final_layer(x)

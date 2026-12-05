@@ -6,11 +6,16 @@ import torch
 from torch import nn
 
 from dexmani_policy.agents.action_decoders.backbones.sat import (
-    XARM7_XHAND_JOINTS, OfficialSATBackbone,
+    XARM7_XHAND_JOINTS,
+    OfficialSATBackbone,
 )
 from dexmani_policy.agents.action_decoders.flow import RectifiedFlow
 from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
-from dexmani_policy.agents.policies.base import Policy, module_parameter_group, parameter_groups
+from dexmani_policy.agents.policies.base import (
+    Policy,
+    module_parameter_group,
+    parameter_groups,
+)
 
 
 class SATObservationEncoder(nn.Module):
@@ -54,7 +59,7 @@ class SAT(Policy):
         rgb_backbone_config: dict | None = None,
         rgb_backbone_name: Literal["dino", "dinov3", "siglip"] = "dino",
         rgb_semantic_sampling: Literal["center", "group_mean"] = "center",
-        global_cond_dim: int = 128,
+        hidden_dim: int = 256,
         depth: int = 8,
         num_heads: int = 8,
         dim_head: int = 64,
@@ -83,11 +88,11 @@ class SAT(Policy):
             rgb_backbone_name=rgb_backbone_name,
             rgb_semantic_sampling=rgb_semantic_sampling,
         )
-        obs_encoder = SATObservationEncoder(rgb_point, out_dim=2 * global_cond_dim)
+        obs_encoder = SATObservationEncoder(rgb_point, out_dim=hidden_dim)
 
         backbone = OfficialSATBackbone(
             horizon=horizon,
-            global_cond_dim=global_cond_dim,
+            hidden_dim=hidden_dim,
             depth=depth,
             num_heads=num_heads,
             dim_head=dim_head,

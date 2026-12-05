@@ -4,16 +4,20 @@ import math
 
 import torch
 from diffusers.schedulers.scheduling_ddim import DDIMScheduler
+from timm.layers import GELUTanh, Mlp
 from torch import nn
 from torch.nn import functional as F
-from timm.layers import GELUTanh, Mlp
 
 from dexmani_policy.agents.action_decoders.backbones.modules import (
-    DiTTimestepEmbedding, initialize_linear,
+    DiTTimestepEmbedding,
+    initialize_linear,
 )
 from dexmani_policy.agents.modules import build_mlp
 from dexmani_policy.agents.obs_encoder.pointcloud.pointnet import PointNet
-from dexmani_policy.common.normalizer import LinearNormalizer, normalization_feature_shapes
+from dexmani_policy.common.normalizer import (
+    LinearNormalizer,
+    normalization_feature_shapes,
+)
 
 
 def vicreg_loss(prediction, target, invariance_weight=25.0, variance_weight=25.0, covariance_weight=1.0):
@@ -129,7 +133,7 @@ class AFRO(nn.Module):
             num_train_timesteps=100, beta_schedule="squaredcos_cap_v2",
         )
 
-    def forward(self, batch):
+    def forward(self, batch, *, log_metrics=True):
         points = batch["obs"]["point_cloud"]
         if "point_cloud" in self.normalizer.fields:
             points = self.normalizer["point_cloud"].normalize(points)
@@ -158,21 +162,23 @@ class AFRO(nn.Module):
         for name, prediction, target, source in zip(("forward", "reverse"), predictions, targets, current.chunk(2)):
             loss, inv, var, cov = vicreg_loss(prediction, target, *self.loss_weights)
             losses.append(loss)
-            metrics.update({
-                f"{name}_{key}": value.detach()
-                for key, value in zip(("invariance", "variance", "covariance"), (inv, var, cov))
-            })
-            metrics[f"{name}_persistence_mse"] = F.mse_loss(source.detach(), target)
+            if log_metrics:
+                metrics.update({
+                    f"{name}_{key}": value.detach()
+                    for key, value in zip(("invariance", "variance", "covariance"), (inv, var, cov))
+                })
+                metrics[f"{name}_persistence_mse"] = F.mse_loss(source.detach(), target)
         loss = losses[0] + losses[1]
-        return loss, {"loss": loss.detach(), **metrics}
+        return loss, {"loss": loss.detach(), **metrics} if log_metrics else {}
 
     @torch.no_grad()
     def update_teacher(self, epoch):
         if epoch >= self.ema_target_epoch:
             return
         momentum = 0.996 + 0.004 * epoch / self.ema_target_epoch
-        for target, online in zip(self.teacher.parameters(), self.encoder.parameters()):
-            target.mul_(momentum).add_(online, alpha=1 - momentum)
+        targets = tuple(self.teacher.parameters())
+        torch._foreach_mul_(targets, momentum)
+        torch._foreach_add_(targets, tuple(self.encoder.parameters()), alpha=1 - momentum)
 
 
 def main(argv=None):

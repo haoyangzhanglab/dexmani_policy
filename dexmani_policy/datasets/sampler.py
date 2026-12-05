@@ -46,10 +46,12 @@ class SequenceSampler:
             episode_mask=episode_mask,
         )
         self.episode_store = episode_store
-        self.sequence_length = sequence_length
-        self.fields = dict.fromkeys(episode_store.keys()) if fields is None else dict(fields)
-        self.field_horizons = dict(field_horizons or {})
-        self.frame_stride = frame_stride
+        offsets = range(sequence_length)
+        horizons = field_horizons or {}
+        columns_by_key = dict.fromkeys(episode_store.keys()) if fields is None else fields
+        self.fields: dict[str, tuple[slice | None, range | tuple[int, ...]]] = {
+            key: (columns, offsets[:horizons.get(key):frame_stride]) for key, columns in columns_by_key.items()
+        }
 
     def __len__(self):
         return len(self.indices)
@@ -63,11 +65,12 @@ class SequenceSampler:
         if not samples:
             return samples
 
-        source_rows = self.source_rows(np.asarray(indices)[:, None], np.arange(self.sequence_length))
-        for key, columns in self.fields.items():
-            length = self.field_horizons.get(key, self.sequence_length)
-            rows = source_rows[:, :length:self.frame_stride]
-            values = self.episode_store.read_rows_by_chunk(key, rows, columns=columns)
+        batch_indices = np.asarray(indices)[:, None]
+        rows_by_offsets = {}
+        for key, (columns, offsets) in self.fields.items():
+            if offsets not in rows_by_offsets:
+                rows_by_offsets[offsets] = self.source_rows(batch_indices, offsets)
+            values = self.episode_store.read_rows_by_chunk(key, rows_by_offsets[offsets], columns=columns)
             for sample, value in zip(samples, values):
                 sample[key] = value
         return samples

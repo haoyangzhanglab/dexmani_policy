@@ -145,11 +145,13 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
         check_fresh_output(cfg.workspace.output_dir, "encoder.pt")
     if max_updates is not None:
         positive_int(max_updates, "max_updates")
-    positive_int(cfg.training.loop.log_interval_steps, "training.loop.log_interval_steps")
+    log_interval = positive_int(cfg.training.loop.log_interval_steps, "training.loop.log_interval_steps")
     num_epochs = positive_int(cfg.training.num_epochs, "training.num_epochs")
     save_every = positive_int(cfg.training.save_every_epochs, "training.save_every_epochs")
     keep_epochs = cfg.training.get("keep_epoch_checkpoints", False)
-    positive_int(cfg.training.loop.gradient_accumulation_steps, "training.loop.gradient_accumulation_steps")
+    accumulation = positive_int(
+        cfg.training.loop.gradient_accumulation_steps, "training.loop.gradient_accumulation_steps",
+    )
 
     set_seed(cfg.training.seed + step)
     torch.backends.cudnn.deterministic = False
@@ -168,10 +170,12 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
         print(f"[Dataset] val windows={len(validation):,}")
     loader = build_train_loader(cfg, dataset)
     batches_per_epoch = len(loader)
-    accumulation = cfg.training.loop.gradient_accumulation_steps
     model = build_model(dataset)
     updates_per_epoch = (batches_per_epoch + accumulation - 1) // accumulation
-    if not resuming:
+    if resuming:
+        model.load_state_dict(checkpoint.model_state, strict=True)
+        model.normalizer.validate()
+    else:
         with open_dict(cfg.training.loop):
             cfg.training.loop.total_train_steps = num_epochs * updates_per_epoch
         fit_observation_normalizer(dataset, model.normalizer, cfg.normalization)
@@ -186,9 +190,6 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
     )
     total = cfg.training.loop.total_train_steps
     if resuming:
-        # The optimizer already owns these Parameters; restore their values in place.
-        model.load_state_dict(checkpoint.model_state, strict=True)
-        model.normalizer.validate()
         restore_optimizer(optimizer, checkpoint.optimizer_state)
     scheduler = build_scheduler(
         optimizer, cfg.training.lr_scheduler, cfg.training.lr_warmup_steps, total,
@@ -198,10 +199,10 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
     del checkpoint
     stop_step = total if max_updates is None else min(total, step + max_updates)
 
-    def forward(batch):
+    def forward(batch, *, log_metrics):
         count = next(iter(batch["obs"].values())).shape[0]
         batch = dict_apply(batch, lambda x: x.to(device, non_blocking=True))
-        loss, metrics = model(batch)
+        loss, metrics = model(batch, log_metrics=log_metrics)
         return loss, metrics, count
 
     iterator = None
@@ -218,7 +219,7 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
                 for group_size in groups:
                     record = (
                         step == initial_step
-                        or (step + 1) % cfg.training.loop.log_interval_steps == 0
+                        or (step + 1) % log_interval == 0
                         or step + 1 == stop_step
                     )
                     optimizer.zero_grad(set_to_none=True)

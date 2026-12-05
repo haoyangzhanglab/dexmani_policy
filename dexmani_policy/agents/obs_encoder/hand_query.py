@@ -282,7 +282,7 @@ class GeometryAwareHandQueryObservationEncoder(nn.Module):
             "geometry_hidden_dim": geometry_hidden_dim,
         }
 
-    def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
+    def encode_frames(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
         points = preprocess_point_cloud(
             obs["point_cloud"],
             self.num_points,
@@ -292,5 +292,7 @@ class GeometryAwareHandQueryObservationEncoder(nn.Module):
         scene_features, scene_xyz = self.scene_encoder.forward_features(points)
         hand_queries, hand_xyz = self.hand_encoder(obs["eef_pose"], obs["fingertip_xyz"])
         hand_queries = self.tactile_gate(hand_queries, obs["finger_tactile_force"])
-        fused = self.geometry_attention(hand_queries, hand_xyz, scene_features, scene_xyz)
-        return fused.unflatten(0, (-1, self.n_obs_steps)).flatten(1, 2)
+        return self.geometry_attention(hand_queries, hand_xyz, scene_features, scene_xyz)
+
+    def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
+        return self.encode_frames(obs).unflatten(0, (-1, self.n_obs_steps)).flatten(1, 2)

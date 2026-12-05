@@ -60,37 +60,46 @@ class EpisodeStore:
     def read(self, key, rows, *, columns=None):
         arr = self[key]
         selection = rows if columns is None else (rows,) + (slice(None),) * (arr.ndim - 2) + (columns,)
-        dtype = np.float32 if np.issubdtype(arr.dtype, np.floating) else arr.dtype
+        dtype = np.float32 if arr.dtype.kind == "f" else arr.dtype
         return np.asarray(arr[selection], dtype=dtype)
 
     def read_rows_by_chunk(self, key, rows, *, columns=None):
-        # A single Zarr selection would load every requested compressed chunk before decoding.
-        shape = rows.shape
-        rows = rows.ravel()
-        step = self[key].chunks[0]
-        order = rows.argsort()
-        chunks = rows[order] // step
-        splits = np.flatnonzero(chunks[1:] != chunks[:-1]) + 1
-        output = None
-        for positions in np.split(order, splits):
-            selected = rows[positions]
-            start = selected[0]
-            block = self.read(key, slice(start, selected[-1] + 1), columns=columns)
-            if output is None:
-                output = np.empty((len(rows), *block.shape[1:]), dtype=block.dtype)
-            output[positions] = block[selected - start]
-        return output.reshape(shape + output.shape[1:])
+        arr = self[key]
+        dtype = np.float32 if arr.dtype.kind == "f" else arr.dtype
+        tail = () if columns is None else (Ellipsis, columns)
+        flat = rows.ravel()
+        # An unpadded, contiguous window can go straight from Zarr into its final layout.
+        if flat.size:
+            first, stop = flat[0], int(flat[-1]) + 1
+            if stop - int(first) == flat.size and np.all(np.diff(flat) == 1):
+                values = arr.get_orthogonal_selection((slice(first, stop), *tail))
+                return np.asarray(values, dtype=dtype, order="C").reshape(rows.shape + values.shape[1:])
+
+        # Infer the selected frame shape without reading a Zarr chunk, including for empty batches.
+        template = np.empty((0, *arr.shape[1:]), dtype=dtype)
+        frame_shape = template[(slice(None), *tail)].shape[1:]
+        output = np.empty((rows.size, *frame_shape), dtype=dtype)
+
+        order = flat.argsort()
+        sorted_rows = flat[order]
+        _, counts = np.unique(sorted_rows // arr.chunks[0], return_counts=True)
+        start = 0
+        for stop in counts.cumsum():
+            selected = sorted_rows[start:stop]
+            first = selected[0]
+            block = arr.get_orthogonal_selection((slice(first, int(selected[-1]) + 1), *tail))
+            output[order[start:stop]] = block[selected - first]
+            start = stop
+        return output.reshape(rows.shape + frame_shape)
 
     def iter_chunks(self, key, *, episode_mask, columns=None):
         step = self[key].chunks[0]
         # Merge adjacent episodes, then bound reads by both selected spans and chunks.
-        first = np.flatnonzero(episode_mask & ~np.r_[False, episode_mask[:-1]])
-        last = np.flatnonzero(episode_mask & ~np.r_[episode_mask[1:], False])
-        starts = np.r_[0, self.episode_ends[:-1]]
-        for left, right in zip(starts[first], self.episode_ends[last]):
-            start = int(left)
-            while start < right:
-                stop = min(int(right), (start // step + 1) * step)
+        edges = np.flatnonzero(np.diff(episode_mask, prepend=False, append=False))
+        spans = np.r_[0, self.episode_ends][edges].reshape(-1, 2)
+        for start, end in spans.tolist():
+            while start < end:
+                stop = min(end, (start // step + 1) * step)
                 yield start, self.read(key, slice(start, stop), columns=columns)
                 start = stop
 
@@ -104,9 +113,6 @@ class EpisodeStore:
             if episode_mask is None or episode_mask[index]
         }
 
-    def count_groups(self, episode_mask=None):
-        return len(self.source_groups(episode_mask))
-
     def keys(self):
         return self.data.keys()
 
@@ -115,10 +121,10 @@ class EpisodeStore:
 
 
 def check_finite(buffer, key, start, values, columns=None):
-    invalid = ~np.isfinite(values)
-    if not invalid.any():
+    finite = np.isfinite(values)
+    if finite.all():
         return
-    location = [int(index) for index in np.unravel_index(invalid.argmax(), invalid.shape)]
+    location = [int(index) for index in np.unravel_index(finite.argmin(), finite.shape)]
     row = int(start + location[0])
     episode = int(np.searchsorted(buffer.episode_ends, row, side="right"))
     if columns is not None:

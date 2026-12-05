@@ -54,9 +54,9 @@ def project_to_image(
             & (denominator[..., 0].abs() > 1e-6)
         )
         # Record validity before division overwrites the homogeneous coordinates.
-        pixels = homogeneous[..., :2].div_(torch.where(valid[..., None], denominator, 1))
-        pixels = torch.cat((pixels, torch.ones_like(pixels[..., :1])), -1)
-        pixels = (pixels[..., None, :] * image_affine[..., None, :2, :]).sum(-1)
+        homogeneous[..., :2].div_(torch.where(valid[..., None], denominator, 1))
+        denominator.fill_(1)
+        pixels = (homogeneous[..., None, :] * image_affine[..., None, :2, :]).sum(-1)
         size = pixels.new_tensor((width, height))
         valid &= ((pixels >= -0.5) & (pixels < size - 0.5)).all(-1)
         grid = (pixels + 0.5).div_(size).mul_(2).sub_(1)
