@@ -14,3 +14,4 @@ agent:
   foresight_action_embed_dim: 128
   foresight_hidden_dim: 256
   foresight_loss_weight: 0.05
+  foresight_force_loss_weight: null

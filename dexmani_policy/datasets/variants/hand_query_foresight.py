@@ -11,10 +11,11 @@ class HandQueryForesightDataset(DemonstrationDataset):
     def build_sampler(self, episode_mask):
         sampler = super().build_sampler(episode_mask)
         # History may be padded; the conditioning actions must all be real transitions.
-        current = sampler.source_rows(slice(None), self.action_start_index)
-        window, _, end = sampler.indices.T
-        valid = (window + self.action_start_index == current) & (current + self.future_horizon < end)
-        sampler.indices = sampler.indices[valid]
+        first_action = sampler.window_starts + self.action_start_index
+        sampler.keep_window_ranges(
+            first=sampler.episode_starts - first_action,
+            stop=sampler.episode_ends - self.future_horizon - first_action,
+        )
         if self.foresight_enabled:
             offsets = (*range(self.obs_horizon), self.action_start_index + self.future_horizon)
             for key in self.sensor_modalities:

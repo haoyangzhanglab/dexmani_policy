@@ -192,6 +192,7 @@ def train(cfg):
             "train_mse": train_metrics["mse"],
             "train_total": train_total,
             "lr": lr,
+            **vqvae.quantizer.pop_epoch_metrics(),
         }
         snapshot = epoch % recipe.save_epochs == 0 or epoch == recipe.num_epochs
         if val_targets is not None and (not selecting or snapshot):

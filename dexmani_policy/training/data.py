@@ -145,7 +145,8 @@ class EpochWindowSampler(Sampler[int]):
         if self.shuffle:
             generator = torch.Generator().manual_seed(self.seed + self.epoch)
             order = torch.randperm(self.size, generator=generator)
-            return iter(order[self.start:].tolist())
+            # Iterating the tensor directly would eagerly unbind it into scalar tensors.
+            return map(int, order[self.start:].numpy())
         return iter(range(self.start, self.size))
 
     def __len__(self):

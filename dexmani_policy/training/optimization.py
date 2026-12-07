@@ -106,16 +106,19 @@ class EMA:
         for module, ema_module in zip(model.modules(), ema_model.modules()):
             if isinstance(module, _BatchNorm):
                 batch_norm_parameters.update(module.parameters(recurse=False))
-                self.batch_norm_state.extend(module.buffers(recurse=False))
-                self.ema_batch_norm_state.extend(ema_module.buffers(recurse=False))
+                if module.training:
+                    self.batch_norm_state.extend(module.buffers(recurse=False))
+                    self.ema_batch_norm_state.extend(ema_module.buffers(recurse=False))
 
         self.parameters: list[torch.Tensor] = []
         self.ema_parameters: list[torch.Tensor] = []
         for param, ema_param in zip(model.parameters(), ema_model.parameters()):
+            if not param.requires_grad:
+                continue
             if param in batch_norm_parameters:
                 self.batch_norm_state.append(param)
                 self.ema_batch_norm_state.append(ema_param)
-            elif param.requires_grad:
+            else:
                 self.parameters.append(param)
                 self.ema_parameters.append(ema_param)
         self.update_after_step = update_after_step

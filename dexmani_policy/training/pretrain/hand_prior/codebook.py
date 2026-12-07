@@ -78,7 +78,7 @@ def export_codebook(checkpoint_path: str | Path, output_path: str | Path, *, ove
     scale, offset = state["fields.hand.scale"], state["fields.hand.offset"]
     poses = ordered_hand_poses(model, checkpoint["hand_bounds"], scale, offset, use_learned_weights=learned)
     table = dict(
-        sorted_hand_poses=poses,
+        hand_prototypes=poses,
         hand_normalizer_scale=torch.ones_like(scale) if learned else scale,
         hand_normalizer_offset=torch.zeros_like(offset) if learned else offset,
         codebook_export=export,

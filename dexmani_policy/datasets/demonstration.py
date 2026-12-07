@@ -9,7 +9,6 @@ import torch
 from dexmani_policy.common.config import (
     CALIBRATED_POINT_CLOUD_FIELDS,
     POINT_CLOUD_FIELDS,
-    validate_nonempty_point_cloud,
 )
 from dexmani_policy.common.image_util import (
     preprocess_rgb_train,
@@ -127,19 +126,16 @@ class DemonstrationDataset(torch.utils.data.Dataset):
 
     def __getitems__(self, indices):
         indices = list(indices)
-        data = self._samples_to_data(indices, self.sampler.sample_batch(indices))
-        return [self._prepare_sample(sample, index) for index, sample in zip(indices, data)]
+        samples = self._read_samples(indices)
+        return [self._prepare_sample(sample, index) for index, sample in zip(indices, samples)]
 
-    def _samples_to_data(self, indices, samples):
-        for sample in samples:
-            yield self.sample_to_data(sample)
+    def _read_samples(self, indices):
+        return self.sampler.sample_batch(indices)
 
-    def _prepare_sample(self, data, index):
+    def _prepare_sample(self, sample, index):
+        self.sampler.validate_point_clouds(sample, index)
+        data = self.sample_to_data(sample)
         obs = data["obs"]
-        if self._calibrated_point_cloud:
-            validate_nonempty_point_cloud(
-                obs["point_cloud"], source=f"{self.episode_store.path}, sample {index}",
-            )
         # Each sample has a separate writable row range for in-place augmentation.
         for modality, augmentor in self.augmentors:
             if np.random.random() < augmentor.prob:

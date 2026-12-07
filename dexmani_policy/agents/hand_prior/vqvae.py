@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 import torch
@@ -48,20 +49,22 @@ class EMAVectorQuantizer(nn.Module):
         # Preserve DQ-RISE's fan-in for its original (1, K, D) embedding.
         embed = nn.init.kaiming_uniform_(torch.empty(1, codebook_size, dim)).squeeze(0)
         self.register_buffer("embed", embed)
-        self.register_buffer("embed_avg", embed.clone())
-        self.register_buffer("cluster_size", torch.zeros(codebook_size))
+        self.register_buffer("embedding_sum", embed.clone())
+        self.register_buffer("cluster_size", embed.new_ones(codebook_size))
+        self.register_buffer("epoch_hits", torch.zeros(codebook_size, dtype=torch.long), persistent=False)
 
     @torch.no_grad()
     def update_codebook(self, samples: Tensor, indices: Tensor) -> None:
         counts = samples.new_zeros(self.codebook_size).scatter_add_(
             0, indices, samples.new_ones(len(samples)),
         )
-        sums = torch.zeros_like(self.embed_avg).index_add_(0, indices, samples)
+        sums = torch.zeros_like(self.embedding_sum).index_add_(0, indices, samples)
+        self.epoch_hits.add_(counts.long())
         self.cluster_size.lerp_(counts, 1 - self.decay)
-        self.embed_avg.lerp_(sums, 1 - self.decay)
+        self.embedding_sum.lerp_(sums, 1 - self.decay)
         total = self.cluster_size.sum()
         counts = (self.cluster_size + self.eps) / (total + self.codebook_size * self.eps) * total
-        self.embed.copy_(self.embed_avg / counts[:, None])
+        self.embed.copy_(self.embedding_sum / counts[:, None])
 
         if self.threshold_ema_dead_code:
             expired = self.cluster_size < self.threshold_ema_dead_code
@@ -70,15 +73,15 @@ class EMAVectorQuantizer(nn.Module):
                 replacements = sample_vectors(samples, count)
                 self.embed[expired] = replacements
                 self.cluster_size[expired] = self.threshold_ema_dead_code
-                self.embed_avg[expired] = replacements * self.threshold_ema_dead_code
+                self.embedding_sum[expired] = replacements * self.threshold_ema_dead_code
 
     def forward(self, x: Tensor) -> tuple[Tensor, Tensor]:
         with torch.autocast(device_type=x.device.type, enabled=False):
-            samples = x.detach().reshape(-1, x.shape[-1]).float()
+            samples = x.detach().reshape(-1, x.shape[-1]).to(self.embed.dtype)
             distances = codebook_distances(samples, self.embed)
             indices = distances.argmin(-1)
             quantized = F.embedding(indices, self.embed).reshape_as(x)
-            commitment = F.mse_loss(quantized.detach(), x.float())
+            commitment = F.mse_loss(quantized.detach().float(), x.float())
             if self.training:
                 self.update_codebook(samples, indices)
                 quantized = x + (quantized - x).detach()
@@ -108,6 +111,26 @@ class ResidualVectorQuantizer(nn.Module):
             output = output + weight * quantized
             losses.append(loss)
         return output, torch.stack(losses).sum()
+
+    @torch.no_grad()
+    def pop_epoch_metrics(self):
+        metrics = {}
+        for i, layer in enumerate(self.layers):
+            hits = layer.epoch_hits
+            used = hits.count_nonzero()
+            p = hits.float() / hits.sum()
+            perplexity = (-torch.special.xlogy(p, p).sum()).exp()
+            finite = layer.embed.isfinite().all() & layer.embedding_sum.isfinite().all() & layer.cluster_size.isfinite().all()
+            max_norm = layer.embed.double().norm(dim=-1).max()
+            used, perplexity, max_norm, finite = torch.stack((used, perplexity, max_norm, finite)).tolist()
+            metrics[f"vq_layer_{i}"] = {
+                "used_codes": int(used), "perplexity": perplexity,
+                "dead_code_ratio": 1 - used / layer.codebook_size,
+                "max_embedding_norm": max_norm if math.isfinite(max_norm) else None,
+                "has_nonfinite": not bool(finite),
+            }
+            hits.zero_()
+        return metrics
 
 
 class HandVQVAE(nn.Module):

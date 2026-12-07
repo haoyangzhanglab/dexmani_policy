@@ -14,24 +14,26 @@ class AdapTacDataset(DemonstrationDataset):
 
     def build_sampler(self, episode_mask):
         sampler = super().build_sampler(episode_mask)
-        query = sampler.source_rows(slice(None), self.action_start_index)
-        sampler.indices = sampler.indices[query + 1 < sampler.indices[:, 2]]
+        first_target = sampler.window_starts + self.action_start_index + 1
+        has_next = sampler.episode_starts + 1 < sampler.episode_ends
+        stop = np.where(has_next, sampler.episode_ends - first_target, 0)
+        sampler.keep_window_ranges(first=0, stop=stop)
         del sampler.fields[self.force_key]  # Read history and targets together below.
         return sampler
 
-    def _samples_to_data(self, indices, samples):
-        window, start, end = self.sampler.indices[indices].T
-        # Even with extra left padding, future supervision starts after the first real observation.
+    def _read_samples(self, indices):
+        samples = super()._read_samples(indices)
+        window, start, end = self.sampler.window_info(indices)
+        # Extra left padding still anchors future force at the next frame after the observed history.
         first = np.maximum(window, start - self.action_start_index)
         rows = first[:, None] + np.arange(self.horizon + 1)
-        valid = rows[:, self.obs_horizon:] < end[:, None]
         rows = np.clip(rows, start[:, None], end[:, None] - 1)
         force = self.episode_store.read_rows_by_chunk(self.force_key, rows)
         history, future = np.split(force, [self.obs_horizon], axis=1)
-        future[~valid] = 0
-        for sample, obs_force, target, mask in zip(samples, history, future, valid):
+        for sample, obs_force, target in zip(samples, history, future):
             sample[self.force_key] = obs_force
-            item = self.sample_to_data(sample)
-            item["future_force"] = target
-            item["future_force_valid"] = mask
-            yield item
+            sample["future_force"] = target
+        return samples
+
+    def sample_to_data(self, sample):
+        return {**super().sample_to_data(sample), "future_force": sample["future_force"]}

@@ -8,9 +8,8 @@ import numpy as np
 
 from dexmani_policy.common.checkpoint import load_checkpoint
 from dexmani_policy.common.config import (
-    CALIBRATED_POINT_CLOUD_FIELDS,
     POINT_CLOUD_FIELDS,
-    validate_nonempty_point_cloud,
+    InvalidObservationError,
     validate_observation_shape,
 )
 from dexmani_policy.common.image_util import rgb_preprocessing_kwargs
@@ -87,7 +86,8 @@ class PolicyRuntime:
         self.generator.manual_seed(self.generator.initial_seed())
 
     def predict(self, observation, *, rtc_prefix=None, delay_steps=0, rtc_guidance_cap=0.0):
-        device = self.generator.device
+        import torch
+
         if type(delay_steps) is not int or delay_steps < 0:
             raise ValueError("delay_steps must be a non-negative integer")
         if rtc_prefix is None:
@@ -102,14 +102,12 @@ class PolicyRuntime:
                 or not delay_steps <= len(prefix) <= self.info.future_steps
             ):
                 raise ValueError("Invalid physical RTC prefix")
-            rtc_prefix = prepare_numeric_tensor(prefix, device=device, label="physical RTC prefix")
-        tensors = prepare_observations(
-            observation, normalization_dims=self.agent.normalization_dims,
-            n_obs_steps=self.info.n_obs_steps, rgb_preprocessing=self.info.rgb_preprocessing,
-            device=device,
-        )
+            prefix = contiguous_numpy(prefix, dtype=np.float32)
+            if not np.isfinite(prefix).all():
+                raise ValueError("Nonfinite physical RTC prefix")
+            rtc_prefix = torch.from_numpy(prefix).unsqueeze(0).to(self.generator.device)
         return predict_actions(
-            self.agent, tensors, inference_steps=self.info.inference_steps,
+            self.agent, observation, rgb_preprocessing=self.info.rgb_preprocessing, inference_steps=self.info.inference_steps,
             generator=self.generator, rtc_prefix=rtc_prefix,
             delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap,
         )
@@ -158,16 +156,9 @@ def contiguous_numpy(value, dtype=None):
     return value
 
 
-def prepare_numeric_tensor(value, *, device, label):
+def prepare_observations(observation, *, normalization_dims, n_obs_steps, rgb_preprocessing):
     import torch
 
-    value = contiguous_numpy(value, dtype=np.float32)
-    if not np.isfinite(value).all():
-        raise ValueError(f"Nonfinite {label}")
-    return torch.from_numpy(value).unsqueeze(0).to(device)
-
-
-def prepare_observations(observation, *, normalization_dims, n_obs_steps, rgb_preprocessing, device):
     from dexmani_policy.common.image_util import preprocess_rgb_eval
 
     tensors = {}
@@ -175,33 +166,40 @@ def prepare_observations(observation, *, normalization_dims, n_obs_steps, rgb_pr
         if name == "action":
             continue
         if name not in observation:
-            raise ValueError(f"Missing policy observation field: {name}")
-        value = np.asarray(observation[name])
+            raise InvalidObservationError(f"Missing policy observation field: {name}")
+        try:
+            value = np.asarray(observation[name])
+        except ValueError as exc:
+            raise InvalidObservationError(f"{name} requires a rectangular observation history: {exc}") from exc
         if value.ndim < 2 or value.dtype.kind not in "buif":
-            raise ValueError(f"Policy history {name} requires numeric (T, ...) input")
+            raise InvalidObservationError(f"Policy history {name} requires numeric (T, ...) input")
         if len(value) < n_obs_steps:
-            raise ValueError(f"Policy history {name} requires at least {n_obs_steps} frames")
+            raise InvalidObservationError(f"Policy history {name} requires at least {n_obs_steps} frames")
         value = value[-n_obs_steps:]
-        validate_observation_shape(name, value.shape[1:], width=width)
-        if name in POINT_CLOUD_FIELDS:
-            value = value[..., :width]
-        if name == "point_cloud" and CALIBRATED_POINT_CLOUD_FIELDS.issubset(normalization_dims):
-            validate_nonempty_point_cloud(value, source="policy observation history")
+        if name not in POINT_CLOUD_FIELDS:
+            validate_observation_shape(name, value.shape[1:], width=width)
         if name == "rgb":
             if value.dtype != np.uint8:
-                raise ValueError("RGB input requires dtype uint8")
+                raise InvalidObservationError("RGB input requires dtype uint8")
             tensor = preprocess_rgb_eval(contiguous_numpy(value), **rgb_preprocessing)
-            tensors[name] = tensor.unsqueeze(0).to(device)
         else:
-            tensors[name] = prepare_numeric_tensor(value, device=device, label=f"policy observation: {name}")
+            value = contiguous_numpy(value, dtype=np.float32)
+            if name not in POINT_CLOUD_FIELDS and not np.isfinite(value).all():
+                raise InvalidObservationError(f"Nonfinite policy observation: {name}")
+            tensor = torch.from_numpy(value)
+        tensors[name] = tensor.unsqueeze(0)
     return tensors
 
 
-def predict_actions(agent, observations, *, inference_steps=None, generator=None, **kwargs):
+def predict_actions(agent, observation, *, rgb_preprocessing, inference_steps=None, generator=None, **kwargs):
     """返回完整未来物理动作窗口，模型负责辅助维度裁剪及反归一化。"""
     import torch
 
     device = next(agent.parameters()).device
+    observations = prepare_observations(
+        observation, normalization_dims=agent.normalization_dims,
+        n_obs_steps=agent.n_obs_steps, rgb_preprocessing=rgb_preprocessing,
+    )
     with torch.inference_mode(), torch.autocast(device_type=device.type, enabled=False):
         result = agent.predict_action(
             observations, inference_steps=inference_steps, generator=generator, **kwargs,

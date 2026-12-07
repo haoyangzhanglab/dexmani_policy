@@ -6,7 +6,9 @@ import zarr
 from dexmani_policy.common.config import (
     FIXED_OBSERVATION_SHAPES,
     POINT_CLOUD_FIELDS,
+    InvalidObservationError,
     validate_observation_shape,
+    validate_point_cloud,
 )
 
 
@@ -39,7 +41,10 @@ class EpisodeStore:
                 raise ValueError(
                     f"Data field {key!r}: shape={shape}, expected time dimension {ends[-1]}"
                 )
-            validate_observation_shape(key, shape[1:], width=pc_dim if key in POINT_CLOUD_FIELDS else None)
+            try:
+                validate_observation_shape(key, shape[1:], width=pc_dim if key in POINT_CLOUD_FIELDS else None)
+            except InvalidObservationError as exc:
+                raise InvalidObservationError(f"{self.path}: {exc}") from exc
             if key == "rgb" and values.dtype != np.uint8:
                 raise ValueError("Stored RGB must have dtype uint8")
             if key in FIXED_OBSERVATION_SHAPES and values.dtype.kind != "f":
@@ -57,15 +62,22 @@ class EpisodeStore:
             # Current simulation stores contain independent episodes.
             self.episode_groups = list(range(self.n_episodes))
 
-    def read(self, key, rows, *, columns=None):
+    def read_chunk(self, key, start, stop, *, columns=None):
         arr = self[key]
+        rows = slice(start, stop)
         selection = rows if columns is None else (rows,) + (slice(None),) * (arr.ndim - 2) + (columns,)
-        dtype = np.float32 if arr.dtype.kind == "f" else arr.dtype
-        return np.asarray(arr[selection], dtype=dtype)
+        values = np.asarray(arr[selection], dtype=self._read_dtype(key))
+        if key in POINT_CLOUD_FIELDS:
+            validate_point_cloud(key, values, describe_frame=lambda frame: self.describe_row(start + frame))
+        return values
+
+    def _read_dtype(self, key):
+        dtype = self[key].dtype
+        return np.float32 if dtype.kind == "f" or key in POINT_CLOUD_FIELDS else dtype
 
     def read_rows_by_chunk(self, key, rows, *, columns=None):
         arr = self[key]
-        dtype = np.float32 if arr.dtype.kind == "f" else arr.dtype
+        dtype = self._read_dtype(key)
         tail = () if columns is None else (Ellipsis, columns)
         flat = rows.ravel()
         # An unpadded, contiguous window can go straight from Zarr into its final layout.
@@ -100,8 +112,12 @@ class EpisodeStore:
         for start, end in spans.tolist():
             while start < end:
                 stop = min(end, (start // step + 1) * step)
-                yield start, self.read(key, slice(start, stop), columns=columns)
+                yield start, self.read_chunk(key, start, stop, columns=columns)
                 start = stop
+
+    def describe_row(self, row):
+        episode = self.episode_ends.searchsorted(row, side="right")
+        return f"path={self.path}, episode={episode}, row={row}"
 
     @property
     def n_episodes(self):

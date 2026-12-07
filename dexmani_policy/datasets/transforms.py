@@ -87,6 +87,9 @@ class PointDropout(Augmentation):
         for frame in x:
             ratio = self.max_dropout_ratio * np.random.random()
             drop_mask = np.random.random(len(frame)) <= ratio
+            # If the replacement is the origin, keep one real point when all geometry would be dropped.
+            if not frame[0, :3].any() and not frame[~drop_mask, :3].any():
+                drop_mask[frame[:, :3].any(axis=1).argmax()] = False
             frame[drop_mask] = frame[0]
 
 

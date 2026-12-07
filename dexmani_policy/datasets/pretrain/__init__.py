@@ -7,6 +7,8 @@ from dexmani_policy.datasets.split import format_split_summary, split_episodes
 
 
 class ObservationPretrainDataset(Dataset):
+    sensor_modalities: tuple[str, ...]
+
     def __init__(self, episode_store, *, normalization_fields, seed, val_episodes,
                  max_train_episodes):
         self.episode_store = episode_store
@@ -29,7 +31,11 @@ class ObservationPretrainDataset(Dataset):
         return self.__getitems__([index])[0]
 
     def __getitems__(self, indices):
-        return [self.sample_to_data(sample) for sample in self.sampler.sample_batch(list(indices))]
+        indices = list(indices)
+        samples = self.sampler.sample_batch(indices)
+        for index, sample in zip(indices, samples):
+            self.sampler.validate_point_clouds(sample, index)
+        return [self.sample_to_data(sample) for sample in samples]
 
     def training_summary(self):
         store = self.episode_store

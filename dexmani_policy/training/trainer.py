@@ -119,10 +119,12 @@ class PolicyTrainer:
         if model.requires_ema_for_loss and not cfg.training.use_ema:
             raise ValueError(f"{type(model).__name__} requires training.use_ema=true")
 
-        # Freeze before EMA selects the trainable parameters.
+        self.model = model
         obs_lr = cfg.optimizer.get("obs_lr")
-        if (cfg.optimizer.lr if obs_lr is None else obs_lr) == 0:
+        self.freeze_obs_encoder = (cfg.optimizer.lr if obs_lr is None else obs_lr) == 0
+        if self.freeze_obs_encoder:
             model.obs_encoder.requires_grad_(False)
+        self._set_training_mode()
         ema_model = None
         ema_updater = None
         if cfg.training.use_ema:
@@ -135,7 +137,7 @@ class PolicyTrainer:
             ema_updater = hydra.utils.instantiate(cfg.ema, model=model, ema_model=ema_model)
 
         self.device = device
-        self.model, self.ema_model, self.ema_updater = model, ema_model, ema_updater
+        self.ema_model, self.ema_updater = ema_model, ema_updater
         self.train_loader = build_train_loader(cfg, dataset)
         self.optimizer = build_optimizer(model, **cfg.optimizer)
         self.cfg = cfg
@@ -169,6 +171,11 @@ class PolicyTrainer:
         print_training_recipe(self.cfg, updates_per_epoch=self.updates_per_epoch)
         self.logger = ExperimentLogger(cfg, resume_step=self.global_step if checkpoint is not None else None)
         self.checkpoint_dir = self.logger.output_dir / "checkpoints"
+
+    def _set_training_mode(self):
+        self.model.train()
+        if self.freeze_obs_encoder:
+            self.model.obs_encoder.eval()
 
     def compile_models(self):
         if self.cfg.training.use_compile:
@@ -265,7 +272,7 @@ class PolicyTrainer:
             group for group in self.optimizer.param_groups
             if any(name.startswith("action_decoder.") for name in group["param_names"])
         )
-        self.model.train()
+        self._set_training_mode()
         self.optimizer.zero_grad(set_to_none=True)
         with training_signals() as stop, tqdm(
             initial=self.global_step,

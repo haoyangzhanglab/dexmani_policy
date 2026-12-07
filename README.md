@@ -65,7 +65,15 @@ bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate --checkp
 
 Hand Query 使用四路观测。`point_cloud`、`eef_pose` 和 `fingertip_xyz` 采用机器人基座坐标系，位置单位为米。`finger_tactile_force` 使用各指传感器的局部坐标系。指尖与触觉数据均从拇指排到小指。
 
-使用 `hand_query_foresight` 配方时，追加 `agent.foresight_enabled=false` 可在相同的数据窗口上训练纯 Flow Matching 基线。
+序列窗口按 episode 计数。用 `dataset.sampler.window_info(indices)` 可查询未裁剪的窗口起点，以及所属 episode 的起始行和结束行（不含）。读取时，左、右 padding 分别重复该 episode 的首帧和末帧。`dataloader.shuffle=true` 时，每个 epoch 在内存中保留一份随机排列，续训从该排列的相应位置继续。
+
+`hand_query_foresight` 只保留当前动作和未来目标帧都在同一 episode 内的窗口。追加 `agent.foresight_enabled=false` 可在相同窗口上训练纯 Flow Matching 基线。
+
+`optimizer.obs_lr=0` 将整个观测编码器冻结在 eval 模式。未单独指定时继承 `optimizer.lr`。Dataset 增强由各配方独立控制。
+
+三个点云字段 `point_cloud`、`hand_pointcloud` 和 `object_pointcloud` 共用逐帧输入约定。模型使用的通道都必须有限，且至少一个点的 XYZ 非零。允许原点和尾部零填充。在线评测在 episode 的 `failure_reason` 中记录无效观测。
+
+使用旧 DQ-RISE 码本的实验需要重新训练 VQ-VAE、导出新码本，再从头训练下游策略。两个导出配方和指标定义见[预训练说明](data/README.md)。
 
 ## 文档
 

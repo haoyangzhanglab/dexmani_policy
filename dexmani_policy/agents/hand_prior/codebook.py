@@ -36,12 +36,12 @@ class HandStateCodebook(nn.Module):
         super().__init__()
         self.hand_dim = positive_int(hand_dim, "hand_dim")
         self.num_codes = positive_int(num_codes, "num_codes")
-        self.register_buffer("sorted_hand_poses", torch.empty(self.num_codes, self.hand_dim, dtype=torch.float32))
+        self.register_buffer("hand_prototypes", torch.empty(self.num_codes, self.hand_dim, dtype=torch.float32))
 
     @torch.no_grad()
     def encode(self, hand: Tensor) -> Tensor:
         """Choose the nearest full hand pose, then encode its ordered rank."""
-        distances = codebook_distances(hand.reshape(-1, self.hand_dim), self.sorted_hand_poses)
+        distances = codebook_distances(hand.reshape(-1, self.hand_dim), self.hand_prototypes)
         indices = distances.argmin(-1).reshape(hand.shape[:-1])
         continuous = indices.float() / max(self.num_codes - 1, 1) * 2.0 - 1.0
         return continuous.unsqueeze(-1)
@@ -52,7 +52,7 @@ class HandStateCodebook(nn.Module):
             raise ValueError("Continuous hand indices must be finite before quantization")
         scaled = (continuous.float().clamp(-1.0, 1.0) + 1.0) * 0.5 * (self.num_codes - 1)
         indices = torch.floor(scaled + 0.5).long()
-        return self.sorted_hand_poses[indices]
+        return self.hand_prototypes[indices]
 
     def extra_repr(self) -> str:
         return f"hand_dim={self.hand_dim}, num_codes={self.num_codes}"
@@ -63,7 +63,9 @@ def load_codebook(
 ) -> tuple[HandStateCodebook, dict[str, Tensor]]:
     with np.load(Path(path).expanduser(), allow_pickle=False) as data:
         validate_codebook_export(data["codebook_export"].item())
-        poses = torch.from_numpy(data["sorted_hand_poses"])
+        if "hand_prototypes" not in data.files:
+            raise ValueError(f"{path}: missing hand_prototypes. Retrain the VQ-VAE and export its codebook.")
+        poses = torch.from_numpy(data["hand_prototypes"])
         affine = {
             key: torch.from_numpy(data[f"hand_normalizer_{key}"])
             for key in ("scale", "offset")
@@ -85,7 +87,7 @@ def load_codebook(
                         len(extra_fit), len(extra_val),
                     )
     if poses.ndim != 2 or poses.shape[1] != 12:
-        raise ValueError("Hand codebook requires sorted_hand_poses shape [K,12]")
+        raise ValueError("Hand codebook requires hand_prototypes shape [K,12]")
     if any(value.is_complex() or value.dtype == torch.bool for value in (poses, *affine.values())):
         raise ValueError("Hand codebook requires real numeric values")
     poses = poses.float()
@@ -96,5 +98,5 @@ def load_codebook(
     if not all(torch.isfinite(value).all() for value in (poses, *affine.values())) or (affine["scale"] == 0).any():
         raise ValueError("Hand poses and affine parameters must be finite with nonzero joint scales")
     codebook = HandStateCodebook(hand_dim=poses.shape[1], num_codes=poses.shape[0])
-    codebook.sorted_hand_poses.copy_(poses)
+    codebook.hand_prototypes.copy_(poses)
     return codebook, affine

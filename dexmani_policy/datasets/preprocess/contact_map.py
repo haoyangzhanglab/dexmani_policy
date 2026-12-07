@@ -11,7 +11,7 @@ import numpy as np
 import zarr
 
 from dexmani_policy.common.config import positive_int
-from dexmani_policy.datasets.episode_store import EpisodeStore, check_finite
+from dexmani_policy.datasets.episode_store import EpisodeStore
 
 CHUNK_ROWS = 16
 FRAME_BATCH = 4
@@ -103,9 +103,8 @@ def generate(zarr_path, output=None, num_workers=1, *, device="cpu"):
                 stop = min(start + CHUNK_ROWS, rows)
                 points = {}
                 for key, columns in fields.items():
-                    values = buffer.read(key, slice(start, stop), columns=columns)
+                    values = buffer.read_chunk(key, start, stop, columns=columns)
                     if columns is not None:
-                        check_finite(buffer, key, start, values, columns)
                         points[key] = values
                     outputs[key][start:stop] = values
                 objects, hand = points["object_pointcloud"], points["hand_pointcloud"]

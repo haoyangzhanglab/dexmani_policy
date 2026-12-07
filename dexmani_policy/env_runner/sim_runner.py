@@ -8,9 +8,13 @@ from typing import Any
 import numpy as np
 import torch
 
-from dexmani_policy.common.config import TACTILE_FEATURE_SHAPES, positive_int
+from dexmani_policy.common.config import (
+    TACTILE_FEATURE_SHAPES,
+    InvalidObservationError,
+    positive_int,
+)
 from dexmani_policy.common.io_util import cleanup_after_error, cleanup_on_exit
-from dexmani_policy.deployment import predict_actions, prepare_observations
+from dexmani_policy.deployment import predict_actions
 
 
 def resolve_action_steps(steps: int | None, *, n_action_steps: int, future_steps: int) -> int:
@@ -59,12 +63,15 @@ class SimRunner:
 
     def update_obs(self, observation: dict[str, np.ndarray]):
         # Environments can reuse their observation arrays on the next control step.
-        self.obs_buffer.append({name: observation[name].copy() for name in self.sensor_modalities})
+        try:
+            self.obs_buffer.append({name: observation[name].copy() for name in self.sensor_modalities})
+        except KeyError as exc:
+            raise InvalidObservationError(f"Missing policy observation field: {exc.args[0]}") from exc
 
-    def get_stacked_obs(self) -> dict[str, np.ndarray]:
+    def observation_history(self) -> dict[str, list[np.ndarray]]:
         history = list(self.obs_buffer)
         history = [history[0]] * (self.n_obs_steps - len(history)) + history
-        return {name: np.stack([obs[name] for obs in history]) for name in self.sensor_modalities}
+        return {name: [obs[name] for obs in history] for name in self.sensor_modalities}
 
     def reset(self):
         self.obs_buffer.clear()
@@ -93,12 +100,9 @@ class SimRunner:
             collect_tactile = not set(self.sensor_modalities).isdisjoint(TACTILE_OBSERVATION_KEYS)
 
         while True:
-            obs_batch = prepare_observations(
-                self.get_stacked_obs(), normalization_dims=agent.normalization_dims,
-                n_obs_steps=self.n_obs_steps, rgb_preprocessing=self.rgb_preprocessing, device=device,
-            )
             action_chunk = predict_actions(
-                agent, obs_batch, inference_steps=inference_steps, generator=generator,
+                agent, self.observation_history(), rgb_preprocessing=self.rgb_preprocessing,
+                inference_steps=inference_steps, generator=generator,
             )[:action_steps]
             skip_steps = len(action_chunk) - self.n_obs_steps if skip_observations else 0
             for index, action in enumerate(action_chunk):
@@ -106,7 +110,8 @@ class SimRunner:
                     _, _, done, truncated, info = env.step_physics(action, collect_tactile=collect_tactile)
                 else:
                     obs, _, done, truncated, info = env.step(action)
-                    self.update_obs(obs)
+                    if not (done or truncated):
+                        self.update_obs(obs)
                 if info["success_condition"] and task_done_step is None:
                     task_done_step = env.action_cnt
 
@@ -150,9 +155,15 @@ class SimRunner:
                     rejection = str(exc)
                     env = fresh_env()
                     initial_observation, _ = env.reset(seed=seed)
-                success, steps = self._run_episode(
-                    agent, env, seed, inference_steps, action_steps=action_steps, initial_observation=initial_observation,
-                )
+                observation_error = None
+                try:
+                    success, steps = self._run_episode(
+                        agent, env, seed, inference_steps, action_steps=action_steps,
+                        initial_observation=initial_observation,
+                    )
+                except InvalidObservationError as exc:
+                    success, steps = False, None
+                    observation_error = str(exc)
                 result = {
                     "task_name": self.task_name,
                     "seed": seed,
@@ -163,7 +174,9 @@ class SimRunner:
                 }
                 if rejection is not None:
                     result["reset_rebuilt_after"] = rejection
-                if video_save_dir is not None:
+                if observation_error is not None:
+                    result["failure_reason"] = observation_error
+                if video_save_dir is not None and (observation_error is None or env.action_cnt > 0):
                     from dexmani_policy.env_runner.video import save_episode_video
 
                     fps = getattr(env, "metadata", {}).get("render_fps", 1 / env.dt)

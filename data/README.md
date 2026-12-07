@@ -34,7 +34,9 @@ bash scripts/training/train.sh dqrise task_name="$task" dataset.max_train_episod
   initialization.codebook="$vq_run/codebook.npz" training.loop.total_train_steps=50000
 ```
 
-已有 DQ-RISE 策略 checkpoint 包含码本。远端训练的权重同步步骤见 [SSH 部署指南](../SSH服务器训练部署.md)。
+VQ-VAE 每个 code 的 EMA 计数从 1 开始，初始向量和等于初始 embedding。默认关闭 dead-code replacement。每轮的 `metrics.jsonl` 按 RVQ 层记录实际命中的不同 code 数、perplexity、零命中比例、最大 embedding 范数和非有限值标记。
+
+当前 VQ checkpoint 保存 `embedding_sum`，导出表和下游策略保存按 PC1 排序的 `hand_prototypes`。使用旧字段的实验需按上述顺序重训 VQ-VAE、重新导出并重训策略。训练完成的 DQ-RISE 策略 checkpoint 已包含推理所需的码本。远端同步见 [SSH 部署指南](../SSH服务器训练部署.md)。
 
 ## 上游源码与资产条款
 

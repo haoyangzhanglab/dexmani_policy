@@ -1,5 +1,7 @@
 import math
 
+import numpy as np
+
 TACTILE_FEATURE_SHAPES = {
     "finger_tactile_force": (5, 3),
     "taxel_tactile_force": (5, 120, 3),
@@ -16,6 +18,10 @@ POINT_CLOUD_FIELDS = frozenset({"point_cloud", "hand_pointcloud", "object_pointc
 CALIBRATED_POINT_CLOUD_FIELDS = frozenset({"point_cloud", "rgb", "camera_intrinsic", "camera_extrinsic"})
 
 
+class InvalidObservationError(ValueError):
+    """A sensor observation cannot be used as policy input."""
+
+
 def validate_ddim_steps(steps: int, name: str, *, num_training_steps: int) -> int:
     if positive_int(steps, name) == 1:
         raise ValueError(f"{name} must be at least 2 for leading DDIM; 1 NFE starts at t=0")
@@ -25,28 +31,39 @@ def validate_ddim_steps(steps: int, name: str, *, num_training_steps: int) -> in
 
 
 def validate_observation_shape(name: str, shape: tuple[int, ...], *, width: int | None = None) -> None:
-    """Validate one frame before point-cloud channel selection."""
+    """Validate the stored or supplied shape of one observation frame."""
     if name in FIXED_OBSERVATION_SHAPES:
         expected = FIXED_OBSERVATION_SHAPES[name]
         if shape != expected:
-            raise ValueError(f"{name} requires frame shape {expected}, got {shape}")
+            raise InvalidObservationError(f"{name} requires frame shape {expected}, got {shape}")
     elif name in POINT_CLOUD_FIELDS:
-        channels = 1 if width is None else width
+        channels = max(3, width or 0)
         if len(shape) != 2 or not shape[0] or shape[1] < channels:
-            raise ValueError(f"{name} requires frame shape (N>0, C>={channels}), got {shape}")
+            raise InvalidObservationError(f"{name} requires frame shape (N>0, C>={channels}), got {shape}")
     elif name == "rgb":
         if len(shape) != 3 or shape[2] != 3 or min(shape[:2]) <= 0:
-            raise ValueError(f"RGB requires frame shape (H, W, 3), got {shape}")
+            raise InvalidObservationError(f"RGB requires frame shape (H, W, 3), got {shape}")
     elif name == "proprio" and (len(shape) != 1 or not shape[0]):
-        raise ValueError(f"proprio requires one vector per frame, got {shape}")
+        raise InvalidObservationError(f"proprio requires one vector per frame, got {shape}")
     elif width is not None and (not shape or shape[-1] != width):
-        raise ValueError(f"{name} requires feature width {width}, got frame shape {shape}")
+        raise InvalidObservationError(f"{name} requires feature width {width}, got frame shape {shape}")
 
 
-def validate_nonempty_point_cloud(points, *, source: str) -> None:
-    empty = ~points[..., :3].any(axis=(-2, -1))
-    if empty.any():
-        raise ValueError(f"{source}: point_cloud contains an empty frame at index {empty.argmax()} (all XYZ are zero)")
+def validate_point_cloud(name, points, *, width=None, describe_frame=None) -> None:
+    """Check every raw [..., N, C] frame, after selecting the consumed channels."""
+    validate_observation_shape(name, tuple(points.shape[-2:]), width=width)
+    finite = np.isfinite(points) if isinstance(points, np.ndarray) else points.isfinite()
+    finite = finite.all(axis=(-2, -1))
+    has_xyz = points[..., :3].any(axis=(-2, -1)) != 0
+    valid = finite & has_xyz
+    if valid.all():
+        return
+    # Only transfer frame flags and resolve source rows when reporting an error.
+    flags = valid if isinstance(points, np.ndarray) else valid.cpu().numpy()
+    frame = np.unravel_index(flags.argmin(), flags.shape)
+    location = describe_frame(*frame) if describe_frame is not None else f"frame={frame}"
+    reason = "all XYZ are zero" if finite[frame] else "nonfinite channel (NaN/Inf)"
+    raise InvalidObservationError(f"{name}: {reason}, {location}")
 
 
 def positive_float(value: float, name: str) -> float:

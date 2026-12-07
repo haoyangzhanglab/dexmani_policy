@@ -64,7 +64,7 @@ def validate_config(cfg):
         positive_int(cfg.training.loop[name], f"training.loop.{name}")
 
     if cfg.optimizer.get("obs_lr") is not None and cfg.optimizer.obs_lr < 0:
-        raise ValueError("optimizer.obs_lr must be non-negative (0 freezes obs_encoder parameters)")
+        raise ValueError("optimizer.obs_lr must be non-negative (0 freezes obs_encoder in eval mode)")
 
     cls = cast("type[Policy]", hydra.utils.get_class(cfg.agent._target_))
     if cfg.action_key not in cls.supported_action_keys:

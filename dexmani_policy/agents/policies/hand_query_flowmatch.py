@@ -73,6 +73,7 @@ class HandQueryFlowMatch(Policy):
         foresight_action_embed_dim: int = 128,
         foresight_hidden_dim: int = 256,
         foresight_loss_weight: float = 0.05,
+        foresight_force_loss_weight: float | None = None,
     ) -> None:
         if action_dim != 19:
             raise ValueError("HandQueryFlowMatch requires joint action=7+12")
@@ -112,7 +113,9 @@ class HandQueryFlowMatch(Policy):
         self.foresight_action_embed_dim = foresight_action_embed_dim
         self.foresight_hidden_dim = foresight_hidden_dim
         self.foresight_loss_weight = foresight_loss_weight
+        self.foresight_force_loss_weight = foresight_force_loss_weight
         self.future_query_predictor = None
+        self.future_force_head = None
         if foresight_enabled:
             if n_obs_steps < 2:
                 raise ValueError("Future query prediction requires at least two observation frames")
@@ -123,6 +126,12 @@ class HandQueryFlowMatch(Policy):
                 positive_int(foresight_action_embed_dim, "foresight_action_embed_dim"),
                 positive_int(foresight_hidden_dim, "foresight_hidden_dim"),
             )
+        if foresight_force_loss_weight is not None:
+            if not foresight_enabled or not math.isfinite(foresight_force_loss_weight) or foresight_force_loss_weight < 0:
+                raise ValueError("Future force supervision requires foresight and a finite nonnegative weight")
+            self.future_force_head = nn.Linear(obs_encoder.out_dim, 3)
+            nn.init.zeros_(self.future_force_head.weight)
+            nn.init.zeros_(self.future_force_head.bias)
 
     @property
     def effective_config(self) -> dict:
@@ -132,6 +141,7 @@ class HandQueryFlowMatch(Policy):
             "foresight_action_embed_dim": self.foresight_action_embed_dim,
             "foresight_hidden_dim": self.foresight_hidden_dim,
             "foresight_loss_weight": self.foresight_loss_weight,
+            "foresight_force_loss_weight": self.foresight_force_loss_weight,
         }
 
     def training_microbatches(self, batches, ema_agent):
@@ -156,6 +166,14 @@ class HandQueryFlowMatch(Policy):
             future = ema_obs_encoder.encode_frames(batch["future_obs"])
         loss_fq = (1 - F.cosine_similarity(prediction.float(), future.float(), dim=-1)).mean()
         loss = torch.add(loss_fm, loss_fq, alpha=self.foresight_loss_weight)
+        if self.future_force_head is not None:
+            # Query zero belongs to the wrist. The remaining five share a readout in each pad's local frame.
+            force = self.future_force_head(prediction[:, 1:]).float()
+            target_force = batch["future_obs"]["finger_tactile_force"].float()
+            loss_force = F.smooth_l1_loss(force, target_force, beta=0.02)
+            loss = torch.add(loss, loss_force, alpha=self.foresight_force_loss_weight)
+            if log_metrics:
+                metrics.update(loss_force=loss_force.detach(), force_mae=(force.detach() - target_force).abs().mean())
         if log_metrics:
             metrics.update(loss=loss.detach(), loss_fm=loss_fm.detach(), loss_fq=loss_fq.detach())
         return loss, metrics
@@ -164,4 +182,6 @@ class HandQueryFlowMatch(Policy):
         groups = super().optimizer_groups(lr, obs_lr, weight_decay, obs_weight_decay)
         if self.future_query_predictor is not None:
             groups += parameter_groups(self.future_query_predictor, lr=lr, weight_decay=weight_decay)
+        if self.future_force_head is not None:
+            groups += parameter_groups(self.future_force_head, lr=lr, weight_decay=weight_decay)
         return groups

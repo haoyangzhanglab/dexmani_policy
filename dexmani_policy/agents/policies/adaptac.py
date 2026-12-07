@@ -5,12 +5,19 @@ import math
 import torch
 from torch import nn
 
-from dexmani_policy.agents.action_decoders.backbones.force_transformer import ForceTransformer
+from dexmani_policy.agents.action_decoders.backbones.force_transformer import (
+    ForceTransformer,
+)
 from dexmani_policy.agents.action_decoders.backbones.unet1d import ConditionalUNet1D
 from dexmani_policy.agents.action_decoders.diffusion import Diffusion, ForceDiffusion
-from dexmani_policy.agents.obs_encoder.interaction.future_tactile import ForceGuidedFusion, VisuoTactileAttention
+from dexmani_policy.agents.obs_encoder.interaction.future_tactile import (
+    ForceGuidedFusion,
+    VisuoTactileAttention,
+)
 from dexmani_policy.agents.obs_encoder.pointcloud.ops import preprocess_point_cloud
-from dexmani_policy.agents.obs_encoder.pointcloud.point_transformer import PointTransformerEncoder
+from dexmani_policy.agents.obs_encoder.pointcloud.point_transformer import (
+    PointTransformerEncoder,
+)
 from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
 from dexmani_policy.agents.policies.base import parameter_groups
 from dexmani_policy.agents.policies.diffusion import DiffusionPolicy
@@ -197,27 +204,13 @@ class AdapTac(DiffusionPolicy):
         fused = self.force_fusion(visual, tactile, guide)
         return torch.cat((fused, state), dim=-1)
 
-    def training_microbatches(self, batches, ema_agent):
-        batches = list(batches)
-        if len(batches) == 1:
-            yield batches[0], {}
-            return
-        valid_counts = [int(batch["future_force_valid"].sum()) for batch in batches]
-        total_valid = sum(valid_counts)
-        total_samples = sum(len(batch["action"]) for batch in batches)
-        for batch, valid in zip(batches, valid_counts):
-            # The trainer averages by samples; the force objective averages by valid timesteps.
-            scale = (valid * total_samples) / (len(batch["action"]) * total_valid)
-            yield batch, {"force_loss_scale": scale}
-
     def compute_loss(
-        self, batch: dict, *, log_metrics: bool = True, force_loss_scale: float = 1.0, **kwargs,
+        self, batch: dict, *, log_metrics: bool = True, **kwargs,
     ) -> tuple[torch.Tensor, dict]:
         features, current_force, force_condition = self._encode_force_inputs(batch["obs"])
         force_loss, predicted_force = self.force_predictor.compute_loss_and_prediction(
             force_condition,
             batch["future_force"].flatten(start_dim=2),
-            batch["future_force_valid"],
         )
         # The action objective also trains the force predictor through this prediction.
         condition = self._action_condition(features, current_force, predicted_force)
@@ -226,8 +219,6 @@ class AdapTac(DiffusionPolicy):
             self._encode_actions(batch["action"]),
             log_metrics=log_metrics, **kwargs,
         )
-        if force_loss_scale != 1.0:
-            force_loss = force_loss * force_loss_scale
         weighted_force_loss = self.force_loss_weight * force_loss
         loss = action_loss + weighted_force_loss
         if log_metrics:
@@ -239,32 +230,14 @@ class AdapTac(DiffusionPolicy):
             )
         return loss, metrics
 
-    @torch.no_grad()
-    def predict_action(
-        self,
-        obs_dict: dict,
-        inference_steps: int | None = None,
-        *,
-        generator: torch.Generator | None = None,
-        rtc_prefix: torch.Tensor | None = None,
-        delay_steps: int = 0,
-        rtc_guidance_cap: float = 0.0,
-    ) -> dict[str, torch.Tensor]:
+    def _inference_condition(self, obs_dict: dict, generator: torch.Generator | None) -> torch.Tensor:
         features, current_force, force_condition = self._encode_force_inputs(obs_dict)
         predicted_force = self.force_predictor.predict_action(
             force_condition,
             (current_force.shape[0], self.future_steps, self.force_dim),
             generator=generator,
         )
-        condition = self._action_condition(features, current_force, predicted_force)
-        return self._predict_from_condition(
-            condition,
-            inference_steps=inference_steps,
-            generator=generator,
-            rtc_prefix=rtc_prefix,
-            delay_steps=delay_steps,
-            rtc_guidance_cap=rtc_guidance_cap,
-        )
+        return self._action_condition(features, current_force, predicted_force)
 
     def optimizer_groups(self, lr, obs_lr, weight_decay, obs_weight_decay) -> list[dict]:
         groups = parameter_groups(self.obs_encoder, lr=obs_lr, weight_decay=obs_weight_decay)

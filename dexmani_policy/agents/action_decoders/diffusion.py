@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 from diffusers.schedulers.scheduling_ddim import DDIMScheduler
+from torch import nn
 
 from dexmani_policy.common.config import positive_int, validate_ddim_steps
 
@@ -173,17 +173,12 @@ class ForceDiffusion(Diffusion):
             num_training_steps,
             num_inference_steps,
             prediction_type="sample",
-            clip_sample=False,
+            clip_sample=False,  # Per-finger force stays in dataset units, without a universal [-1, 1] bound.
         )
 
     def compute_loss_and_prediction(
-        self, condition: torch.Tensor, force: torch.Tensor, valid: torch.Tensor,
+        self, condition: torch.Tensor, force: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        valid = valid[..., None]
-        # A timestep's force prediction can depend on targets at other timesteps.
-        force = torch.where(valid, force.float(), 0.0)
-        prediction, target = self._training_prediction(condition, force)
+        prediction, target = self._training_prediction(condition, force.float())
         prediction = prediction.float()
-        residual = torch.where(valid, prediction - target, 0.0)
-        loss = residual.square().sum() / (force.shape[-1] * valid.sum(dtype=torch.float32))
-        return loss, prediction
+        return F.mse_loss(prediction, target.float()), prediction
