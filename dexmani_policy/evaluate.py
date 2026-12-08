@@ -19,7 +19,7 @@ def main(argv=None):
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--video", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--randomize", action=argparse.BooleanOptionalAction, help="DexJoCo visual randomization (rand_full / rand_obj)")
-    parser.add_argument("--skip-intermediate-observations", action="store_true",
+    parser.add_argument("--skip-intermediate-observations", action=argparse.BooleanOptionalAction,
                         help="Only read frames used for inference (built-in simulation, without video)")
     parser.add_argument("--output-dir")
     args = parser.parse_args(argv)

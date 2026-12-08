@@ -64,7 +64,7 @@ def _check_protocol(reference: dict, candidate: dict, checkpoint: Path, prefix: 
 
 def run_pipeline(checkpoints, *, weights=None, inference_steps=None, action_steps=None,
                  selection_episodes=25, test_episodes=None, seed=None, device="cuda:0",
-                 video=False, output_dir=None, skip_intermediate_observations=False, randomize: bool | None = None):
+                 video=False, output_dir=None, skip_intermediate_observations: bool | None = None, randomize: bool | None = None):
     checkpoints = [Path(path).expanduser().resolve() for path in checkpoints]
     if len(checkpoints) < 2 or len(set(checkpoints)) != len(checkpoints):
         raise ValueError("Selection requires at least two distinct checkpoints. Use evaluate for a single checkpoint.")
@@ -107,14 +107,15 @@ def run_pipeline(checkpoints, *, weights=None, inference_steps=None, action_step
         "selection_seeds": selection, "test_seeds": test, "seed": seed,
         "overrides": {"weights": weights, "inference_steps": inference_steps, "action_steps": action_steps, "randomize": randomize},
         "device": str(device), "test_video": video, "candidates": [],
-        "skip_intermediate_observations": skip_intermediate_observations,
+        "skip_intermediate_observations": reference["env_runner"].get("skip_intermediate_observations", False),
     }
+    rollout_options = dict(seed=seed, device=device, randomize=randomize,
+                           skip_intermediate_observations=skip_intermediate_observations)
     for index, checkpoint in enumerate(checkpoints):
         result, result_path = evaluate_policy(
             checkpoint, weights=weights, inference_steps=inference_steps,
-            action_steps=action_steps, seeds=selection, seed=seed, device=device, video=False, randomize=randomize,
-            skip_intermediate_observations=skip_intermediate_observations,
-            output_dir=directory / "candidates" / str(index))
+            action_steps=action_steps, seeds=selection, video=False,
+            output_dir=directory / "candidates" / str(index), **rollout_options)
         record["candidates"].append({
             "checkpoint": os.path.relpath(checkpoint, directory),
             "result": os.path.relpath(result_path, directory),
@@ -126,8 +127,7 @@ def run_pipeline(checkpoints, *, weights=None, inference_steps=None, action_step
     checkpoint = directory / winner["checkpoint"]
     _, result_path = evaluate_policy(
         checkpoint, weights=winner["weights"], inference_steps=winner["inference_steps"], action_steps=winner["action_steps"],
-        seeds=test, seed=seed, device=device, video=video, output_dir=directory / "test", randomize=randomize,
-        skip_intermediate_observations=skip_intermediate_observations,
+        seeds=test, video=video, output_dir=directory / "test", **rollout_options,
     )
     record["test_result"] = os.path.relpath(result_path, directory)
     write_json(path, record)

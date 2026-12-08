@@ -27,9 +27,10 @@ SAT 从 DINOv2-small 初始化观测主干，动作 Backbone 随策略训练。�
 
 ```bash
 task=multi_grasp
-vq_run="experiments/pretrain/vqvae/$task/xhand_seed42"
+seed=42
+vq_run="experiments/pretrain/vqvae/$task/$(date +%Y-%m-%d_%H-%M-%S)_seed${seed}"
 bash scripts/pretrain/vqvae.sh --config=pretrain/hand_prior/vqvae_xhand task_name="$task" \
-  dataset.max_train_episodes=90 dataset.val_episodes=10 workspace.output_dir="$vq_run"
+  dataset.max_train_episodes=90 dataset.val_episodes=10 vq_vae.seed="$seed" workspace.output_dir="$vq_run"
 bash scripts/training/train.sh dqrise task_name="$task" dataset.max_train_episodes=100 \
   initialization.codebook="$vq_run/codebook.npz" training.loop.total_train_steps=50000
 ```

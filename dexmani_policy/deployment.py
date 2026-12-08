@@ -139,7 +139,11 @@ def select_inference_weights(
         raise ValueError("weights must be ema or raw")
     steps = defaults["inference_steps"] if inference_steps is None else inference_steps
     agent_config = config["agent"]
-    policy_class = cast("type[Policy]", get_class(agent_config["_target_"]))
+    target = agent_config["_target_"]
+    try:
+        policy_class = cast("type[Policy]", get_class(target))
+    except ImportError as error:
+        raise ValueError(f"Cannot load agent._target_={target!r}: {error}") from error
     steps = policy_class.validate_inference_steps(steps, agent_config)
     state = checkpoint.ema_model_state if weights == "ema" else checkpoint.model_state
     if state is None:

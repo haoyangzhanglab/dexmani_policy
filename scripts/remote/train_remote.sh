@@ -40,9 +40,10 @@ else
     CONFIG="${1:?Specify one fresh method config}"
     shift
     source_root="$SCRIPT_DIR/../.."
-    git_commit="$(git -C "$source_root" rev-parse --verify HEAD 2>/dev/null)" || git_commit=""
+    git_commit=""
     git_dirty=""
-    if [[ -n "$git_commit" ]]; then
+    if [[ -e "$source_root/.git" ]] && command -v git >/dev/null; then
+        git_commit="$(git -C "$source_root" rev-parse --verify --quiet HEAD)" || git_commit=""
         status="$(git -C "$source_root" status --porcelain --untracked-files=normal)"
         git_dirty=false
         if [[ -n "$status" ]]; then git_dirty=true; fi

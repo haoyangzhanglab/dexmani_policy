@@ -18,36 +18,43 @@ from dexmani_policy.evaluation.seeds import episode_seeds
 
 
 def resolve_rollout_options(
-    cfg: dict, *, action_steps: int | None, skip_intermediate_observations: bool, video: bool,
+    cfg: dict, *, action_steps: int | None, skip_intermediate_observations: bool | None, video: bool,
     randomize: bool | None = None, env_rebuild_interval: int | None = None,
 ) -> tuple[type, int, dict]:
     options = dict(cfg["env_runner"])
-    runner_class = get_class(options.pop("_target_"))
+    target = options.pop("_target_")
+    try:
+        runner_class = get_class(target)
+    except ImportError as error:
+        raise ValueError(f"Cannot load env_runner._target_={target!r}: {error}") from error
     env_kwargs = dict(options.get("env_kwargs") or {})
     action_key = cfg["action_key"]
-    if runner_class is SimRunner and action_key == "action_rotvec":
-        raise ValueError("The built-in SimRunner does not support action_rotvec; use a compatible custom runner")
+    if runner_class is SimRunner:
+        if action_key == "action_rotvec":
+            raise ValueError("The built-in SimRunner does not support action_key='action_rotvec'")
+        env_kwargs = SimRunner.resolve_env_kwargs(env_kwargs)
     if issubclass(runner_class, DexJoCoRunner):
         if action_key != "action_rotvec":
-            raise ValueError(f"{runner_class.__name__} requires action_rotvec")
+            raise ValueError(f"{runner_class.__name__} requires action_key='action_rotvec', got {action_key!r}")
         env_kwargs.setdefault("randomize", cfg["training_data"]["train_group"] == "rand_full")
         if randomize is not None:
             env_kwargs["randomize"] = randomize
         options["data_processing"] = cfg["data_processing"]
     elif randomize is not None:
         raise ValueError("--randomize/--no-randomize requires a DexJoCo runner")
-    if runner_class is DexJoCoRunner and options.pop("skip_intermediate_observations", False):
-        skip_intermediate_observations = True
-    if skip_intermediate_observations and (runner_class is not SimRunner or video):
-        raise ValueError("--skip-intermediate-observations requires the built-in SimRunner and video=False")
-    if runner_class is SimRunner:
-        options["skip_intermediate_observations"] = skip_intermediate_observations
     if env_rebuild_interval is not None:
         if not issubclass(runner_class, SimRunner):
             raise ValueError("--env-rebuild-interval requires a SimRunner")
         options["env_rebuild_interval"] = env_rebuild_interval
-    elif runner_class in (SimRunner, DexJoCoRunner) and options.get("env_rebuild_interval") is None:
-        options["env_rebuild_interval"] = runner_class.default_env_rebuild_interval
+    if runner_class in (SimRunner, DexJoCoRunner):
+        options["env_rebuild_interval"] = runner_class.resolve_rebuild_interval(options.get("env_rebuild_interval"))
+        configured_skip = options.setdefault("skip_intermediate_observations", False)
+        if skip_intermediate_observations is None:
+            skip_intermediate_observations = configured_skip
+    if skip_intermediate_observations and (runner_class is not SimRunner or video):
+        raise ValueError("--skip-intermediate-observations requires the built-in SimRunner and video=False")
+    if skip_intermediate_observations is not None and "skip_intermediate_observations" in options:
+        options["skip_intermediate_observations"] = skip_intermediate_observations
     agent = cfg["agent"]
     steps = resolve_action_steps(
         action_steps, n_action_steps=agent["n_action_steps"], future_steps=agent["horizon"] - agent["n_obs_steps"] + 1,
@@ -75,7 +82,7 @@ def create_run_directory(root, directory=None):
 
 def evaluate_policy(checkpoint, *, weights=None, inference_steps=None, action_steps=None,
                     seeds=None, episodes=None, seed=None, device="cuda:0", video=False,
-                    output_dir=None, skip_intermediate_observations=False, env_rebuild_interval=None,
+                    output_dir=None, skip_intermediate_observations: bool | None = None, env_rebuild_interval=None,
                     randomize: bool | None = None):
     """Run one checkpoint with explicit or deterministically sampled evaluation seeds."""
     checkpoint = Path(checkpoint).expanduser().resolve()

@@ -28,6 +28,14 @@ class SimRunner:
     default_env_rebuild_interval = 25
     seed_action_noise_per_episode = True
 
+    @classmethod
+    def resolve_rebuild_interval(cls, interval: int | None) -> int:
+        if interval is None:
+            return cls.default_env_rebuild_interval
+        if type(interval) is not int or interval < 0:
+            raise ValueError(f"env_rebuild_interval must be a non-negative integer, got {interval!r}")
+        return interval
+
     @staticmethod
     def load_seed_pool(task_name):
         from dexmani_sim import DATA_DIR
@@ -49,11 +57,7 @@ class SimRunner:
         self.task_name = task_name
         self.control_dt_s = control_dt_s
         self.env_kwargs = env_kwargs or {}
-        if env_rebuild_interval is None:
-            env_rebuild_interval = self.default_env_rebuild_interval
-        if type(env_rebuild_interval) is not int or env_rebuild_interval < 0:
-            raise ValueError("env_rebuild_interval must be a non-negative integer")
-        self.env_rebuild_interval = env_rebuild_interval
+        self.env_rebuild_interval = self.resolve_rebuild_interval(env_rebuild_interval)
         self.n_obs_steps = n_obs_steps
         self.sensor_modalities = list(sensor_modalities)
         self.rgb_preprocessing = rgb_preprocessing
@@ -183,15 +187,20 @@ class SimRunner:
                     result["video"] = save_episode_video(env.get_video(), fps, Path(video_save_dir) / f"episode_{seed}.mp4")
                 yield result
 
+    @staticmethod
+    def resolve_env_kwargs(env_kwargs: dict) -> dict:
+        kwargs = {"render_mode": "rgb_array", **env_kwargs}
+        kwargs.pop("observation_keys", None)  # Derived from the policy's sensor_modalities.
+        return kwargs
+
     def _make_env(self, *, record_video: bool):
         from dexmani_sim import resolve_env_class
 
         env_class = resolve_env_class(self.task_name)
-        kwargs = {
-            "render_mode": "rgb_array", **self.env_kwargs,
-            "observation_keys": tuple(self.sensor_modalities),
-        }
-        return env_class(record_video=record_video, **kwargs)
+        return env_class(
+            record_video=record_video, observation_keys=tuple(self.sensor_modalities),
+            **self.resolve_env_kwargs(self.env_kwargs),
+        )
 
     def make_env(self, *, record_video: bool):
         env = self._make_env(record_video=record_video)

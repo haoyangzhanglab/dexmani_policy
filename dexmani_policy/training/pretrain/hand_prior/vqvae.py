@@ -31,7 +31,7 @@ from dexmani_policy.training.config import (
     check_fresh_output,
     load_config,
     normalize_output_dir,
-    record_code_revision,
+    save_run_config,
 )
 from dexmani_policy.training.data import record_training_data
 from dexmani_policy.training.optimization import build_scheduler, clip_gradients
@@ -122,8 +122,7 @@ def train(cfg):
     checkpoint_dir = output_dir / "checkpoints"
     checkpoint_dir.mkdir(parents=True)
     logger.info("VQ run: %s", output_dir)
-    record_code_revision(cfg)
-    OmegaConf.save(cfg, output_dir / "config.yaml", resolve=True)
+    save_run_config(cfg)
     # Index whole batches in the tensor. Drop the partial batch unless it is the only one.
     batches = BatchSampler(RandomSampler(train_hand), recipe.batch_size, drop_last=len(train_hand) >= recipe.batch_size)
     train_loader = DataLoader(

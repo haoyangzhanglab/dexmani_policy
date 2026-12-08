@@ -2,7 +2,6 @@
 
 Resume restores the sampler position and main-process Python, NumPy, Torch CPU
 and training-device CUDA RNGs from the checkpoint.
-Worker randomness, prefetched batches and hardware differences can affect the trajectory.
 """
 
 import argparse

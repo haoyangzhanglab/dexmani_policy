@@ -36,12 +36,14 @@ bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episod
 
 | 路径 | 内容 |
 |---|---|
-| `config.yaml` | 实际生效的实验配置、Git commit 和工作区是否有未提交修改 |
+| `config.yaml` | 实际生效的实验配置。`code_revision` 保存新建 Run 时的 Git commit 和工作区 dirty 状态，续训沿用 Checkpoint 中的记录 |
 | `metrics.jsonl` | 按训练步数记录的指标 |
 | `checkpoints/` | 策略权重及断点续训所需的训练状态 |
 | `eval/<eval_id>/` | 单次评测的 `result_details.json`，或多 Checkpoint 筛选的 `selection_result.json` 及各模型的评测结果 |
 
 `result_details.json` 的 `protocol` 记录 Runner、任务、动作表示、观测字段、环境参数和 RGB 预处理。用 `bash scripts/eval/eval_pipeline.sh --checkpoints <ckpt1> <ckpt2>` 筛选时，所有候选须使用相同的环境、策略架构、观测归一化方式和有效执行参数。默认用 25 个 Episode 筛选，再用独立种子测试胜者。
+
+内置 SimRunner 可通过训练配置覆盖 `+env_runner.skip_intermediate_observations=true` 跳过动作块中的中间观测。单模型评测和多模型筛选均可用 `--skip-intermediate-observations` 开启，或用 `--no-skip-intermediate-observations` 关闭。录制视频时须关闭跳帧。
 
 新实验使用新的 `RUN` 目录。续训时运行 `python -m dexmani_policy.training.resume --run "$RUN"`。续训需要 checkpoint 中的 `rng_state`，在下一批数据读取前恢复主进程的 Python、NumPy 和 Torch CPU 随机状态。在 CUDA 上续训还会恢复对应设备的 CUDA RNG。训练数据增强按训练 seed、epoch 和绝对样本索引确定，结果与 worker 数量和预取顺序无关。硬件差异仍可能影响训练轨迹。仅评测或用已有策略权重初始化新实验时，无需训练 RNG。
 
