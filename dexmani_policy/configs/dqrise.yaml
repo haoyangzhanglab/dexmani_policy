@@ -87,7 +87,7 @@ optimizer:
 
 training:
   lr_scheduler: cosine_with_min_lr
-  lr_min: 5.0e-7
+  lr_min_ratio: 0.005
   lr_warmup_steps: 5000
   use_compile: true
 

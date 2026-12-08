@@ -9,10 +9,10 @@ from dexmani_policy.datasets.split import format_split_summary, split_episodes
 class ObservationPretrainDataset(Dataset):
     sensor_modalities: tuple[str, ...]
 
-    def __init__(self, episode_store, *, normalization_fields, seed, val_episodes,
+    def __init__(self, episode_store, *, consumed_fields, seed, val_episodes,
                  max_train_episodes):
         self.episode_store = episode_store
-        self.normalization_fields = normalization_fields
+        self.consumed_fields = consumed_fields
         self.train_mask, self.val_mask = split_episodes(
             episode_store.episode_groups, seed=seed,
             val_episodes=val_episodes, max_train_episodes=max_train_episodes,
@@ -20,7 +20,7 @@ class ObservationPretrainDataset(Dataset):
         self.sampler = self.build_sampler(self.train_mask)
         if not len(self.sampler):
             raise ValueError(f"No {type(self).__name__} training windows")
-        episode_store.validate_observations(normalization_fields, self.train_mask | self.val_mask)
+        episode_store.validate_fields(consumed_fields, self.val_mask)
 
     def __len__(self):
         return len(self.sampler)
@@ -47,10 +47,12 @@ class ObservationPretrainDataset(Dataset):
         raise NotImplementedError
 
     def iter_normalization_data(self, key):
-        for _, values in self.episode_store.iter_chunks(
-            key, columns=self.normalization_fields[key], episode_mask=self.train_mask,
-        ):
-            yield values
+        yield from self.episode_store.iter_validated_chunks(
+            key, columns=self.consumed_fields[key], episode_mask=self.train_mask,
+        )
+
+    def validate_training_data(self):
+        self.episode_store.validate_fields(self.consumed_fields, self.train_mask)
 
     def get_validation_dataset(self):
         if not self.val_mask.any():

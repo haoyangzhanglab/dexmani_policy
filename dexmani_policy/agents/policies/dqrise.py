@@ -23,7 +23,6 @@ class DQRISE(Policy):
         from omegaconf import open_dict
 
         from dexmani_policy.agents.hand_prior.codebook import load_codebook
-        from dexmani_policy.training.data import iter_validated_actions
         from dexmani_policy.training.initialization import (
             create_policy,
             initialize_policy,
@@ -35,8 +34,6 @@ class DQRISE(Policy):
                 raise ValueError("Omit initialization.codebook when loading the fixed DQ-RISE table from initialization.policy")
             with open_dict(cfg.agent):
                 cfg.agent.num_codes = checkpoint.effective_config["agent"]["num_codes"]
-            for _ in iter_validated_actions(dataset):
-                pass
             return super().build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint)
 
         if source is None:

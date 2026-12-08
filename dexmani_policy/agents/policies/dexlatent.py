@@ -19,22 +19,20 @@ class DexLatent(Policy):
 
     @classmethod
     def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
-        from dexmani_policy.training.data import iter_validated_actions
-        from dexmani_policy.training.initialization import create_policy, initialize_policy
+        from dexmani_policy.training.initialization import (
+            create_policy,
+            initialize_policy,
+        )
 
         if checkpoint is not None:
-            for _ in iter_validated_actions(dataset):
-                pass
             return super().build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint)
 
         model = create_policy(cfg, dataset)
         source = cfg.initialization.dexlatent
         hand_affine = model.hand_prior.initialize_weights(source)
-        initialize_policy(model, cfg, dataset, field_dims, hand_affine=hand_affine)
-        # Latent limits depend on the hand affine inherited from its prior.
-        latents = (model._encode_action_parts(chunk)[1] for chunk in dataset.iter_normalization_data("action"))
-        model.normalizer.fit_field("hand_latent", latents)
-        return model
+        return initialize_policy(
+            model, cfg, dataset, field_dims, hand_affine=hand_affine, encode_hand=model.hand_prior.encode,
+        )
 
     def __init__(
         self,

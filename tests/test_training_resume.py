@@ -1,5 +1,5 @@
 import random
-from shutil import copyfile
+from shutil import copyfile, copytree
 from unittest.mock import call, patch
 
 import numpy as np
@@ -14,6 +14,7 @@ from dexmani_policy.common.checkpoint import (
     load_checkpoint,
     save_checkpoint,
 )
+from dexmani_policy.common.config import InvalidObservationError
 from dexmani_policy.common.pytorch_util import get_rng_state, set_rng_state, set_seed
 from dexmani_policy.training.config import assemble_policy_config, load_config
 from dexmani_policy.training.optimization import EMA
@@ -84,7 +85,7 @@ def test_resume_matches_uninterrupted_updates(tmp_path, trained_run):
     checkpoints = run / "checkpoints"
     checkpoints.mkdir(parents=True)
     copyfile(trained_run / "step_00000002.pt", checkpoints / "latest.pt")
-    trainer = prepare_resume(run)
+    trainer = prepare_resume(run, num_workers=2)
     assert trainer.global_step == 2 < trainer.updates_per_epoch
     # Initialization (including compiler setup) may draw random numbers after building the trainer.
     with patch.object(trainer, "compile_models", side_effect=lambda: set_seed(91)):
@@ -121,6 +122,30 @@ def test_missing_rng_rejects_resume_and_allows_weight_initialization(tmp_path, t
         torch.testing.assert_close(trainer.model.state_dict(), state["model_state"], atol=0, rtol=0)
     finally:
         trainer.close()
+
+
+def test_training_rejects_changed_action(tmp_path, trained_run):
+    source = trained_run / "step_00000002.pt"
+    cfg = OmegaConf.create(load_checkpoint(source).effective_config)
+    original = cfg.dataset.zarr_path
+    new_path = copytree(original, tmp_path / "new.zarr")
+    zarr.open_group(str(new_path), mode="a")["data/action"][5, 3] = np.nan
+    cfg.zarr_path = cfg.dataset.zarr_path = str(new_path)
+    cfg.workspace.output_dir = str(tmp_path / "fresh")
+
+    run = tmp_path / "resume"
+    (run / "checkpoints").mkdir(parents=True)
+    copyfile(source, run / "checkpoints/latest.pt")
+    zarr.open_group(original, mode="a")["data/action"][5, 3] = np.nan
+    with patch("dexmani_policy.agents.policies.base.Policy.load_weights") as load:
+        with pytest.raises(InvalidObservationError, match=r"field=action,.*row=5,.*channel=\(3,\)"):
+            build_trainer(cfg)
+        cfg.initialization.policy = str(source)
+        cfg.workspace.output_dir = str(tmp_path / "warm")
+        for initialize in (lambda: build_trainer(cfg), lambda: prepare_resume(run)):
+            with pytest.raises(InvalidObservationError, match=r"field=action,.*row=5,.*channel=\(3,\)"):
+                initialize()
+        load.assert_not_called()
 
 
 def test_observation_pretrain_resume(tmp_path, make_store):

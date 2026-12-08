@@ -8,7 +8,8 @@ from omegaconf import open_dict
 from dexmani_policy.common.checkpoint import Checkpoint
 from dexmani_policy.common.normalizer import normalization_feature_shapes
 from dexmani_policy.training.data import (
-    fit_action_normalizer, fit_observation_normalizer,
+    fit_action_normalizer,
+    fit_observation_normalizer,
 )
 
 if TYPE_CHECKING:
@@ -48,8 +49,10 @@ def inherit_rgb_architecture(agent, saved_agent):
 
 
 def build_policy(cfg, dataset, field_dims, *, checkpoint: Checkpoint | None = None, resuming: bool = False):
-    if checkpoint is not None and field_dims != cfg.normalization_dims:
-        raise ValueError("Checkpoint data/model mismatch: normalization_dims")
+    if checkpoint is not None:
+        if field_dims != cfg.normalization_dims:
+            raise ValueError("Checkpoint data/model mismatch: normalization_dims")
+        dataset.validate_training_data()
     if resuming:
         model = create_policy(cfg, dataset, checkpoint=checkpoint)
         initialize_policy(model, cfg, dataset, field_dims, checkpoint=checkpoint)
@@ -93,7 +96,7 @@ def load_encoder_prior(cfg, encoder, fields):
 
 
 def initialize_policy(model, cfg, dataset, field_dims, *, checkpoint=None,
-                      hand_affine=None, pretrained_state=None, inherited_fields=()):
+                      hand_affine=None, encode_hand=None, pretrained_state=None, inherited_fields=()):
     feature_shapes = normalization_feature_shapes(
         field_dims, cfg.normalization, required_identity_fields=model.required_identity_fields,
         required_limits_fields=model.required_limits_fields,
@@ -108,6 +111,6 @@ def initialize_policy(model, cfg, dataset, field_dims, *, checkpoint=None,
         initial_state=pretrained_state, inherited_fields=inherited_fields,
     )
     fit_action_normalizer(
-        dataset, model.normalizer, hand_affine=hand_affine, center_rotvec=model.center_rotvec,
+        dataset, model.normalizer, hand_affine=hand_affine, encode_hand=encode_hand, center_rotvec=model.center_rotvec,
     )
     return model

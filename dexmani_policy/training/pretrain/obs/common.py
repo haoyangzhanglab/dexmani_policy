@@ -175,12 +175,13 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
     model = build_model(dataset)
     updates_per_epoch = (batches_per_epoch + accumulation - 1) // accumulation
     if resuming:
+        dataset.validate_training_data()
         model.load_state_dict(checkpoint.model_state, strict=True)
         model.normalizer.validate()
     else:
         with open_dict(cfg.training.loop):
             cfg.training.loop.total_train_steps = num_epochs * updates_per_epoch
-        fit_observation_normalizer(dataset, model.normalizer, cfg.normalization)
+        fit_observation_normalizer(dataset, model.normalizer, cfg.normalization, fields=dataset.consumed_fields)
     model.to(device=device, dtype=torch.float32)
     names, parameters = zip(*((name, p) for name, p in model.named_parameters() if p.requires_grad))
     optimizer_options = dict(cfg.optimizer)
@@ -194,7 +195,7 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
         restore_optimizer(optimizer, checkpoint.optimizer_state)
     scheduler = build_scheduler(
         optimizer, cfg.training.lr_scheduler, cfg.training.lr_warmup_steps, total,
-        lr_min=cfg.training.get("lr_min"),
+        lr_min_ratio=cfg.training.get("lr_min_ratio"),
         state=checkpoint.scheduler_state if resuming else None,
     )
     del checkpoint

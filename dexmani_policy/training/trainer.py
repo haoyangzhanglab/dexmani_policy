@@ -160,7 +160,7 @@ class PolicyTrainer:
 
         self.scheduler = build_scheduler(
             self.optimizer, cfg.training.lr_scheduler, cfg.training.lr_warmup_steps,
-            self.total_train_steps, lr_min=cfg.training.get("lr_min"),
+            self.total_train_steps, lr_min_ratio=cfg.training.get("lr_min_ratio"),
             state=checkpoint.scheduler_state if checkpoint is not None else None,
         )
         self.updates_per_epoch = (

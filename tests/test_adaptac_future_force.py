@@ -57,8 +57,9 @@ def test_nonfinite_force_reports_source(make_store, field, row, bad):
     force[(row, *channel)] = bad
     path = make_store([5, 10], **{field: force})
     # The last frame of each episode can only be a future target.
+    dataset = AdapTacDataset(path, sensor_modalities=[field], horizon=4, obs_horizon=2, pad_before=1, pad_after=3)
     with pytest.raises(InvalidObservationError) as exc:
-        AdapTacDataset(path, sensor_modalities=[field], horizon=4, obs_horizon=2, pad_before=1, pad_after=3)
+        dataset.validate_training_data()
     message = str(exc.value)
     rows = "[6,9)" if row == 8 else "[9,10)"
     for detail in (f"field={field}", f"path={path}", "episode=1", f"rows={rows}", f"row={row}", f"channel={channel}"):

@@ -8,8 +8,7 @@ def load_hand_array(store, episode_mask):
     count = np.diff(np.r_[0, store.episode_ends])[episode_mask].sum()
     values = np.empty((count, 12), dtype=np.float32)
     cursor = 0
-    for start, chunk in store.iter_chunks("action", columns=slice(7, 19), episode_mask=episode_mask):
-        store.validate_chunk("action", start, chunk, columns=slice(7, 19))
+    for chunk in store.iter_validated_chunks("action", columns=slice(7, 19), episode_mask=episode_mask):
         values[cursor:cursor + len(chunk)] = chunk
         cursor += len(chunk)
     return values

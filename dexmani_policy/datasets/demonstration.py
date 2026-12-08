@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,21 @@ from dexmani_policy.datasets.transforms import (
     PointColorJitter,
     PointCoordinateNoise,
 )
+
+
+@contextmanager
+def _augmentation_rng(seed):
+    if seed is None:
+        yield
+        return
+    numpy_state = np.random.get_state()
+    with torch.random.fork_rng(devices=[]):
+        try:
+            np.random.seed([seed & 0xFFFFFFFF, seed >> 32])
+            torch.default_generator.manual_seed(seed)
+            yield
+        finally:
+            np.random.set_state(numpy_state)
 
 
 class DemonstrationDataset(torch.utils.data.Dataset):
@@ -73,8 +89,12 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         self.sampler = self.build_sampler(self.train_mask)
         if not len(self.sampler):
             raise ValueError("No training sequence windows: selected episodes are too short")
-        self.episode_store.validate_observations(
-            {key: self.consumed_fields[key] for key in self.sensor_modalities}, self.train_mask,
+
+    @property
+    def has_random_augmentation(self):
+        return bool(self.augmentors) or (
+            "rgb" in self.sensor_modalities
+            and (self.rgb_random_crop_size is not None or self.rgb_color_aug is not None)
         )
 
     def _build_fields(self) -> dict[str, slice | None]:
@@ -119,26 +139,27 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         return self.__getitems__([idx])[0]
 
     def __getitems__(self, indices):
-        indices = list(indices)
-        samples = self._read_samples(indices)
-        return [self._prepare_sample(sample) for sample in samples]
+        keys = [index if isinstance(index, tuple) else (index, None) for index in indices]
+        samples = self._read_samples([index for index, _ in keys])
+        return [self._prepare_sample(sample, seed) for sample, (_, seed) in zip(samples, keys)]
 
     def _read_samples(self, indices):
         return self.sampler.sample_batch(indices)
 
-    def _prepare_sample(self, sample):
+    def _prepare_sample(self, sample, seed=None):
         data = self.sample_to_data(sample)
         obs = data["obs"]
         # Each sample has a separate writable row range for in-place augmentation.
-        for modality, augmentor in self.augmentors:
-            if np.random.random() < augmentor.prob:
-                augmentor.augment(obs[modality])
-        data = dict_apply(data, torch.as_tensor)
-        if "rgb" in data["obs"]:
-            preprocess_rgb(
-                data["obs"], resize_hw=self.rgb_preprocess_size, crop_hw=self.rgb_random_crop_size,
-                training=True, color_augmentation=self.rgb_color_aug,
-            )
+        with _augmentation_rng(seed):
+            for modality, augmentor in self.augmentors:
+                if np.random.random() < augmentor.prob:
+                    augmentor.augment(obs[modality])
+            data = dict_apply(data, torch.as_tensor)
+            if "rgb" in data["obs"]:
+                preprocess_rgb(
+                    data["obs"], resize_hw=self.rgb_preprocess_size, crop_hw=self.rgb_random_crop_size,
+                    training=True, color_augmentation=self.rgb_color_aug,
+                )
         return data
 
     def build_augmentors(self, augmentation_cfg) -> None:
@@ -163,5 +184,7 @@ class DemonstrationDataset(torch.utils.data.Dataset):
     def iter_normalization_data(self, key):
         field = self.action_key if key == "action" else key
         columns = self.consumed_fields[field]
-        for _, values in self.episode_store.iter_chunks(field, columns=columns, episode_mask=self.train_mask):
-            yield values
+        yield from self.episode_store.iter_validated_chunks(field, columns=columns, episode_mask=self.train_mask)
+
+    def validate_training_data(self):
+        self.episode_store.validate_fields(self.consumed_fields, self.train_mask)

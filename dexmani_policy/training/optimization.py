@@ -149,7 +149,7 @@ def build_scheduler(
     num_warmup_steps: int,
     num_training_steps: int,
     *,
-    lr_min: float | None = None,
+    lr_min_ratio: float | None = None,
     state: dict | None = None,
 ) -> torch.optim.lr_scheduler.LambdaLR:
     if type(num_warmup_steps) is not int or num_warmup_steps < 0:
@@ -161,14 +161,16 @@ def build_scheduler(
             get_cosine_with_min_lr_schedule_with_warmup,
         )
 
-        if lr_min is None or not 0 <= lr_min < optimizer.defaults["lr"] < float("inf"):
-            raise ValueError("training.lr_min must satisfy 0 <= lr_min < optimizer.lr < inf")
+        if lr_min_ratio is None or not 0 <= lr_min_ratio < 1:
+            raise ValueError("training.lr_min_ratio must satisfy 0 <= lr_min_ratio < 1")
         if num_warmup_steps >= num_training_steps:
             raise ValueError("Scheduler warmup steps must be less than total updates for cosine_with_min_lr")
         scheduler = get_cosine_with_min_lr_schedule_with_warmup(
-            optimizer, num_warmup_steps, num_training_steps, last_epoch=last_epoch, min_lr=lr_min,
+            optimizer, num_warmup_steps, num_training_steps, last_epoch=last_epoch, min_lr_rate=lr_min_ratio,
         )
     else:
+        if lr_min_ratio is not None:
+            raise ValueError("training.lr_min_ratio requires cosine_with_min_lr")
         from diffusers.optimization import get_scheduler as diffusion_scheduler
 
         scheduler = diffusion_scheduler(

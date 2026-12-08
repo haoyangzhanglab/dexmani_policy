@@ -31,7 +31,7 @@ bash scripts/training/train.sh "$RECIPE" task_name=multi_grasp hydra.run.dir="$R
 bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episodes 100
 ```
 
-新实验使用新的 `RUN` 目录。续训时运行 `python -m dexmani_policy.training.resume --run "$RUN"`。续训需要 checkpoint 中的 `rng_state`，在下一批数据读取前恢复 Python、NumPy 和 Torch CPU 的随机状态。在 CUDA 上续训还需要保存的 CUDA RNG。DataLoader worker 的随机状态、预取队列和硬件差异仍会影响训练轨迹。仅评测或用已有策略权重初始化新实验时，无需训练 RNG。
+新实验使用新的 `RUN` 目录。续训时运行 `python -m dexmani_policy.training.resume --run "$RUN"`。续训需要 checkpoint 中的 `rng_state`，在下一批数据读取前恢复主进程的 Python、NumPy 和 Torch CPU 随机状态。在 CUDA 上续训还会恢复对应设备的 CUDA RNG。训练数据增强按训练 seed、epoch 和绝对样本索引确定，结果与 worker 数量和预取顺序无关。硬件差异仍可能影响训练轨迹。仅评测或用已有策略权重初始化新实验时，无需训练 RNG。
 
 ### DexJoCo
 
@@ -67,11 +67,11 @@ Hand Query 使用四路观测。`point_cloud`、`eef_pose` 和 `fingertip_xyz` �
 
 序列窗口按 episode 计数。用 `dataset.sampler.window_info(indices)` 可查询未裁剪的窗口起点，以及所属 episode 的起始行和结束行（不含）。读取时，左、右 padding 分别重复该 episode 的首帧和末帧。`dataloader.shuffle=true` 时，每个 epoch 在内存中保留一份随机排列，续训从该排列的相应位置继续。
 
-Dataset 初始化时按 Zarr chunk 检查所选训练 episode 的浮点观测，观测编码器预训练还会检查验证集。AdapTac 的历史力与未来力来自同一字段，只扫描一次。遇到 NaN/Inf 时，`InvalidObservationError` 会给出字段、Zarr 路径、episode、读取行范围和首个异常位置。uint8 RGB 只检查形状和类型。
+Fresh 训练在拟合 Normalizer 时按 Zarr chunk 验证所选训练 episode 的观测与动作。identity 和继承 affine 的字段也参与验证。Warm-start 和 Resume 在载入权重前逐字段验证一次。观测编码器预训练在 Dataset 构造时验证 val，在训练初始化时验证 train；CordViP 启用 contact loss 时同时检查接触标签。遇到 NaN/Inf 时，`InvalidObservationError` 会给出字段、Zarr 路径、episode、读取行范围和首个异常位置。uint8 RGB 只检查形状和类型。
 
 `hand_query_foresight` 只保留当前动作和未来目标帧都在同一 episode 内的窗口。追加 `agent.foresight_enabled=false` 可在相同窗口上训练纯 Flow Matching 基线。
 
-`optimizer.obs_lr=0` 将整个观测编码器冻结在 eval 模式。未单独指定时继承 `optimizer.lr`。Dataset 增强由各配方独立控制。
+`optimizer.obs_lr=0` 将整个观测编码器冻结在 eval 模式。未单独指定时继承 `optimizer.lr`。使用 `cosine_with_min_lr` 时，`training.lr_min_ratio` 指定各参数组相对自身初始 LR 的最低比例，取值范围为 `[0, 1)`。Dataset 增强由各配方独立控制。
 
 策略 EMA 每次 optimizer update 后更新一次。checkpoint 的 `global_step` 是已完成的更新数，也是下一次 EMA 使用的零基索引。`update_after_step=0` 时前两次更新直接复制参数。
 

@@ -112,12 +112,17 @@ class EpisodeStore:
                 yield start, self.read_chunk(key, start, stop, columns=columns)
                 start = stop
 
-    def validate_observations(self, fields: dict[str, slice | None], episode_mask: np.ndarray) -> None:
+    def iter_validated_chunks(self, key, *, episode_mask, columns=None):
+        if key == "rgb":  # uint8 RGB is checked from metadata.
+            return
+        for start, values in self.iter_chunks(key, episode_mask=episode_mask, columns=columns):
+            self.validate_chunk(key, start, values, columns=columns)
+            yield values
+
+    def validate_fields(self, fields: dict[str, slice | None], episode_mask: np.ndarray) -> None:
         for key, columns in fields.items():
-            if key not in POINT_CLOUD_FIELDS and self[key].dtype.kind != "f":
-                continue
-            for start, values in self.iter_chunks(key, episode_mask=episode_mask, columns=columns):
-                self.validate_chunk(key, start, values, columns=columns)
+            for _ in self.iter_validated_chunks(key, episode_mask=episode_mask, columns=columns):
+                pass
 
     def validate_chunk(self, key: str, start: int, values: np.ndarray, *, columns: slice | None = None) -> None:
         def describe_frame(frame):

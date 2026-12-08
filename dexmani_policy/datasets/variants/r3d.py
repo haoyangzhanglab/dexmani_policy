@@ -36,9 +36,15 @@ class R3DDataset(DemonstrationDataset):
         if key != "action" or not self.use_aux_ee:
             yield from super().iter_normalization_data(key)
             return
-        columns = self.consumed_fields["action_ee"]
-        for start, values in self.episode_store.iter_chunks(self.action_key, episode_mask=self.train_mask):
-            auxiliary = self.episode_store.read_chunk(
-                "action_ee", start, start + len(values), columns=columns,
-            )
-            yield np.concatenate((values, auxiliary), axis=-1)
+        # The two physical fields may have different time chunk lengths.
+        aux_chunks = self.episode_store.iter_validated_chunks(
+            "action_ee", episode_mask=self.train_mask, columns=self.consumed_fields["action_ee"],
+        )
+        aux = next(aux_chunks)
+        for primary in super().iter_normalization_data("action"):
+            while len(primary):
+                if not len(aux):
+                    aux = next(aux_chunks)
+                count = min(len(primary), len(aux))
+                yield np.concatenate((primary[:count], aux[:count]), axis=-1)
+                primary, aux = primary[count:], aux[count:]

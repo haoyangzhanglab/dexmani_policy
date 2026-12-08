@@ -17,12 +17,12 @@ class AFROPretrainDataset(ObservationPretrainDataset):
         self.pad_before = pad_before
         self.pad_after = min(pad_after, horizon - 1)
         super().__init__(
-            buffer, normalization_fields={"point_cloud": slice(0, 3)},
+            buffer, consumed_fields={"point_cloud": slice(0, 3)},
             seed=seed, val_episodes=val_episodes, max_train_episodes=max_train_episodes,
         )
 
     def build_sampler(self, mask):
         return SequenceSampler(
             self.episode_store, self.horizon, self.pad_before, self.pad_after, episode_mask=mask,
-            fields=self.normalization_fields, frame_stride=self.frame_stride,
+            fields=self.consumed_fields, frame_stride=self.frame_stride,
         )

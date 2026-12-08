@@ -119,6 +119,16 @@ def test_epoch_window_sampler(size, seed, epoch, start, shuffle):
     assert list(sampler) == expected
 
 
+def test_augmentation_seeds_are_distinct_for_each_window():
+    sampler = EpochWindowSampler(4096, seed=7, shuffle=True, seeded_indices=True)
+    keys = dict(sampler)
+    assert len(set(keys.values())) == len(sampler)
+    sampler.set_epoch(0, 500)
+    assert all(seed == keys[index] for index, seed in sampler)
+    sampler.set_epoch(1, 0)
+    assert all(seed != keys[index] for index, seed in sampler)
+
+
 @pytest.mark.parametrize("foresight_enabled", [True, False])
 def test_resumed_loader_reads_expected_frames(make_store, foresight_enabled):
     row_ids = np.arange(13, dtype=np.float32)[:, None]
@@ -147,3 +157,53 @@ def test_resumed_loader_reads_expected_frames(make_store, foresight_enabled):
     assert all(("future_obs" in b) == foresight_enabled for b in batches)
     if foresight_enabled:
         np.testing.assert_array_equal(torch.cat([b["future_obs"]["proprio"] for b in batches]), row_ids[current + 2])
+
+
+def test_sample_keyed_augmentation(make_store):
+    from dexmani_policy.datasets.demonstration import DemonstrationDataset
+    from dexmani_policy.datasets.transforms import ImageAugmentation
+    from dexmani_policy.training.data import close_data_loader
+
+    rng = np.random.default_rng(12)
+    path = make_store(
+        [10], rgb=rng.integers(256, size=(10, 8, 9, 3), dtype=np.uint8),
+        point_cloud=rng.random((10, 8, 6), dtype=np.float32),
+        joint_state=rng.random((10, 19), dtype=np.float32),
+    )
+    dataset = DemonstrationDataset(
+        path, sensor_modalities=["rgb", "point_cloud", "joint_state"], obs_horizon=1,
+        rgb_random_crop_size=(5, 6), rgb_color_aug=ImageAugmentation(),
+        augmentation_cfg={"state": {"noise": {"prob": 1}}, "pc": {
+            key: {"prob": 1} for key in ("coord_noise", "dropout", "color")
+        }},
+    )
+    sampler = EpochWindowSampler(len(dataset), seed=4, shuffle=False, seeded_indices=True)
+    expected = []
+    for epoch in (0, 1):
+        sampler.set_epoch(epoch, 0)
+        expected.append({i: dataset[i, seed] for i, seed in sampler})
+    for key in dataset.sensor_modalities:
+        assert not torch.equal(expected[0][0]["obs"][key], expected[1][0]["obs"][key])
+    numpy_state, torch_state = np.random.get_state(), torch.get_rng_state()
+    cuda_state = torch.cuda.get_rng_state() if torch.cuda.is_available() else None
+    for workers, prefetch in ((0, None), (2, 1), (2, 3)):
+        cfg = OmegaConf.create({"training": {"seed": 4}, "dataloader": {
+            "shuffle": True, "batch_size": 3, "num_workers": workers,
+            "persistent_workers": bool(workers), "prefetch_factor": prefetch,
+        }})
+        loader = build_train_loader(cfg, dataset)
+        try:
+            for epoch, start in ((0, 0), (1, 2), (0, 4)):
+                loader.sampler.set_epoch(epoch, start)
+                order = [i for i, _ in loader.sampler]
+                batches = list(loader)
+                for key in dataset.sensor_modalities:
+                    actual = torch.cat([batch["obs"][key] for batch in batches])
+                    reference = torch.stack([expected[epoch][i]["obs"][key] for i in order])
+                    assert torch.equal(actual, reference)
+        finally:
+            close_data_loader(loader, None)
+    np.testing.assert_equal(np.random.get_state(), numpy_state)
+    assert torch.equal(torch.get_rng_state(), torch_state)
+    if cuda_state is not None:
+        assert torch.equal(torch.cuda.get_rng_state(), cuda_state)

@@ -1,6 +1,8 @@
+from collections.abc import Iterable, Iterator
 from math import isfinite, prod
 
 import hydra
+import numpy as np
 import torch
 from omegaconf import open_dict
 from torch.utils.data import DataLoader, Sampler
@@ -11,6 +13,7 @@ from dexmani_policy.common.config import (
 )
 from dexmani_policy.common.normalizer import FieldNormalizer, LinearNormalizer
 from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
+from dexmani_policy.datasets.demonstration import DemonstrationDataset
 from dexmani_policy.env_runner.dexjoco_runner import observation_processing
 
 
@@ -43,46 +46,56 @@ def record_training_data(cfg, store, train, val, *, dexjoco=False, saved=None):
 
 
 def fit_observation_normalizer(
-    dataset, normalizer: LinearNormalizer, modes, *, initial_state=None, inherited_fields=(),
+    dataset, normalizer: LinearNormalizer, modes, *, fields=None, initial_state=None, inherited_fields=(),
 ) -> None:
-    """Fit observation scales, retaining affine inherited from encoder pretraining."""
+    """Validate selected fields and fit observation affines that were not inherited."""
     if initial_state is not None:
         inherited = LinearNormalizer()
         for key in inherited_fields:
             inherited.fields[key] = normalizer[key]
         inherited.load_state_dict(initial_state, strict=True)
         inherited.validate()
-    for key in dataset.sensor_modalities:
-        if key not in normalizer.fields or key in inherited_fields:
-            continue
-        normalizer.fit_field(key, dataset.iter_normalization_data(key), mode=modes[key])
-
-
-def iter_validated_actions(dataset):
-    store, key = dataset.episode_store, dataset.action_key
-    for start, values in store.iter_chunks(key, episode_mask=dataset.train_mask):
-        store.validate_chunk(key, start, values)
-        yield values
+    if fields is None:
+        fields = dataset.sensor_modalities
+    for key in fields:
+        chunks = dataset.iter_normalization_data(key)
+        if key in normalizer.fields and key not in inherited_fields:
+            normalizer.fit_field(key, chunks, mode=modes[key])
+        else:
+            for _ in chunks:
+                pass
 
 
 def fit_action_normalizer(
-    dataset, normalizer: LinearNormalizer, *, hand_affine=None, center_rotvec=False,
+    dataset, normalizer: LinearNormalizer, *, hand_affine=None, encode_hand=None, center_rotvec=False,
 ) -> None:
+    chunks = dataset.iter_normalization_data("action")
     if hand_affine is None:
-        chunks = dataset.iter_normalization_data("action")
         if center_rotvec:
             chunks = (rebase_eef_rotvec(torch.as_tensor(values)) for values in chunks)
         normalizer.fit_field("action", chunks)
     else:
         # The hand representation must retain the coordinate system of its prior.
         arm_dim = normalizer["action"].scale.numel() - hand_affine["scale"].numel()
-        normalizer.fit_field(
-            "action", (values[..., :arm_dim] for values in iter_validated_actions(dataset)),
-        )
-        arm = normalizer["action"]
+        hand = FieldNormalizer(hand_affine["scale"], hand_affine["offset"])
+
+        def fit_values():
+            for chunk in chunks:
+                values = torch.as_tensor(chunk)
+                arm = values[..., :arm_dim]
+                if encode_hand is None:
+                    yield arm
+                else:
+                    latent = encode_hand(hand.normalize(values[..., arm_dim:]))
+                    yield torch.cat((arm, latent), dim=-1)
+
+        normalizer.fit_field("action", fit_values())
+        fitted = normalizer["action"]
+        if encode_hand is not None:
+            normalizer.fields["hand_latent"] = FieldNormalizer(fitted.scale[arm_dim:], fitted.offset[arm_dim:])
         normalizer.fields["action"] = FieldNormalizer(
-            torch.cat((arm.scale, hand_affine["scale"])),
-            torch.cat((arm.offset, hand_affine["offset"])),
+            torch.cat((fitted.scale[:arm_dim], hand.scale)),
+            torch.cat((fitted.offset[:arm_dim], hand.offset)),
         )
     field = normalizer["action"]
     if dataset.action_key == "action_ee":
@@ -130,23 +143,32 @@ def close_data_loader(loader, iterator):
         iterator._shutdown_workers()
 
 
-class EpochWindowSampler(Sampler[int]):
-    def __init__(self, size, *, seed, shuffle):
+class EpochWindowSampler(Sampler[int | tuple[int, int]]):
+    def __init__(self, size, *, seed, shuffle, seeded_indices=False):
         self.size = size
         self.seed = seed
+        self.seeded_indices = seeded_indices
         self.shuffle = shuffle
         self.epoch = self.start = 0
 
     def set_epoch(self, epoch, start):
         self.epoch, self.start = epoch, start
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[int | tuple[int, int]]:
+        indices: Iterable[int]
         if self.shuffle:
             generator = torch.Generator().manual_seed(self.seed + self.epoch)
             order = torch.randperm(self.size, generator=generator)
             # Iterating the tensor directly would eagerly unbind it into scalar tensors.
-            return map(int, order[self.start:].numpy())
-        return iter(range(self.start, self.size))
+            indices = map(int, order[self.start:].numpy())
+        else:
+            indices = range(self.start, self.size)
+        if not self.seeded_indices:
+            return iter(indices)
+        # XOR with the epoch key gives every window in this epoch a distinct seed.
+        epoch_key = np.random.SeedSequence((self.seed, self.epoch)).generate_state(1, dtype=np.uint64)
+        mask = int(epoch_key[0])
+        return ((index, mask ^ index) for index in indices)
 
     def __len__(self):
         return self.size - self.start
@@ -157,7 +179,10 @@ def build_train_loader(cfg, dataset):
     if options["num_workers"] == 0:
         options["persistent_workers"] = False
         options.pop("prefetch_factor", None)
-    sampler = EpochWindowSampler(len(dataset), seed=cfg.training.seed, shuffle=options.pop("shuffle", False))
+    sampler = EpochWindowSampler(
+        len(dataset), seed=cfg.training.seed, shuffle=options.pop("shuffle", False),
+        seeded_indices=isinstance(dataset, DemonstrationDataset) and dataset.has_random_augmentation,
+    )
     # Creating an iterator draws a worker base seed, even with num_workers=0.
     options.setdefault("generator", torch.Generator().manual_seed(cfg.training.seed))
     loader = DataLoader(dataset, sampler=sampler, **options)

@@ -23,6 +23,7 @@ from dexmani_policy.datasets.demonstration import DemonstrationDataset
 from dexmani_policy.datasets.episode_store import EpisodeStore
 from dexmani_policy.datasets.preprocess.contact_map import generate
 from dexmani_policy.datasets.pretrain.afro import AFROPretrainDataset
+from dexmani_policy.datasets.pretrain.cordvip import CordViPPretrainDataset
 from dexmani_policy.datasets.variants.hand_query_foresight import (
     HandQueryForesightDataset,
 )
@@ -54,12 +55,12 @@ def test_frame_contract(field, convert):
 
 
 @pytest.mark.parametrize("field", sorted(POINT_CLOUD_FIELDS))
-def test_dataset_rejects_zero_xyz_at_construction(make_store, field):
+def test_dataset_rejects_zero_xyz_in_training_split(make_store, field):
     clouds = np.ones((8, 4, 6), dtype=np.float32)
     clouds[5, :, :3] = 0
     path = make_store([4, 8], **{field: clouds})
     with pytest.raises(InvalidObservationError, match=rf"{field}.*all XYZ.*{path}.*episode=1.*row=5.*rows=\[3,6\)"):
-        DemonstrationDataset(path, sensor_modalities=[field], obs_horizon=2, horizon=2, pc_dim=3)
+        DemonstrationDataset(path, sensor_modalities=[field], obs_horizon=2, horizon=2, pc_dim=3).validate_training_data()
 
 
 def test_pretraining_and_foresight_target_rows(make_store):
@@ -69,12 +70,12 @@ def test_pretraining_and_foresight_target_rows(make_store):
     path = make_store([8], point_cloud=clouds)
     expected = r"nonfinite.*point=1, channel=2.*episode=0.*row=4.*rows=\[3,6\)"
     with pytest.raises(InvalidObservationError, match=expected):
-        AFROPretrainDataset(path, frame_stride=2, horizon=5, pad_after=0)
+        AFROPretrainDataset(path, frame_stride=2, horizon=5, pad_after=0).validate_training_data()
     with pytest.raises(InvalidObservationError, match=expected):
         HandQueryForesightDataset(
             path, sensor_modalities=["point_cloud"], obs_horizon=2, horizon=3, future_horizon=3,
             foresight_enabled=True, pc_dim=3,
-        )
+        ).validate_training_data()
 
 
 @pytest.mark.parametrize("field", ["eef_pose", "fingertip_xyz", "camera_intrinsic", "camera_extrinsic",
@@ -86,7 +87,7 @@ def test_nonfinite_identity_observation(make_store, field, bad):
     channel = tuple(n - 1 for n in values.shape[1:])
     path = make_store([3, 7], **{field: values})
     with pytest.raises(InvalidObservationError) as exc:
-        DemonstrationDataset(path, sensor_modalities=[field], obs_horizon=1)
+        DemonstrationDataset(path, sensor_modalities=[field], obs_horizon=1).validate_training_data()
     for detail in (f"field={field}", "episode=1", "rows=[3,6)", "row=4", f"channel={channel}"):
         assert detail in str(exc.value)
 
@@ -115,11 +116,12 @@ def test_chunked_preflight_and_padded_samples(make_store, monkeypatch, mode):
             path, sensor_modalities=["point_cloud", "finger_tactile_force", "rgb"], pc_dim=3,
             horizon=3, obs_horizon=3, pad_before=1, pad_after=1,
         )
-        assert reads == [(key, rows) for key in ("point_cloud", "finger_tactile_force")
-                         for rows in (slice(0, 3), slice(3, 6), slice(6, 7))]
+        assert reads == []
         modes = {"point_cloud": mode}
         normalizer = LinearNormalizer(normalization_feature_shapes({"point_cloud": 3}, modes))
         fit_observation_normalizer(dataset, normalizer, modes)
+        assert reads == [(key, rows) for key in ("point_cloud", "finger_tactile_force")
+                         for rows in (slice(0, 3), slice(3, 6), slice(6, 7))]
         for index, rows in [(0, [0, 0, 1]), (2, [1, 2, 2]), (3, [3, 3, 4]), (6, [5, 6, 6])]:
             np.testing.assert_array_equal(dataset[index]["obs"]["point_cloud"], clouds[rows, :, :3])
         assert [(call.args[1], call.args[2]) for call in validate.call_args_list] == [
@@ -224,3 +226,65 @@ def test_rollout_records_invalid_episode_and_continues(monkeypatch):
     for episode, reason in zip(episodes, ["all XYZ are zero", "Missing", "Nonfinite", "rectangular"]):
         assert reason in episode["failure_reason"]
     assert "failure_reason" not in episodes[-1]
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_pretraining_split_scans(make_store, resume):
+    clouds = np.ones((8, 3, 3), dtype="f4")
+    path = make_store([3, 8], point_cloud=clouds)
+    options = {"horizon": 2, "frame_stride": 1, "pad_after": 0, "val_episodes": 1}
+    with patch.object(EpisodeStore, "read_chunk", autospec=True, side_effect=EpisodeStore.read_chunk) as reads:
+        dataset = AFROPretrainDataset(path, **options)
+        val_rows = np.repeat(dataset.val_mask, [3, 5])
+
+        def scanned_rows():
+            return [row for call in reads.call_args_list for row in range(*call.args[2:4])]
+
+        assert scanned_rows() == np.flatnonzero(val_rows).tolist()
+        reads.reset_mock()
+        if resume:
+            dataset.validate_training_data()
+        else:
+            fit_observation_normalizer(dataset, LinearNormalizer({"point_cloud": (3,)}), {"point_cloud": "limits"})
+        assert scanned_rows() == np.flatnonzero(~val_rows).tolist()
+
+    row = np.flatnonzero(val_rows)[0]
+    zarr.open_group(str(path), mode="a")["data/point_cloud"][row] = 0
+    with pytest.raises(InvalidObservationError, match=f"row={row}"):
+        AFROPretrainDataset(path, **options)
+
+
+def test_inherited_field_validated_and_preserved(make_store):
+    path = make_store([4], point_cloud=np.ones((4, 3, 3), dtype="f4"))
+    dataset = DemonstrationDataset(path, sensor_modalities=["point_cloud"], obs_horizon=1)
+    prior = LinearNormalizer({"point_cloud": (3,)})
+    prior["point_cloud"].offset.fill_(7)
+    target = LinearNormalizer({"point_cloud": (3,)})
+    with patch.object(dataset.episode_store, "read_chunk", wraps=dataset.episode_store.read_chunk) as reads:
+        fit_observation_normalizer(dataset, target, {}, initial_state=prior.state_dict(),
+                                   inherited_fields=("point_cloud",))
+    assert [c.args for c in reads.call_args_list] == [("point_cloud", 0, 3), ("point_cloud", 3, 4)]
+    assert torch.equal(target["point_cloud"].offset, prior["point_cloud"].offset)
+
+
+@pytest.mark.parametrize("split", ["train_fit", "train_resume", "val"])
+def test_cordvip_checks_enabled_contact_target(make_store, split):
+    points = np.ones((6, 4, 3), dtype="f4")
+    path = make_store([3, 6], hand_pointcloud=points, object_pointcloud=points,
+                      joint_state=np.ones((6, 19), dtype="f4"), contact_map=points[..., 0])
+    options = {"obs_horizon": 1, "val_episodes": 1}
+    dataset = CordViPPretrainDataset(path, contact_loss_weight=1, **options)
+    mask = dataset.val_mask if split == "val" else dataset.train_mask
+    row = np.flatnonzero(np.repeat(mask, 3))[1]
+    zarr.open_group(str(path), mode="a")["data/contact_map"][row, 2] = np.nan
+    with pytest.raises(InvalidObservationError, match=rf"field=contact_map,.*row={row},.*channel=\(2,\)"):
+        if split == "val":
+            CordViPPretrainDataset(path, contact_loss_weight=1, **options)
+        elif split == "train_resume":
+            dataset.validate_training_data()
+        else:
+            fit_observation_normalizer(dataset, LinearNormalizer(), {}, fields=dataset.consumed_fields)
+
+    disabled = CordViPPretrainDataset(path, contact_loss_weight=0, **options)
+    assert "contact_map" not in disabled.consumed_fields
+    disabled.validate_training_data()
