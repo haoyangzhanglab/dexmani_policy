@@ -27,7 +27,6 @@ dataset:
   rgb_preprocess_size: [84, 84]
   rgb_random_crop_size: [76, 76]
 
-  # 配置颜色增强时，训练与评测均使用浮点插值。
   rgb_color_aug:
     _target_: dexmani_policy.datasets.transforms.ImageAugmentation
     brightness: 0.3

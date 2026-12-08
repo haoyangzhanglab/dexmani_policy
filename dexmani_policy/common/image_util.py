@@ -1,29 +1,17 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    import numpy as np
     import torch
 
 
 def rgb_preprocessing_kwargs(dataset_config):
     return {
         "resize_hw": dataset_config.get("rgb_preprocess_size"),
-        "center_crop_hw": dataset_config.get("rgb_random_crop_size"),
-        "float_spatial_before_uint8": dataset_config.get("rgb_color_aug") is not None,
+        "crop_hw": dataset_config.get("rgb_random_crop_size"),
     }
-
-
-def validate_rgb_preprocessing(resize_hw, crop_hw, color_augmentation=None):
-    if resize_hw is None and (crop_hw is not None or color_augmentation is not None):
-        raise ValueError("RGB crop and color augmentation require rgb_preprocess_size")
-    if crop_hw is not None:
-        crop_h, crop_w = crop_hw
-        resize_h, resize_w = resize_hw
-        if not (0 < crop_h <= resize_h and 0 < crop_w <= resize_w):
-            raise ValueError("RGB crop must fit within the resize dimensions")
 
 
 def resize_image_transform(input_hw, output_hw, *, device=None) -> torch.Tensor:
@@ -38,67 +26,43 @@ def resize_image_transform(input_hw, output_hw, *, device=None) -> torch.Tensor:
     )
 
 
-def _resize_rgb(frames: torch.Tensor, resize_hw: tuple[int, int] | None, *, use_float: bool) -> torch.Tensor:
-    import torch
-
-    value = frames.permute(0, 3, 1, 2)
-    if use_float:
-        value = value.to(dtype=torch.float32, memory_format=torch.contiguous_format).div_(255.0)
-    if resize_hw is not None:
-        from torchvision.transforms.functional import resize
-
-        value = resize(value.contiguous(), list(resize_hw), antialias=True)
-    return value
-
-
-def _convert_rgb_output(value: torch.Tensor) -> torch.Tensor:
-    """Finalize CPU quantization; floating-point spatial paths are already scaled to [0,1]."""
-    import torch
-
-    if value.dtype.is_floating_point:
-        # Grayscale may broadcast one channel across RGB; quantize into owned storage.
-        value = value.clamp(0, 1).mul_(255).round_()
-        return value.to(dtype=torch.uint8, memory_format=torch.contiguous_format)
-    return value.contiguous()
-
-
-def preprocess_rgb_train(
-    rgb: np.ndarray | torch.Tensor,
+def preprocess_rgb(
+    obs: dict[str, torch.Tensor],
     *,
-    resize_hw: tuple[int, int],
-    random_crop_hw: tuple[int, int] | None,
-    color_augmentation: Callable | None = None,
-) -> torch.Tensor:
+    resize_hw: Sequence[int] | None = None,
+    crop_hw: Sequence[int] | None = None,
+    training: bool = False,
+    color_augmentation: Callable[[torch.Tensor], torch.Tensor] | None = None,
+) -> None:
+    """Prepare one THWC window and keep its per-frame intrinsics in RGB pixel coordinates."""
     import torch
+    import torch.nn.functional as F
 
-    value = _resize_rgb(torch.as_tensor(rgb), resize_hw, use_float=color_augmentation is not None)
+    rgb = obs["rgb"].permute(0, 3, 1, 2)
+    input_hw = rgb.shape[-2:]
+    if resize_hw is not None and tuple(resize_hw) != input_hw:
+        rgb = F.interpolate(rgb, size=tuple(resize_hw), mode="bilinear", align_corners=False, antialias=True)
+    height, width = rgb.shape[-2:]
+    top = left = 0
+    if crop_hw is not None:
+        crop_h, crop_w = crop_hw
+        if not (0 < crop_h <= height and 0 < crop_w <= width):
+            raise ValueError(f"RGB crop {tuple(crop_hw)} must fit within image {(height, width)}")
+        if training:
+            top = int(torch.randint(height - crop_h + 1, ()))
+            left = int(torch.randint(width - crop_w + 1, ()))
+        else:
+            top = round((height - crop_h) / 2)
+            left = round((width - crop_w) / 2)
+        rgb = rgb[..., top:top + crop_h, left:left + crop_w]
 
-    if random_crop_hw is not None:
-        # Share crop coordinates across the observation window.
-        height, width = random_crop_hw
-        top = torch.randint(0, value.shape[-2] - height + 1, (1,)).item()
-        left = torch.randint(0, value.shape[-1] - width + 1, (1,)).item()
-        value = value[..., top:top + height, left:left + width]
-    if color_augmentation is not None:
-        value = color_augmentation(value)
-    return _convert_rgb_output(value)
+    if training and color_augmentation is not None:
+        rgb = color_augmentation(rgb)
+    obs["rgb"] = rgb
 
-
-def preprocess_rgb_eval(
-    rgb: np.ndarray | torch.Tensor,
-    *,
-    resize_hw: tuple[int, int] | None,
-    center_crop_hw: tuple[int, int] | None,
-    float_spatial_before_uint8: bool = False,
-) -> torch.Tensor:
-    import torch
-
-    value = torch.as_tensor(rgb)
-    leading_shape = value.shape[:-3]
-    value = _resize_rgb(value.reshape(-1, *value.shape[-3:]), resize_hw, use_float=float_spatial_before_uint8)
-    if center_crop_hw is not None:
-        from torchvision.transforms.functional import center_crop
-
-        value = center_crop(value, list(center_crop_hw))
-    value = _convert_rgb_output(value)
-    return value.reshape(*leading_shape, *value.shape[-3:])
+    if "camera_intrinsic" in obs and (input_hw != (height, width) or top or left):
+        intrinsic = obs["camera_intrinsic"].reshape(-1, 3, 3).float()
+        affine = resize_image_transform(input_hw, (height, width), device=intrinsic.device)
+        affine[0, 2] -= left
+        affine[1, 2] -= top
+        obs["camera_intrinsic"] = (affine @ intrinsic).flatten(1)

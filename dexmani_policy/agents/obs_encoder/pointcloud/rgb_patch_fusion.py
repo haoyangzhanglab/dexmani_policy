@@ -29,12 +29,10 @@ def project_rgb_patches(
     if height % patch_size or width % patch_size:
         raise ValueError("RGB input height and width must be divisible by the encoder patch_size")
     patch_grid = (height // patch_size, width // patch_size)
-    intrinsics = obs["camera_intrinsic"]
-    extrinsics = obs["camera_extrinsic"]
     projection = project_to_image(
         points=points[..., :3] if sampling == "group_mean" else patches["xyz"],
-        intrinsics=intrinsics.unflatten(-1, (3, 3)) if intrinsics.ndim == 2 else intrinsics,
-        extrinsics=extrinsics.unflatten(-1, (3, 4)) if extrinsics.ndim == 2 else extrinsics,
+        intrinsics=obs["camera_intrinsic"].unflatten(-1, (3, 3)),
+        extrinsics=obs["camera_extrinsic"].unflatten(-1, (3, 4)),
         image_transform=image_transform,
         image_hw=(height, width),
     )

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -10,10 +10,7 @@ from dexmani_policy.common.config import (
     CALIBRATED_POINT_CLOUD_FIELDS,
     POINT_CLOUD_FIELDS,
 )
-from dexmani_policy.common.image_util import (
-    preprocess_rgb_train,
-    validate_rgb_preprocessing,
-)
+from dexmani_policy.common.image_util import preprocess_rgb
 from dexmani_policy.common.pytorch_util import dict_apply
 from dexmani_policy.datasets.episode_store import EpisodeStore
 from dexmani_policy.datasets.sampler import SequenceSampler
@@ -41,15 +38,12 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         max_train_episodes: int | None = None,
         augmentation_cfg: dict | None = None,
         action_key: str = "action",
-        rgb_preprocess_size: tuple[int, int] | None = None,
-        rgb_random_crop_size: tuple[int, int] | None = None,
-        rgb_color_aug: Callable | None = None,
+        rgb_preprocess_size: Sequence[int] | None = None,
+        rgb_random_crop_size: Sequence[int] | None = None,
+        rgb_color_aug: Callable[[torch.Tensor], torch.Tensor] | None = None,
         pc_dim: int | None = None,
     ) -> None:
         super().__init__()
-
-        if "rgb" in sensor_modalities:
-            validate_rgb_preprocessing(rgb_preprocess_size, rgb_random_crop_size, rgb_color_aug)
 
         self.action_key = action_key
         if pc_dim is not None and (type(pc_dim) is not int or pc_dim not in (3, 6)):
@@ -68,9 +62,6 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         self.sensor_modalities = sensor_modalities
         self.consumed_fields = self._build_fields()
         self.episode_store = EpisodeStore(zarr_path, keys=self.consumed_fields, pc_dim=pc_dim)
-        self._calibrated_point_cloud = CALIBRATED_POINT_CLOUD_FIELDS.issubset(sensor_modalities)
-        if self._calibrated_point_cloud and rgb_preprocess_size is not None:
-            raise ValueError("Pinhole RGB must retain its input resolution in Dataset; resize in ImageProcessor")
         self.build_augmentors(augmentation_cfg)
 
         self.train_mask, self.val_mask = split_episodes(
@@ -142,22 +133,17 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         for modality, augmentor in self.augmentors:
             if np.random.random() < augmentor.prob:
                 augmentor.augment(obs[modality])
-        if "rgb" in obs:
-            rgb = obs["rgb"]
-            if self.rgb_preprocess_size is not None:
-                rgb = preprocess_rgb_train(
-                    rgb, resize_hw=self.rgb_preprocess_size,
-                    random_crop_hw=self.rgb_random_crop_size, color_augmentation=self.rgb_color_aug,
-                )
-            else:
-                # Collation copies the windows into a batch; the CHW view is enough here.
-                rgb = rgb.transpose(0, 3, 1, 2)
-            obs["rgb"] = rgb
-
-        return dict_apply(data, torch.as_tensor)
+        data = dict_apply(data, torch.as_tensor)
+        if "rgb" in data["obs"]:
+            preprocess_rgb(
+                data["obs"], resize_hw=self.rgb_preprocess_size, crop_hw=self.rgb_random_crop_size,
+                training=True, color_augmentation=self.rgb_color_aug,
+            )
+        return data
 
     def build_augmentors(self, augmentation_cfg) -> None:
         self.augmentors: list[tuple[str, Augmentation]] = []
+        calibrated = CALIBRATED_POINT_CLOUD_FIELDS.issubset(self.sensor_modalities)
         augmentation = augmentation_cfg or {}
         for section, cls, key, modality in AUGMENTATION_SPECS:
             if modality not in self.sensor_modalities:
@@ -170,7 +156,7 @@ class DemonstrationDataset(torch.utils.data.Dataset):
                 continue
             if isinstance(augmentor, PointColorJitter) and (self.pc_dim or self.episode_store[modality].shape[-1]) < 6:
                 raise ValueError("Point color augmentation requires XYZRGB channels")
-            if self._calibrated_point_cloud and isinstance(augmentor, PointCoordinateNoise) and augmentor.noise_std > 0:
+            if calibrated and isinstance(augmentor, PointCoordinateNoise) and augmentor.noise_std > 0:
                 raise ValueError("Calibrated RGB/point clouds cannot use independent XYZ coordinate noise")
             self.augmentors.append((modality, augmentor))
 

@@ -87,7 +87,7 @@ class PointDropout(Augmentation):
         for frame in x:
             ratio = self.max_dropout_ratio * np.random.random()
             drop_mask = np.random.random(len(frame)) <= ratio
-            # If the replacement is the origin, keep one real point when all geometry would be dropped.
+            # If the replacement is the origin, retain one nonzero XYZ so the augmented frame remains usable.
             if not frame[0, :3].any() and not frame[~drop_mask, :3].any():
                 drop_mask[frame[:, :3].any(axis=1).argmax()] = False
             frame[drop_mask] = frame[0]
@@ -120,7 +120,7 @@ class StateNoise(Augmentation):
 
 
 class ImageAugmentation:
-    """Color jitter and grayscale on float32 observation windows in [0, 1]."""
+    """Apply color jitter and grayscale to a uint8 TCHW window with shared parameters."""
 
     def __init__(
         self,
@@ -137,19 +137,19 @@ class ImageAugmentation:
         if not (0 <= grayscale_prob <= 1 and 0 <= prob <= 1):
             raise ValueError("RGB augmentation probabilities must be finite in [0,1]")
         operations = []
-        if prob > 0:
-            if any((brightness, contrast, saturation, hue)):
-                operations.append(v2.ColorJitter(
-                    brightness=brightness, contrast=contrast, saturation=saturation, hue=hue,
-                ))
-            if grayscale_prob > 0:
-                operations.append(v2.RandomGrayscale(p=grayscale_prob))
-        self.transform = v2.Compose(operations) if operations else torch.nn.Identity()
-        if operations and 0 < prob < 1:
-            self.transform = v2.RandomApply([self.transform], p=prob)
+        if any((brightness, contrast, saturation, hue)):
+            operations.append(v2.ColorJitter(
+                brightness=brightness, contrast=contrast, saturation=saturation, hue=hue,
+            ))
+        if grayscale_prob > 0:
+            operations.append(v2.RandomGrayscale(p=grayscale_prob))
+        if operations and prob > 0:
+            operations = [v2.ToDtype(torch.float32, scale=True), *operations, v2.ToDtype(torch.uint8, scale=True)]
+            self.transform = v2.Compose(operations) if prob == 1 else v2.RandomApply(operations, p=prob)
+        else:
+            self.transform = torch.nn.Identity()
 
     def __call__(self, x: torch.Tensor) -> torch.Tensor:
-        # Transform decisions and color parameters are shared across the T-frame window.
         return self.transform(x)
 
 

@@ -12,7 +12,7 @@ from dexmani_policy.common.config import (
     InvalidObservationError,
     validate_observation_shape,
 )
-from dexmani_policy.common.image_util import rgb_preprocessing_kwargs
+from dexmani_policy.common.image_util import preprocess_rgb, rgb_preprocessing_kwargs
 
 if TYPE_CHECKING:
     import torch
@@ -159,8 +159,6 @@ def contiguous_numpy(value, dtype=None):
 def prepare_observations(observation, *, normalization_dims, n_obs_steps, rgb_preprocessing):
     import torch
 
-    from dexmani_policy.common.image_util import preprocess_rgb_eval
-
     tensors = {}
     for name, width in normalization_dims.items():
         if name == "action":
@@ -181,14 +179,15 @@ def prepare_observations(observation, *, normalization_dims, n_obs_steps, rgb_pr
         if name == "rgb":
             if value.dtype != np.uint8:
                 raise InvalidObservationError("RGB input requires dtype uint8")
-            tensor = preprocess_rgb_eval(contiguous_numpy(value), **rgb_preprocessing)
+            value = contiguous_numpy(value)
         else:
             value = contiguous_numpy(value, dtype=np.float32)
             if name not in POINT_CLOUD_FIELDS and not np.isfinite(value).all():
                 raise InvalidObservationError(f"Nonfinite policy observation: {name}")
-            tensor = torch.from_numpy(value)
-        tensors[name] = tensor.unsqueeze(0)
-    return tensors
+        tensors[name] = torch.from_numpy(value)
+    if "rgb" in tensors:
+        preprocess_rgb(tensors, **rgb_preprocessing)
+    return {name: tensor.unsqueeze(0) for name, tensor in tensors.items()}
 
 
 def predict_actions(agent, observation, *, rgb_preprocessing, inference_steps=None, generator=None, **kwargs):

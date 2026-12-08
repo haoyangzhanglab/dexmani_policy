@@ -75,7 +75,11 @@ Dataset 初始化时按 Zarr chunk 检查所选训练 episode 的浮点观测，
 
 策略 EMA 每次 optimizer update 后更新一次。checkpoint 的 `global_step` 是已完成的更新数，也是下一次 EMA 使用的零基索引。`update_after_step=0` 时前两次更新直接复制参数。
 
-三个点云字段 `point_cloud`、`hand_pointcloud` 和 `object_pointcloud` 共用逐帧输入约定。模型使用的通道都必须有限，且至少一个点的 XYZ 非零。允许原点和尾部零填充。在线评测在 episode 的 `failure_reason` 中记录无效观测。
+三个点云字段 `point_cloud`、`hand_pointcloud` 和 `object_pointcloud` 每帧均为固定点数的稠密 `[N,C]`。XYZ 使用各数据源的既定坐标系，单位为米。所有点均来自有效深度测量或模型表面采样。点数不足时由生产端重复有效点，hand/object 模板保留点的行序与对应关系。允许真实原点，禁止用零点填充。不符合约定的数据需从正确的生产端重新生成。空点云、整帧 XYZ 全零或模型使用的通道含非有限值均属于无效观测。在线评测在 episode 的 `failure_reason` 中记录无效观测。
+
+使用 RGB 标定时，`camera_intrinsic` 始终对应当前 RGB 的像素坐标，按行展平为 9 个数。Dataset 和部署端在 resize 和 crop 时同步更新内参，训练使用随机裁剪，部署使用中心裁剪，同一窗口内的各帧共用偏移。模型投影时再应用 backbone 的 resize 变换。
+
+RGB 的 resize 和 crop 均在 uint8 上执行。`dataset.rgb_color_aug` 指定的颜色增强函数接收和返回形状为 `[T,C,H,W]` 的 uint8 窗口。内置增强仅在训练时按概率选中窗口后转换为 float32。
 
 部署接口返回从窗口第 `n_obs_steps - 1` 行（零基）开始的 FP32 物理动作。启用 `center_rotvec` 时，每臂的旋转在拟合归一化前左乘 `Rx(π)`，部署解码时恢复到环境坐标系。R3D 启用 `use_aux_ee` 时训练目标为 19 维关节动作加 9 维辅助末端姿态，环境只接收 19 维关节动作。
 

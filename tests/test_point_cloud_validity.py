@@ -34,8 +34,8 @@ from dexmani_policy.training.data import fit_observation_normalizer
 @pytest.mark.parametrize("field", sorted(POINT_CLOUD_FIELDS))
 @pytest.mark.parametrize("convert", [np.asarray, torch.as_tensor])
 def test_frame_contract(field, convert):
-    clouds = np.zeros((2, 3, 5, 6), dtype=np.float32)
-    clouds[:, :, 1, 2] = -0.5  # Includes individual origins and a padded tail.
+    points = np.array([[0, 0, 0, 1, 0, 0], [0.1, 0, -0.5, 0, 1, 0]], dtype=np.float32)
+    clouds = np.tile(points[[0, 1, 1]], (2, 3, 1, 1))
     validate_point_cloud(field, convert(clouds))
     frame = clouds[1, 2]
     frame[:, :3] = 0
