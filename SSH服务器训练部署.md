@@ -32,7 +32,9 @@ ssh "$HOST" 'id -un && hostname'
 ```bash
 REPO=/home/zjuri/dexmani_policy
 DATA_ROOT=/data/project
-RUN="$DATA_ROOT/experiments/train/dp3/pick_apple_messy/run01"
+SEED=42
+LOCAL_RUN="experiments/train/dp3/pick_apple_messy/$(date +%Y-%m-%d_%H-%M-%S)_seed${SEED}"
+RUN="$DATA_ROOT/$LOCAL_RUN"
 PYTHON=/home/zjuri/miniconda3/envs/policy/bin/python
 
 printf -v REMOTE_DIRS '%q ' "$DATA_ROOT/robot_data" "$DATA_ROOT/data"
@@ -47,14 +49,14 @@ done
 
 ## 启动与日志
 
-新训练会同步一份源码快照，默认在远端 tmux 后台运行，产物写入 `RUN`。
+新训练会同步一份源码快照，默认在远端 tmux 后台运行，产物写入 `RUN`。`config.yaml` 中的 `remote_source` 指向这份快照，`code_revision` 记录上传前本地源码的 Git commit 和 dirty 状态。
 
 ```bash
 REMOTE=(--host "$HOST" --repo "$REPO" --data-root "$DATA_ROOT" \
   --run "$RUN" --python "$PYTHON" --gpu 0)
 
 bash scripts/remote/train_remote.sh "${REMOTE[@]}" -- \
-  dp3 task_name=pick_apple_messy training.seed=42
+  dp3 task_name=pick_apple_messy training.seed="$SEED"
 ```
 
 在 `--` 前加 `--dry-run` 可离线预览启动命令，加 `--fg` 可在 SSH 前台运行。`--gpu 0` 选择远端卡号，进程内用 `cuda:0` 访问所选 GPU。查看日志时，将 `LOG` 替换为脚本打印的路径。
@@ -82,7 +84,6 @@ bash scripts/remote/train_remote.sh "${REMOTE[@]}" --resume
 需要把总预算设为 150,000 次 optimizer updates 时，在命令末尾加 `-- --total-steps 150000`。续训从保存的步数开始使用新预算对应的学习率。训练退出后可取回结果，加 `--dry-run` 可预览，加 `--with-wandb` 可同时取回 W&B 数据。
 
 ```bash
-LOCAL_RUN=experiments/train/dp3/pick_apple_messy/run01
 bash scripts/remote/sync_down.sh --host "$HOST" \
   --remote-run "$RUN" --local-run "$LOCAL_RUN"
 ```

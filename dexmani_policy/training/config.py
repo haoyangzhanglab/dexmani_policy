@@ -1,8 +1,10 @@
+import os
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import hydra
-from omegaconf import open_dict
+from omegaconf import DictConfig, open_dict
 
 from dexmani_policy.common.config import positive_int
 
@@ -10,6 +12,27 @@ if TYPE_CHECKING:
     from dexmani_policy.agents.policies.base import Policy
 
 CONFIG_ROOT = Path(__file__).resolve().parents[1] / "configs"
+
+
+def record_code_revision(cfg: DictConfig, *, source_dir: Path = CONFIG_ROOT.parent.parent) -> None:
+    commit = os.environ.get("DEXMANI_POLICY_GIT_COMMIT")
+    dirty_value = os.environ.get("DEXMANI_POLICY_GIT_DIRTY")
+    if commit is None and dirty_value is None:
+        try:
+            commit = subprocess.check_output(
+                ["git", "rev-parse", "--verify", "HEAD"], cwd=source_dir, stderr=subprocess.DEVNULL, text=True,
+            ).strip()
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            dirty = None
+        else:
+            status = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=source_dir)
+            dirty = bool(status)
+    else:
+        if dirty_value not in (None, "", "true", "false"):
+            raise ValueError(f"Invalid DEXMANI_POLICY_GIT_DIRTY: {dirty_value!r}")
+        dirty = dirty_value == "true" if dirty_value else None
+    with open_dict(cfg):
+        cfg.code_revision = {"git_commit": commit or None, "git_dirty": dirty}
 
 
 def load_config(config, overrides=()):

@@ -26,10 +26,22 @@ python -m pip install -e . --no-deps
 
 ```bash
 RECIPE=dp3
-RUN=experiments/train/${RECIPE}/multi_grasp/run01
-bash scripts/training/train.sh "$RECIPE" task_name=multi_grasp hydra.run.dir="$RUN"
+SEED=42
+RUN=experiments/train/${RECIPE}/multi_grasp/$(date +%Y-%m-%d_%H-%M-%S)_seed${SEED}
+bash scripts/training/train.sh "$RECIPE" task_name=multi_grasp training.seed="$SEED" hydra.run.dir="$RUN"
 bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episodes 100
 ```
+
+每个主策略 Run 的产物如下。
+
+| 路径 | 内容 |
+|---|---|
+| `config.yaml` | 实际生效的实验配置、Git commit 和工作区是否有未提交修改 |
+| `metrics.jsonl` | 按训练步数记录的指标 |
+| `checkpoints/` | 策略权重及断点续训所需的训练状态 |
+| `eval/<eval_id>/` | 单次评测的 `result_details.json`，或多 Checkpoint 筛选的 `selection_result.json` 及各模型的评测结果 |
+
+`result_details.json` 的 `protocol` 记录 Runner、任务、动作表示、观测字段、环境参数和 RGB 预处理。用 `bash scripts/eval/eval_pipeline.sh --checkpoints <ckpt1> <ckpt2>` 筛选时，所有候选须使用相同的环境、策略架构、观测归一化方式和有效执行参数。默认用 25 个 Episode 筛选，再用独立种子测试胜者。
 
 新实验使用新的 `RUN` 目录。续训时运行 `python -m dexmani_policy.training.resume --run "$RUN"`。续训需要 checkpoint 中的 `rng_state`，在下一批数据读取前恢复主进程的 Python、NumPy 和 Torch CPU 随机状态。在 CUDA 上续训还会恢复对应设备的 CUDA RNG。训练数据增强按训练 seed、epoch 和绝对样本索引确定，结果与 worker 数量和预取顺序无关。硬件差异仍可能影响训练轨迹。仅评测或用已有策略权重初始化新实验时，无需训练 RNG。
 
@@ -39,9 +51,11 @@ bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episod
 
 ```bash
 RECIPE=flowmatch
+SEED=42
 bash scripts/utils/download_pretrained.sh dinov2
-RUN=experiments/train/${RECIPE}/water_plant/run01
-bash scripts/training/train.sh "$RECIPE" +eval=dexjoco_env task_name=water_plant hydra.run.dir="$RUN"
+RUN=experiments/train/${RECIPE}/water_plant/$(date +%Y-%m-%d_%H-%M-%S)_seed${SEED}
+bash scripts/training/train.sh "$RECIPE" +eval=dexjoco_env task_name=water_plant \
+  training.seed="$SEED" hydra.run.dir="$RUN"
 bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate --checkpoint "$RUN/checkpoints/latest.pt"
 ```
 

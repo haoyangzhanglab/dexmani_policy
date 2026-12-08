@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 import torch
 import zarr
+from omegaconf import OmegaConf
 
 from dexmani_policy.agents.hand_prior.codebook import load_codebook
 from dexmani_policy.agents.hand_prior.vqvae import (
@@ -128,6 +129,7 @@ def test_pretraining_export_and_load(make_store, tmp_path, recipe):
     out = tmp_path / "vq"
     cfg = tiny_pretraining_config(make_store, out, recipe)
     train(cfg)
+    assert set(OmegaConf.load(out / "config.yaml").code_revision) == {"git_commit", "git_dirty"}
     epochs = [json.loads(line) for line in (out / "metrics.jsonl").read_text().splitlines()]
     assert len(epochs) == 2
     for epoch in epochs:

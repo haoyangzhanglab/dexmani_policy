@@ -17,9 +17,13 @@ from dexmani_policy.evaluation.metrics import summarize_episodes
 from dexmani_policy.evaluation.seeds import episode_seeds
 
 
-def resolve_rollout_options(cfg, *, action_steps, skip_intermediate_observations, video, randomize=None):
-    runner_class = get_class(cfg["env_runner"]["_target_"])
-    env_kwargs = dict(cfg["env_runner"].get("env_kwargs") or {})
+def resolve_rollout_options(
+    cfg: dict, *, action_steps: int | None, skip_intermediate_observations: bool, video: bool,
+    randomize: bool | None = None, env_rebuild_interval: int | None = None,
+) -> tuple[type, int, dict]:
+    options = dict(cfg["env_runner"])
+    runner_class = get_class(options.pop("_target_"))
+    env_kwargs = dict(options.get("env_kwargs") or {})
     action_key = cfg["action_key"]
     if runner_class is SimRunner and action_key == "action_rotvec":
         raise ValueError("The built-in SimRunner does not support action_rotvec; use a compatible custom runner")
@@ -29,15 +33,32 @@ def resolve_rollout_options(cfg, *, action_steps, skip_intermediate_observations
         env_kwargs.setdefault("randomize", cfg["training_data"]["train_group"] == "rand_full")
         if randomize is not None:
             env_kwargs["randomize"] = randomize
+        options["data_processing"] = cfg["data_processing"]
     elif randomize is not None:
         raise ValueError("--randomize/--no-randomize requires a DexJoCo runner")
+    if runner_class is DexJoCoRunner and options.pop("skip_intermediate_observations", False):
+        skip_intermediate_observations = True
     if skip_intermediate_observations and (runner_class is not SimRunner or video):
         raise ValueError("--skip-intermediate-observations requires the built-in SimRunner and video=False")
+    if runner_class is SimRunner:
+        options["skip_intermediate_observations"] = skip_intermediate_observations
+    if env_rebuild_interval is not None:
+        if not issubclass(runner_class, SimRunner):
+            raise ValueError("--env-rebuild-interval requires a SimRunner")
+        options["env_rebuild_interval"] = env_rebuild_interval
+    elif runner_class in (SimRunner, DexJoCoRunner) and options.get("env_rebuild_interval") is None:
+        options["env_rebuild_interval"] = runner_class.default_env_rebuild_interval
     agent = cfg["agent"]
     steps = resolve_action_steps(
         action_steps, n_action_steps=agent["n_action_steps"], future_steps=agent["horizon"] - agent["n_obs_steps"] + 1,
     )
-    return runner_class, steps, env_kwargs
+    fields = [key for key in cfg["normalization_dims"] if key != "action"]
+    options.update(
+        env_kwargs=env_kwargs, control_dt_s=cfg["control_dt_s"], n_obs_steps=agent["n_obs_steps"],
+        sensor_modalities=fields,
+        rgb_preprocessing=rgb_preprocessing_kwargs(cfg["dataset"]) if "rgb" in fields else {},
+    )
+    return runner_class, steps, options
 
 
 def create_run_directory(root, directory=None):
@@ -65,20 +86,14 @@ def evaluate_policy(checkpoint, *, weights=None, inference_steps=None, action_st
     )
     global_step = loaded.global_step
     del loaded
-    runner_class, action_steps, env_kwargs = resolve_rollout_options(
+    runner_class, action_steps, options = resolve_rollout_options(
         cfg, action_steps=action_steps, skip_intermediate_observations=skip_intermediate_observations,
-        video=video, randomize=randomize,
+        video=video, randomize=randomize, env_rebuild_interval=env_rebuild_interval,
     )
-    seed, seeds, _ = episode_seeds(runner_class, cfg["env_runner"]["task_name"], seed, episodes, seeds=seeds)
-    if env_rebuild_interval is not None and not issubclass(runner_class, SimRunner):
-        raise ValueError("--env-rebuild-interval requires a SimRunner")
+    seed, seeds, _ = episode_seeds(runner_class, options["task_name"], seed, episodes, seeds=seeds)
     directory = create_run_directory(checkpoint.parent.parent / "eval", output_dir)
     path = directory / "result_details.json"
-    options = {key: value for key, value in cfg["env_runner"].items() if key != "_target_"}
-    if env_rebuild_interval is not None:
-        options["env_rebuild_interval"] = env_rebuild_interval
-    options["env_kwargs"] = env_kwargs
-    render_mode = env_kwargs.get("render_mode")
+    render_mode = options["env_kwargs"].get("render_mode")
     if render_mode == "human" and not os.environ.get("DISPLAY"):
         raise RuntimeError("Viewer requires an X11/XWayland DISPLAY")
     set_seed(seed)
@@ -87,23 +102,17 @@ def evaluate_policy(checkpoint, *, weights=None, inference_steps=None, action_st
     torch.set_float32_matmul_precision("highest")
     agent = restore_policy(cfg, state_dict, device)
     del state_dict
-    fields = [key for key in agent.normalization_dims if key != "action"]
-    options.update(
-        control_dt_s=cfg["control_dt_s"],
-        n_obs_steps=agent.n_obs_steps,
-        sensor_modalities=fields,
-        rgb_preprocessing=rgb_preprocessing_kwargs(cfg["dataset"]) if "rgb" in fields else {},
-    )
-    if issubclass(runner_class, DexJoCoRunner):
-        options["data_processing"] = cfg["data_processing"]
-    elif runner_class is SimRunner:
-        options["skip_intermediate_observations"] = skip_intermediate_observations
     runner = runner_class(**options)
     record = dict(checkpoint=os.path.relpath(checkpoint, path.parent), global_step=global_step, weights=weights,
                   control_dt_s=cfg["control_dt_s"],
                   inference_steps=inference_steps, action_steps=action_steps, seeds=seeds,
-                  seed=seed, device=str(device), video=video, skip_intermediate_observations=skip_intermediate_observations,
+                  seed=seed, device=str(device), video=video,
+                  skip_intermediate_observations=options.get("skip_intermediate_observations", False),
                   episodes=[], statistics=None, completed=False, **agent.inference_metadata)
+    record["protocol"] = {
+        "runner": cfg["env_runner"]["_target_"], "action_key": cfg["action_key"],
+        **{key: options[key] for key in ("task_name", "sensor_modalities", "env_kwargs", "rgb_preprocessing")},
+    }
     if isinstance(runner, SimRunner):
         record["env_rebuild_interval"] = runner.env_rebuild_interval
     write_json(path, record)

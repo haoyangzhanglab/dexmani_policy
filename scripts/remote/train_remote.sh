@@ -39,6 +39,15 @@ else
     SOURCE="${REPO%/}/outputs/remote_sources/$SESSION"
     CONFIG="${1:?Specify one fresh method config}"
     shift
+    source_root="$SCRIPT_DIR/../.."
+    git_commit="$(git -C "$source_root" rev-parse --verify HEAD 2>/dev/null)" || git_commit=""
+    git_dirty=""
+    if [[ -n "$git_commit" ]]; then
+        status="$(git -C "$source_root" status --porcelain --untracked-files=normal)"
+        git_dirty=false
+        if [[ -n "$status" ]]; then git_dirty=true; fi
+    fi
+    COMMAND+=("DEXMANI_POLICY_GIT_COMMIT=$git_commit" "DEXMANI_POLICY_GIT_DIRTY=$git_dirty")
     run_value="${RUN//\\/\\\\}"
     run_value="${run_value//\"/\\\"}"
     COMMAND+=("DEXMANI_POLICY_REMOTE_SOURCE=$HOST:$SOURCE" "$PYTHON" -u -m dexmani_policy.train "--config-name=$CONFIG" "$@" "hydra.run.dir=\"$run_value\"" training.device=cuda:0

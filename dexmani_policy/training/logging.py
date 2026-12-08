@@ -9,10 +9,13 @@ import torch
 from omegaconf import OmegaConf
 
 from dexmani_policy.common.io_util import atomic_path, cleanup_on_exit
+from dexmani_policy.training.config import record_code_revision
 
 
 class ExperimentLogger:
     def __init__(self, cfg, *, resume_step: int | None = None):
+        if resume_step is None:
+            record_code_revision(cfg)
         workspace = cfg.workspace
         self.output_dir = Path(workspace.output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)

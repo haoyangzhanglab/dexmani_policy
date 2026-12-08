@@ -74,18 +74,24 @@ def trained_run(tmp_path, make_store):
     ])
     zarr.open_group(str(path), mode="a").attrs.update(task_name=cfg.task_name, action_space="joint", dt=0.1)
     trainer = build_trainer(assemble_policy_config(cfg))
+    assert trainer.ema_updater is not None
     with patch.object(trainer.ema_updater, "step", wraps=trainer.ema_updater.step) as updates:
         run_trainer(trainer)
     assert updates.call_args_list == [call(index) for index in range(5)]
     return trainer.checkpoint_dir
 
 
-def test_resume_matches_uninterrupted_updates(tmp_path, trained_run):
+def test_resume_matches_uninterrupted_updates(tmp_path, trained_run, monkeypatch):
     run = tmp_path / "resumed"
     checkpoints = run / "checkpoints"
     checkpoints.mkdir(parents=True)
     copyfile(trained_run / "step_00000002.pt", checkpoints / "latest.pt")
+    revision = OmegaConf.load(trained_run.parent / "config.yaml").code_revision
+    assert load_checkpoint(checkpoints / "latest.pt").effective_config["code_revision"] == revision
+    monkeypatch.setenv("DEXMANI_POLICY_GIT_COMMIT", "b" * 40)
+    monkeypatch.setenv("DEXMANI_POLICY_GIT_DIRTY", "false")
     trainer = prepare_resume(run, num_workers=2)
+    assert OmegaConf.load(run / "config.yaml").code_revision == revision
     assert trainer.global_step == 2 < trainer.updates_per_epoch
     # Initialization (including compiler setup) may draw random numbers after building the trainer.
     with patch.object(trainer, "compile_models", side_effect=lambda: set_seed(91)):
@@ -93,15 +99,17 @@ def test_resume_matches_uninterrupted_updates(tmp_path, trained_run):
     for step in range(3, 6):
         name = f"step_{step:08d}.pt"
         actual, expected = load_checkpoint(checkpoints / name), load_checkpoint(trained_run / name)
+        assert actual.effective_config["code_revision"] == revision
         assert actual.global_step == expected.global_step == step
         for field in ("model_state", "ema_model_state"):
             torch.testing.assert_close(getattr(actual, field), getattr(expected, field), rtol=0, atol=0)
         torch.testing.assert_close(actual.optimizer_state["state"], expected.optimizer_state["state"], rtol=0, atol=0)
         assert actual.optimizer_state["param_groups"] == expected.optimizer_state["param_groups"]
         assert actual.scheduler_state == expected.scheduler_state
-        assert torch.equal(actual.rng_state["torch"], expected.rng_state["torch"])
+        actual_rng, expected_rng = actual.require_rng_state("cpu"), expected.require_rng_state("cpu")
+        assert torch.equal(actual_rng["torch"], expected_rng["torch"])
         for key in ("python", "numpy"):
-            assert actual.rng_state[key] == expected.rng_state[key]
+            assert actual_rng[key] == expected_rng[key]
 
 
 def test_missing_rng_rejects_resume_and_allows_weight_initialization(tmp_path, trained_run):
@@ -163,5 +171,6 @@ def test_observation_pretrain_resume(tmp_path, make_store):
     afro.main(["--resume-from", str(resumed), "--no-wandb"])
     expected, actual = [load_checkpoint(run / "checkpoints/latest.pt") for run in (reference, resumed)]
     assert actual.global_step == expected.global_step == 2
+    assert actual.effective_config["code_revision"] == OmegaConf.load(resumed / "config.yaml").code_revision
     torch.testing.assert_close(actual.model_state, expected.model_state, rtol=0, atol=0)
-    assert torch.equal(actual.rng_state["torch"], expected.rng_state["torch"])
+    assert torch.equal(actual.require_rng_state("cpu")["torch"], expected.require_rng_state("cpu")["torch"])
