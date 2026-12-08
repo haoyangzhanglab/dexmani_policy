@@ -1,25 +1,30 @@
-import math
+from statistics import mean, stdev
 
 
 def summarize_episodes(episodes):
     count = len(episodes)
-    successes = sum(row["success"] for row in episodes)
-    steps = [row["steps"] for row in episodes if row["success"] and row["steps"] is not None]
+    steps = [row["steps"] for row in episodes if row["success"]]
     return {
-        "success_rate": successes / count,
+        "success_rate": len(steps) / count,
         "avg_steps": sum(steps) / len(steps) if steps else None,
         "avg_steps_all": sum(row["total_steps"] for row in episodes) / count,
-        "n_success": successes,
+        "n_success": len(steps),
         "n_episodes": count,
-        "wilson_95": wilson_interval(successes, count),
     }
 
 
-def wilson_interval(successes, n):
-    """95% binomial Wilson interval; not training-seed uncertainty."""
-    z = 1.959963984540054
-    p = successes / n
-    denominator = 1 + z * z / n
-    center = (p + z * z / (2 * n)) / denominator
-    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denominator
-    return [max(0.0, center - half), min(1.0, center + half)]
+def summarize_seed_results(seed_results):
+    stats = [group["statistics"] for group in seed_results]
+    rates = [row["success_rate"] for row in stats]
+    successes = sum(row["n_success"] for row in stats)
+    episodes = sum(row["n_episodes"] for row in stats)
+    success_steps = sum(row["avg_steps"] * row["n_success"] for row in stats if row["n_success"])
+    return {
+        "success_rate_mean": mean(rates),
+        "success_rate_std": stdev(rates) if len(rates) > 1 else None,
+        "n_seeds": len(rates),
+        "n_success": successes,
+        "n_episodes": episodes,
+        "avg_steps": success_steps / successes if successes else None,
+        "avg_steps_all": sum(row["avg_steps_all"] * row["n_episodes"] for row in stats) / episodes,
+    }

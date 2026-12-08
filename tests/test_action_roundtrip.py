@@ -10,8 +10,7 @@ from dexmani_policy.agents.policies.r3d import R3D
 from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
 from dexmani_policy.datasets.demonstration import DemonstrationDataset
 from dexmani_policy.datasets.variants.r3d import R3DDataset
-from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
-from dexmani_policy.env_runner.sim_runner import SimRunner
+from dexmani_policy.env_runner.sim_runner import EpisodeRunner
 from dexmani_policy.training.initialization import initialize_policy
 
 
@@ -67,6 +66,8 @@ def action_case(request, make_store):
 
     path = make_store([steps], **fields)
     options = {"sensor_modalities": ["joint_state", "point_cloud"], "action_key": key, "horizon": steps, "obs_horizon": 2}
+    dataset: DemonstrationDataset
+    policy: DP3 | R3D
     if auxiliary:
         dataset = R3DDataset(path, **options, use_aux_ee=True)
         policy = R3D(
@@ -121,13 +122,12 @@ def test_deployed_action_chunk_reaches_environment(action_case):
             done = self.action_cnt == len(controls) - 1
             return observation, 0.0, done, False, {"success": done, "success_condition": done}
 
-    args = ("test", 2, dataset.sensor_modalities, {}, 0.1)
-    runner = DexJoCoRunner(*args, data_processing={}) if dataset.action_key == "action_rotvec" else SimRunner(*args)
+    runner = EpisodeRunner("test", agent=policy, inference_steps=2, action_steps=None, rgb_preprocessing={}, control_dt_s=0.1)
     with (
         patch.object(policy.obs_encoder, "forward", return_value=torch.zeros(1, 1, 8)),
         patch.object(policy.action_decoder, "predict_action", return_value=prediction) as decoder,
     ):
-        runner._run_episode(policy, FakeEnv(), 7, action_steps=policy.n_action_steps, initial_observation=observation)
+        runner._run_episode(FakeEnv(), observation, episode_seed=None if dataset.action_key == "action_rotvec" else 7)
     decoder.assert_called_once()
     assert decoder.call_args.args[1] == prediction.shape
     assert all(isinstance(action, np.ndarray) and action.dtype == np.float32 for action in received)

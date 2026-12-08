@@ -1,3 +1,4 @@
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -188,20 +189,23 @@ def test_online_policy_and_deployment(field):
 
 def test_rollout_records_invalid_episode_and_continues(monkeypatch):
     class SensorEnv:
-        def reset(self, *, seed):
-            self.seed, self.action_cnt = seed, 0
+        index = 0
+
+        def reset(self):
+            self.index += 1
+            self.action_cnt = 0
             obs = {"point_cloud": np.ones((4, 3), dtype="f4"), "joint_state": np.ones(19, dtype="f4")}
-            if seed == 1:
+            if self.index == 1:
                 obs["point_cloud"][:] = 0
-            elif seed == 2:
+            elif self.index == 2:
                 del obs["point_cloud"]
-            elif seed == 3:
+            elif self.index == 3:
                 obs["joint_state"][0] = np.nan
             return obs, {}
 
         def step(self, action):
             self.action_cnt += 1
-            if self.seed == 4:
+            if self.index == 4:
                 # A changed point count cannot be stacked with the previous frame.
                 return {"point_cloud": np.ones((2, 3)), "joint_state": np.ones(19)}, 0, False, False, {"success_condition": False}
             assert np.isfinite(action).all()
@@ -210,17 +214,18 @@ def test_rollout_records_invalid_episode_and_continues(monkeypatch):
         def close(self):
             pass
 
-    runner = DexJoCoRunner("test", 2, ["point_cloud", "joint_state"], {}, 0.1, data_processing={})
-    monkeypatch.setattr(runner, "make_env", lambda **kwargs: SensorEnv())
     policy = DP3(
         horizon=4, n_obs_steps=2, n_action_steps=1, action_dim=19, encoder_type="dp3", pc_dim=3,
         pc_out_dim=8, state_dim=19, state_key="joint_state", num_points=4, state_out_dim=4,
         diffusion_step_embed_dim=8, down_dims=(8,), n_groups=2, num_inference_steps=2,
     ).eval()
     policy.configure_normalizer({"point_cloud": 3, "joint_state": 19, "action": 19}, {"action": (19,)})
-    seeds = [1, 2, 3, 4, 5]
-    episodes = list(runner.run(policy, seeds=seeds, inference_steps=2, action_steps=1))
-    assert [ep["seed"] for ep in episodes] == seeds
+    runner = DexJoCoRunner("test", agent=policy, inference_steps=2, action_steps=1, rgb_preprocessing={},
+                          control_dt_s=0.1, data_processing={})
+    monkeypatch.setitem(sys.modules, "dexjoco.policy_env", SimpleNamespace(DexJoCoEnv=lambda *args, **kwargs: SensorEnv()))
+    monkeypatch.setattr(runner, "_validate_env", lambda env: None)
+    episodes = list(runner.run(eval_seed=0, episodes_per_seed=5))
+    assert [ep["episode_index"] for ep in episodes] == list(range(5))
     assert [ep["total_steps"] for ep in episodes] == [0, 0, 0, 1, 1]
     assert [ep["success"] for ep in episodes] == [False, False, False, False, True]
     for episode, reason in zip(episodes, ["all XYZ are zero", "Missing", "Nonfinite", "rectangular"]):

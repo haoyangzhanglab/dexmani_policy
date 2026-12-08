@@ -50,7 +50,7 @@ training:
     gradient_accumulation_steps: 1
 
 eval:
-  use_ema: ${training.use_ema}
+  use_ema: ${training.use_ema}  # 部署接口 load_policy() 的默认权重选项。
 
 workspace:
   output_dir: ${hydra:runtime.output_dir}

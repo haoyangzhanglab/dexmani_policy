@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
-CDPATH= cd -- "$(dirname -- "$0")/../.." || exit
+repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd) || exit
+export PYTHONPATH="$repo_root${PYTHONPATH:+:$PYTHONPATH}"
+export MUJOCO_GL="${MUJOCO_GL:-egl}"
 exec conda run --no-capture-output -n policy \
-    python -m dexmani_policy.evaluate "$@"
+    python -u -m dexmani_policy.evaluate "$@"

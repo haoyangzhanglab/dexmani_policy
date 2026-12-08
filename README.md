@@ -29,7 +29,6 @@ RECIPE=dp3
 SEED=42
 RUN=experiments/train/${RECIPE}/multi_grasp/$(date +%Y-%m-%d_%H-%M-%S)_seed${SEED}
 bash scripts/training/train.sh "$RECIPE" task_name=multi_grasp training.seed="$SEED" hydra.run.dir="$RUN"
-bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episodes 100
 ```
 
 每个主策略 Run 的产物如下。
@@ -39,11 +38,7 @@ bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episod
 | `config.yaml` | 实际生效的实验配置。`code_revision` 保存新建 Run 时的 Git commit 和工作区 dirty 状态，续训沿用 Checkpoint 中的记录 |
 | `metrics.jsonl` | 按训练步数记录的指标 |
 | `checkpoints/` | 策略权重及断点续训所需的训练状态 |
-| `eval/<eval_id>/` | 单次评测的 `result_details.json`，或多 Checkpoint 筛选的 `selection_result.json` 及各模型的评测结果 |
-
-`result_details.json` 的 `protocol` 记录 Runner、任务、动作表示、观测字段、环境参数和 RGB 预处理。用 `bash scripts/eval/eval_pipeline.sh --checkpoints <ckpt1> <ckpt2>` 筛选时，所有候选须使用相同的环境、策略架构、观测归一化方式和有效执行参数。默认用 25 个 Episode 筛选，再用独立种子测试胜者。
-
-内置 SimRunner 可通过训练配置覆盖 `+env_runner.skip_intermediate_observations=true` 跳过动作块中的中间观测。单模型评测和多模型筛选均可用 `--skip-intermediate-observations` 开启，或用 `--no-skip-intermediate-observations` 关闭。录制视频时须关闭跳帧。
+| `eval/<eval_id>/` | 本次评测的 `result_details.json`，开启录像时另有 `videos/seed_<eval_seed>/` |
 
 新实验使用新的 `RUN` 目录。续训时运行 `python -m dexmani_policy.training.resume --run "$RUN"`。续训需要 checkpoint 中的 `rng_state`，在下一批数据读取前恢复主进程的 Python、NumPy 和 Torch CPU 随机状态。在 CUDA 上续训还会恢复对应设备的 CUDA RNG。训练数据增强按训练 seed、epoch 和绝对样本索引确定，结果与 worker 数量和预取顺序无关。硬件差异仍可能影响训练轨迹。仅评测或用已有策略权重初始化新实验时，无需训练 RNG。
 
@@ -58,8 +53,33 @@ bash scripts/utils/download_pretrained.sh dinov2
 RUN=experiments/train/${RECIPE}/water_plant/$(date +%Y-%m-%d_%H-%M-%S)_seed${SEED}
 bash scripts/training/train.sh "$RECIPE" +eval=dexjoco_env task_name=water_plant \
   training.seed="$SEED" hydra.run.dir="$RUN"
-bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate --checkpoint "$RUN/checkpoints/latest.pt"
 ```
+
+### 固定协议评测
+
+在仓库根目录运行，两种仿真共用同一入口。
+
+```bash
+# 正式评测
+bash scripts/eval/evaluate.sh "$RUN"
+
+# 指定历史 checkpoint 和 raw 权重
+bash scripts/eval/evaluate.sh "$RUN" \
+    --checkpoint checkpoints/step_00050000.pt \
+    --weights raw
+
+# 快速调试
+bash scripts/eval/evaluate.sh "$RUN" --eval-seeds 0 --episodes-per-seed 2
+```
+
+默认解析 `$RUN/checkpoints/latest.pt` 的符号链接。`run_dir` 和 `--output-dir` 的相对路径从命令执行目录解析，`--checkpoint` 的相对路径从 Run 目录解析，也可使用绝对路径。仿真评测默认选择 EMA，缺少 EMA 时需显式选择 `--weights raw`。部署接口 `load_policy()` 省略权重选项时沿用 checkpoint 的 `eval.use_ema`。默认设备为 `cuda:0`，推理步数和动作步数沿用 checkpoint，可用 `--device`、`--inference-steps` 和 `--action-steps` 覆盖。
+
+正式协议依次评测 Seed 0、1、2，每组 50 个 Episode，共 150 个。主指标是三个组各自成功率的 **Mean ± Std**，Std 使用样本标准差（`ddof=1`）。终端显示百分比，JSON 保存 0～1 的成功率。单组调试时标准差为 `null`。
+
+- **DexManiSim** 按给定的评测 Seed 顺序，从任务的固定种子池中确定性地无放回抽取各组。比较不同策略时应保持 Seed 顺序和每组回合数一致。每回合以实际的 `episode_seed` 重置环境并初始化独立 Torch Generator。可用 `--env-rebuild-interval` 调整组内重建间隔。内置 SimRunner 支持通过 `+env_runner.skip_intermediate_observations=true` 配置跳过中间观测，或通过 `--skip-intermediate-observations` 和 `--no-skip-intermediate-observations` 覆盖。录像时须关闭跳帧。
+- **DexJoCo** 为每个 `eval_seed` 新建一个环境，并在建环境前初始化 Python、NumPy 和 Torch 的随机流。组内连续 reset 并执行策略，结果用从 0 开始的 `episode_index` 标识回合。该组结束后关闭环境，再开始下一组。视觉随机化可用 `--randomize` 和 `--no-randomize` 切换。
+
+结果默认写入 `$RUN/eval/<eval_id>/result_details.json`，可用 `--output-dir` 指定空目录。文件逐回合更新，含实际 checkpoint、权重、评测协议和各组的完整回合记录。`completed=true` 表示所有组均已按指定数量结束。`avg_steps` 统计成功回合首次达到成功条件的平均步数，`avg_steps_all` 统计全部回合的平均执行步数。视频默认关闭，追加 `--video` 即可按 Seed 保存。
 
 ## 策略配置
 

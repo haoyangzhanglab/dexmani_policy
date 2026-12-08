@@ -1,4 +1,8 @@
-from dexmani_policy.env_runner.sim_runner import SimRunner
+from pathlib import Path
+
+from dexmani_policy.common.io_util import cleanup_on_exit
+from dexmani_policy.common.pytorch_util import set_seed
+from dexmani_policy.env_runner.sim_runner import EpisodeRunner
 
 
 def observation_processing(data_processing, sensor_modalities):
@@ -11,23 +15,31 @@ def observation_processing(data_processing, sensor_modalities):
     return {key: data_processing[key] for key in sorted(fields)}
 
 
-class DexJoCoRunner(SimRunner):
-    default_env_rebuild_interval = 0
-    # LeRobot seeds Torch once for the run. Environment reset seeds advance independently.
-    seed_action_noise_per_episode = False
+class DexJoCoRunner(EpisodeRunner):
+    env_rebuild_interval = 0
 
-    def __init__(self, *args, data_processing, **kwargs):
+    def __init__(self, *args, data_processing, env_rebuild_interval=0, **kwargs):
         super().__init__(*args, **kwargs)
+        if env_rebuild_interval not in (None, 0):
+            raise ValueError("DexJoCo uses one environment per eval_seed and requires env_rebuild_interval=0")
+        if self.skip_intermediate_observations:
+            raise ValueError("--skip-intermediate-observations requires DexManiSim")
         self.data_processing = data_processing
 
-    def _make_env(self, *, record_video: bool):
+    def run(self, *, eval_seed: int, episodes_per_seed: int, video_save_dir: Path | None = None):
         from dexjoco.policy_env import DexJoCoEnv
 
-        return DexJoCoEnv(
+        set_seed(eval_seed)
+        env = DexJoCoEnv(
             self.task_name, sensor_modalities=self.sensor_modalities,
-            action_format="rotvec",
-            record_video=record_video, **self.env_kwargs,
+            action_format="rotvec", seed=eval_seed,
+            record_video=video_save_dir is not None, **self.env_kwargs,
         )
+        with cleanup_on_exit(env.close):
+            self._validate_env(env)
+            for index in range(episodes_per_seed):
+                observation, _ = env.reset()
+                yield self._episode_result(env, observation, eval_seed=eval_seed, index=index, video_save_dir=video_save_dir)
 
     def _validate_env(self, env):
         from dexjoco.policy_env import SIMULATOR_REVISION
@@ -42,5 +54,5 @@ class DexJoCoRunner(SimRunner):
             "randomize_dynamics": env.unwrapped.randomize_dynamics,
             "camera": env.camera, "sensor_modalities": self.sensor_modalities,
             "observation_processing": self.data_processing,
-            "action_format": env.unwrapped.action_format, "policy_rng": "seed_once_per_run",
+            "action_format": env.unwrapped.action_format, "policy_rng": "seed_once_per_eval_seed",
         }

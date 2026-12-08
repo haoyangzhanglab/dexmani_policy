@@ -93,12 +93,13 @@ E8 的 100 个不完整未来标签只屏蔽触觉损失，动作损失仍使用
 
 普通基线与 E8 均已保留 50k 检查点。E8 另导出只含普通策略主干和归一化状态的评测权重。导出前后 raw 和 EMA 的 263 个主干状态张量分别逐值一致。在当前仓库用原版 GPU 评测入口重放独立集前 4 个场景，成功标记和步数均与原记录一致。[普通基线权重][base-ckpt] · [E8 完整训练权重][e8-full] · [E8 普通入口评测权重][e8-export] · [导出校验][export-check] · [4 回合重放][smoke]
 
-在仓库根目录、`policy` 环境下执行以下命令可复测 E8 的原 100 个场景。复测独立集时，用协议中的 `confirmation_seeds` 作为 `--seeds` 参数替换 `--episodes 100`。实验时策略工作区基于 `1daab1c`，`dexmani_sim` 为 `01669fc`，`dexjoco` 为 `53356f2`。精确代码快照、训练参数和评测场景均已归档。[源码哈希][hashes] · [实验协议][protocol]
+复测历史结果时，请使用归档源码和协议中的原始场景清单（独立集见 `confirmation_seeds`）。实验时策略工作区基于 `1daab1c`，`dexmani_sim` 为 `01669fc`，`dexjoco` 为 `53356f2`。[源码哈希][hashes] · [实验协议][protocol]
+
+用当前仓库的固定多 Seed 协议评测同一 E8 权重时，运行以下命令。
 
 ```bash
 study=experiments/train/hand_query_foresight/pour/ablation_seed42_100demos_50k_20261207
-python -m dexmani_policy.evaluate --checkpoint "$study/E8_contact_inference_50k.pt" \
-  --weights ema --seed 42 --episodes 100
+bash scripts/eval/evaluate.sh "$study/E8_contact" --checkpoint ../E8_contact_inference_50k.pt
 ```
 
 [fresh-verify]: experiments/train/hand_query/pour/seed42_100demos_50k_current_default_20261206/verification.json
