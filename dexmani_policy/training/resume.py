@@ -1,4 +1,9 @@
-"""Resume latest.pt with optional execution settings and a new total step budget."""
+"""Resume latest.pt with optional execution settings and a new total step budget.
+
+Resume restores the sampler position and main-process Python, NumPy, Torch CPU
+and training-device CUDA RNGs from the checkpoint.
+Worker randomness, prefetched batches and hardware differences can affect the trajectory.
+"""
 
 import argparse
 from pathlib import Path

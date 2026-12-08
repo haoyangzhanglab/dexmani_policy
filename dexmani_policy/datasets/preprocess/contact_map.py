@@ -105,6 +105,7 @@ def generate(zarr_path, output=None, num_workers=1, *, device="cpu"):
                 for key, columns in fields.items():
                     values = buffer.read_chunk(key, start, stop, columns=columns)
                     if columns is not None:
+                        buffer.validate_chunk(key, start, values, columns=columns)
                         points[key] = values
                     outputs[key][start:stop] = values
                 objects, hand = points["object_pointcloud"], points["hand_pointcloud"]

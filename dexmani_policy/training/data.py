@@ -11,7 +11,6 @@ from dexmani_policy.common.config import (
 )
 from dexmani_policy.common.normalizer import FieldNormalizer, LinearNormalizer
 from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
-from dexmani_policy.datasets.episode_store import check_finite
 from dexmani_policy.env_runner.dexjoco_runner import observation_processing
 
 
@@ -62,7 +61,7 @@ def fit_observation_normalizer(
 def iter_validated_actions(dataset):
     store, key = dataset.episode_store, dataset.action_key
     for start, values in store.iter_chunks(key, episode_mask=dataset.train_mask):
-        check_finite(store, key, start, values)
+        store.validate_chunk(key, start, values)
         yield values
 
 
@@ -159,6 +158,8 @@ def build_train_loader(cfg, dataset):
         options["persistent_workers"] = False
         options.pop("prefetch_factor", None)
     sampler = EpochWindowSampler(len(dataset), seed=cfg.training.seed, shuffle=options.pop("shuffle", False))
+    # Creating an iterator draws a worker base seed, even with num_workers=0.
+    options.setdefault("generator", torch.Generator().manual_seed(cfg.training.seed))
     loader = DataLoader(dataset, sampler=sampler, **options)
     if len(loader) == 0:
         raise ValueError(

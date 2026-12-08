@@ -8,7 +8,7 @@ from diffusers.schedulers.scheduling_ddim import DDIMScheduler
 
 from dexmani_policy.agents.obs_encoder.xhand_tactile import XHandForceEncoder
 from dexmani_policy.agents.policies.adaptac import AdapTac
-from dexmani_policy.common.config import TACTILE_FEATURE_SHAPES
+from dexmani_policy.common.config import TACTILE_FEATURE_SHAPES, InvalidObservationError
 from dexmani_policy.datasets.variants.tactile import AdapTacDataset
 from dexmani_policy.deployment import PolicyRuntime
 from dexmani_policy.training.optimization import backward_microbatches
@@ -41,6 +41,28 @@ def test_episode_force_alignment(make_store, pad_before, field):
         )
         assert item["action"][1, 0] == ids[q]
     assert set(seen) == {0, 1, 2, 3, 4, 6, 7, 8}
+
+
+@pytest.mark.parametrize("field", sorted(TACTILE_FEATURE_SHAPES))
+@pytest.mark.parametrize(("row", "bad"), [
+    pytest.param(8, np.nan, id="history-nan"),
+    pytest.param(8, np.inf, id="history-inf"),
+    pytest.param(9, np.nan, id="future-only-nan"),
+    pytest.param(9, -np.inf, id="future-only-inf"),
+])
+def test_nonfinite_force_reports_source(make_store, field, row, bad):
+    shape = TACTILE_FEATURE_SHAPES[field]
+    channel = tuple(size - 1 for size in shape)
+    force = np.zeros((10, *shape), dtype=np.float32)
+    force[(row, *channel)] = bad
+    path = make_store([5, 10], **{field: force})
+    # The last frame of each episode can only be a future target.
+    with pytest.raises(InvalidObservationError) as exc:
+        AdapTacDataset(path, sensor_modalities=[field], horizon=4, obs_horizon=2, pad_before=1, pad_after=3)
+    message = str(exc.value)
+    rows = "[6,9)" if row == 8 else "[9,10)"
+    for detail in (f"field={field}", f"path={path}", "episode=1", f"rows={rows}", f"row={row}", f"channel={channel}"):
+        assert detail in message
 
 
 def tiny_policy():

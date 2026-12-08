@@ -128,6 +128,7 @@ class EMA:
         self.max_value = max_value
 
     def get_decay(self, global_step: int) -> float:
+        """The first update_after_step + 2 optimizer updates have zero decay."""
         step = max(0, global_step - self.update_after_step - 1)
         if step == 0:
             return 0.0

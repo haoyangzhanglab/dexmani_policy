@@ -13,6 +13,14 @@ class Checkpoint:
     scheduler_state: dict[str, Any]
     effective_config: dict[str, Any]
     ema_model_state: dict[str, Any] | None = None
+    rng_state: dict[str, Any] | None = None
+
+    def require_rng_state(self, device_type: str) -> dict[str, Any]:
+        if self.rng_state is None:
+            raise ValueError("Training resume requires checkpoint rng_state")
+        if device_type == "cuda" and self.rng_state["torch_cuda"] is None:
+            raise ValueError("CUDA training resume requires a saved CUDA RNG state")
+        return self.rng_state
 
 
 def save_checkpoint(path: str | Path, checkpoint: Checkpoint, *, update_latest: bool = False) -> Path:

@@ -1,12 +1,6 @@
 import numpy as np
 
-from dexmani_policy.common.config import POINT_CLOUD_FIELDS, validate_point_cloud
 from dexmani_policy.datasets.episode_store import EpisodeStore
-
-
-def _clip_window_rows(window_info, offsets):
-    window, start, end = window_info
-    return np.clip(window + offsets, start, end - 1)
 
 
 class SequenceSampler:
@@ -75,29 +69,16 @@ class SequenceSampler:
         window_start = self.window_starts[episode_idx] + local_idx
         return window_start, self.episode_starts[episode_idx], self.episode_ends[episode_idx]
 
-    def source_rows(self, indices, offsets):
-        return _clip_window_rows(self.window_info(indices), offsets)
-
-    def validate_point_clouds(self, sample, index):
-        for key in POINT_CLOUD_FIELDS.intersection(sample):
-            offsets = self.fields[key][1]
-
-            def describe_frame(frame, offsets=offsets):
-                row = self.source_rows(index, offsets[frame])
-                return f"{self.episode_store.describe_row(row)}, sample={index}, frame={frame}"
-
-            validate_point_cloud(key, sample[key], describe_frame=describe_frame)
-
     def sample_batch(self, indices: list[int]) -> list[dict[str, np.ndarray]]:
         samples: list[dict[str, np.ndarray]] = [{} for _ in indices]
         if not samples:
             return samples
 
-        windows = self.window_info(np.asarray(indices)[:, None])
+        window, start, end = self.window_info(np.asarray(indices)[:, None])
         rows_by_offsets = {}
         for key, (columns, offsets) in self.fields.items():
             if offsets not in rows_by_offsets:
-                rows_by_offsets[offsets] = _clip_window_rows(windows, offsets)
+                rows_by_offsets[offsets] = np.clip(window + offsets, start, end - 1)
             values = self.episode_store.read_rows_by_chunk(key, rows_by_offsets[offsets], columns=columns)
             for sample, value in zip(samples, values):
                 sample[key] = value

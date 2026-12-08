@@ -34,9 +34,13 @@ def get_rng_state(device="cpu") -> dict[str, Any]:
     import torch
 
     device = torch.device(device)
+    # NumPy accepts lists for its state arrays; torch.load(weights_only=True) can read them.
+    numpy_state = dict_apply(
+        np.random.get_state(legacy=False), lambda value: value.tolist() if isinstance(value, np.ndarray) else value,
+    )
     return {
         "python": random.getstate(),
-        "numpy": np.random.get_state(),
+        "numpy": numpy_state,
         "torch": torch.get_rng_state(),
         "torch_cuda": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
     }
@@ -46,13 +50,12 @@ def set_rng_state(state: dict[str, Any], device="cpu") -> None:
     import torch
 
     device = torch.device(device)
-    cuda_state = state["torch_cuda"]
-    if device.type == "cuda" and cuda_state is not None:
-        torch.cuda.set_rng_state(cuda_state.cpu(), device=device)
+    if device.type == "cuda":
+        torch.cuda.set_rng_state(state["torch_cuda"], device=device)
 
     random.setstate(state["python"])
     np.random.set_state(state["numpy"])
-    torch.set_rng_state(state["torch"].cpu())
+    torch.set_rng_state(state["torch"])
 
 
 def dict_apply(x: dict, func: Callable[[Any], Any]) -> dict:

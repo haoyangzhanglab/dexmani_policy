@@ -18,7 +18,7 @@ from dexmani_policy.training.data import (
 )
 
 
-def old_window_indices(ends, horizon, before, after, mask):
+def expected_windows(ends, horizon, before, after, mask):
     rows: list[tuple[int, int, int]] = []
     start = 0
     for end, keep in zip(ends, mask):
@@ -39,8 +39,11 @@ def old_window_indices(ends, horizon, before, after, mask):
 def test_windows_and_source_rows(lengths, horizon, before, after, mask):
     ends = np.cumsum(lengths, dtype=np.int32)
     store = Mock(spec=EpisodeStore, episode_ends=ends)
-    sampler = SequenceSampler(store, horizon, before, after, episode_mask=np.asarray(mask, dtype=bool), fields={})
-    expected = old_window_indices(ends, horizon, before, after, mask)
+    store.read_rows_by_chunk.side_effect = lambda key, rows, *, columns: rows
+    sampler = SequenceSampler(
+        store, horizon, before, after, episode_mask=np.asarray(mask, dtype=bool), fields={"frames": None},
+    )
+    expected = expected_windows(ends, horizon, before, after, mask)
     assert len(sampler) == len(expected)
     indices = np.arange(len(sampler))
     np.testing.assert_array_equal(np.column_stack(sampler.window_info(indices)), expected)
@@ -50,8 +53,9 @@ def test_windows_and_source_rows(lengths, horizon, before, after, mask):
     for actual, reference in zip(sampler.window_info(batch), (window, start, end)):
         assert actual.dtype == np.int64
         np.testing.assert_array_equal(actual, reference)
-    for offsets in (0, range(horizon), (-3, 1, 8)):
-        np.testing.assert_array_equal(sampler.source_rows(batch, offsets), np.clip(window + offsets, start, end - 1))
+    samples = sampler.sample_batch(batch.ravel().tolist())
+    for item, rows in zip(samples, np.clip(window + np.arange(horizon), start, end - 1), strict=True):
+        np.testing.assert_array_equal(item["frames"], rows)
 
     for invalid in ([-1], [len(sampler)], [0.5]):
         with pytest.raises(IndexError):
@@ -89,7 +93,7 @@ def test_variant_window_filters(make_store, before, after, obs_horizon, future_h
     tactile = AdapTacDataset(path, **options)
     foresight = HandQueryForesightDataset(path, future_horizon=future_horizon, foresight_enabled=True, **options)
 
-    rows = old_window_indices(ends, horizon, before, after, tactile.train_mask)
+    rows = expected_windows(ends, horizon, before, after, tactile.train_mask)
     window, start, end = rows.T
     action = window + obs_horizon - 1
     current = np.clip(action, start, end - 1)

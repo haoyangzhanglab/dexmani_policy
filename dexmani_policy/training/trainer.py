@@ -17,7 +17,12 @@ from dexmani_policy.common.checkpoint import (
 )
 from dexmani_policy.common.config import positive_int
 from dexmani_policy.common.io_util import cleanup_on_exit
-from dexmani_policy.common.pytorch_util import dict_apply, set_seed
+from dexmani_policy.common.pytorch_util import (
+    dict_apply,
+    get_rng_state,
+    set_rng_state,
+    set_seed,
+)
 from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
 from dexmani_policy.training import initialization
 from dexmani_policy.training.config import (
@@ -72,7 +77,7 @@ def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTraine
         check_fresh_output(output_dir)
     if model_checkpoint is None:
         initialization.resolve_rgb_architecture(cfg.agent, cfg.initialization.get("rgb"))
-    set_seed(cfg.training.seed + (checkpoint.global_step if checkpoint is not None else 0))
+    set_seed(cfg.training.seed)
     torch.backends.cudnn.deterministic = False
     torch.backends.cudnn.benchmark = cfg.training.cudnn_benchmark
     dataset, data_description = build_dataset(cfg)
@@ -116,6 +121,7 @@ def run_trainer(trainer: "PolicyTrainer", *, max_updates: int | None = None) -> 
 class PolicyTrainer:
     def __init__(self, cfg, model, dataset, *, checkpoint=None):
         device = torch.device(cfg.training.device)
+        self._resume_rng_state = checkpoint.require_rng_state(device.type) if checkpoint is not None else None
         if model.requires_ema_for_loss and not cfg.training.use_ema:
             raise ValueError(f"{type(model).__name__} requires training.use_ema=true")
 
@@ -196,6 +202,7 @@ class PolicyTrainer:
         self.optimizer.zero_grad(set_to_none=True)
         if self.ema_updater is not None:
             self.ema_updater.step(self.global_step)
+        self.global_step += 1
         return grad_norm
 
     def _forward_microbatch(self, microbatch, *, log_metrics: bool):
@@ -228,6 +235,7 @@ class PolicyTrainer:
             optimizer_state=self.optimizer.state_dict(),
             scheduler_state=self.scheduler.state_dict(),
             effective_config=cast(dict, OmegaConf.to_container(self.cfg, resolve=True)),
+            rng_state=get_rng_state(self.device),
         )
         checkpoint_path = save_checkpoint(
             self.checkpoint_dir / f"step_{global_step:08d}.pt", checkpoint, update_latest=True,
@@ -287,6 +295,9 @@ class PolicyTrainer:
                 cleanup_on_exit(self.model.eval),
                 cleanup_on_exit(lambda: close_data_loader(self.train_loader, iterator)),
             ):
+                if self._resume_rng_state is not None:
+                    set_rng_state(self._resume_rng_state, self.device)
+                    self._resume_rng_state = None
                 while self.global_step < stop_step:
                     epoch, groups = epoch_batch_groups(
                         self.train_loader, self.global_step, self.updates_per_epoch, self.gradient_accumulation_steps,
@@ -301,7 +312,6 @@ class PolicyTrainer:
                         finite_loss, group_metrics = self._backward_group(iterator, group_size, log_metrics=record_group)
                         lr = action_group["lr"]
                         grad_norm = self.optimizer_step(finite_loss)
-                        self.global_step += 1
                         pbar.update(1)
                         if record_group:
                             self.log_step(group_metrics, pbar, lr=lr, epoch=epoch, grad_norm=grad_norm)

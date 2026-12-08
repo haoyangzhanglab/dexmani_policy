@@ -141,6 +141,8 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
         export_encoder(checkpoint, Path(cfg.workspace.output_dir) / "encoder.pt")
         print(f"Exported completed encoder at step {step}")
         return
+    device = torch.device(cfg.training.device)
+    resume_rng_state = checkpoint.require_rng_state(device.type) if resuming else None
     if not resuming:
         check_fresh_output(cfg.workspace.output_dir, "encoder.pt")
     if max_updates is not None:
@@ -153,7 +155,7 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
         cfg.training.loop.gradient_accumulation_steps, "training.loop.gradient_accumulation_steps",
     )
 
-    set_seed(cfg.training.seed + step)
+    set_seed(cfg.training.seed)
     torch.backends.cudnn.deterministic = False
     torch.backends.cudnn.benchmark = True
     dataset = hydra.utils.instantiate(cfg.dataset, _convert_="all")
@@ -179,7 +181,6 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
         with open_dict(cfg.training.loop):
             cfg.training.loop.total_train_steps = num_epochs * updates_per_epoch
         fit_observation_normalizer(dataset, model.normalizer, cfg.normalization)
-    device = torch.device(cfg.training.device)
     model.to(device=device, dtype=torch.float32)
     names, parameters = zip(*((name, p) for name, p in model.named_parameters() if p.requires_grad))
     optimizer_options = dict(cfg.optimizer)
@@ -212,6 +213,8 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
               f"batch={cfg.dataloader.batch_size}, accumulation={accumulation}, total_updates={total}")
         with training_signals() as stop:
             initial_step = step
+            if resume_rng_state is not None:
+                set_rng_state(resume_rng_state, device)
             while step < stop_step:
                 model.train()
                 current_epoch, groups = epoch_batch_groups(loader, step, updates_per_epoch, accumulation)
@@ -252,6 +255,7 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
                             optimizer_state=optimizer.state_dict(),
                             scheduler_state=scheduler.state_dict(),
                             effective_config=cast(dict, OmegaConf.to_container(cfg, resolve=True)),
+                            rng_state=get_rng_state(device),
                         )
                         numbered = keep_epochs and (periodic or step == total)
                         filename = f"epoch_{epoch:04d}.pt" if numbered else "latest.pt"

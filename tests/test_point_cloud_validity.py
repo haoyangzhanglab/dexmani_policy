@@ -1,13 +1,16 @@
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 import torch
+import zarr
 from torch import nn
 
 from dexmani_policy.agents.policies.base import Policy
 from dexmani_policy.agents.policies.dp3 import DP3
 from dexmani_policy.common.config import (
+    FIXED_OBSERVATION_SHAPES,
     POINT_CLOUD_FIELDS,
     InvalidObservationError,
     validate_point_cloud,
@@ -17,6 +20,7 @@ from dexmani_policy.common.normalizer import (
     normalization_feature_shapes,
 )
 from dexmani_policy.datasets.demonstration import DemonstrationDataset
+from dexmani_policy.datasets.episode_store import EpisodeStore
 from dexmani_policy.datasets.preprocess.contact_map import generate
 from dexmani_policy.datasets.pretrain.afro import AFROPretrainDataset
 from dexmani_policy.datasets.variants.hand_query_foresight import (
@@ -50,25 +54,12 @@ def test_frame_contract(field, convert):
 
 
 @pytest.mark.parametrize("field", sorted(POINT_CLOUD_FIELDS))
-@pytest.mark.parametrize("mode", ["identity", "limits", "mean_std"])
-def test_dataset_and_normalizer_boundaries(make_store, field, mode):
+def test_dataset_rejects_zero_xyz_at_construction(make_store, field):
     clouds = np.ones((8, 4, 6), dtype=np.float32)
     clouds[5, :, :3] = 0
     path = make_store([4, 8], **{field: clouds})
-    dataset = DemonstrationDataset(
-        path, sensor_modalities=[field], obs_horizon=2, horizon=2, pc_dim=3,
-        augmentation_cfg={"pc": {"coord_noise": {"prob": 1, "noise_std": 0.1}}},
-    )
-    normalizer = LinearNormalizer(normalization_feature_shapes({field: 3}, {field: mode}))
-    expected = rf"{field}.*{path}.*episode=1.*row=5"
-    if mode == "identity":
-        fit_observation_normalizer(dataset, normalizer, {field: mode})
-    else:
-        with pytest.raises(InvalidObservationError, match=expected):
-            fit_observation_normalizer(dataset, normalizer, {field: mode})
-    assert dataset[0]["obs"][field].shape == (2, 4, 3)
-    with pytest.raises(InvalidObservationError, match=expected + r".*sample=3.*frame=1"):
-        dataset.__getitems__([0, 3])
+    with pytest.raises(InvalidObservationError, match=rf"{field}.*all XYZ.*{path}.*episode=1.*row=5.*rows=\[3,6\)"):
+        DemonstrationDataset(path, sensor_modalities=[field], obs_horizon=2, horizon=2, pc_dim=3)
 
 
 def test_pretraining_and_foresight_target_rows(make_store):
@@ -76,15 +67,64 @@ def test_pretraining_and_foresight_target_rows(make_store):
     clouds[..., 5] = np.nan  # Neither dataset consumes this channel.
     clouds[4, 1, 2] = np.inf
     path = make_store([8], point_cloud=clouds)
-    pretrain = AFROPretrainDataset(path, frame_stride=2, horizon=5, pad_after=0)
-    future = HandQueryForesightDataset(
-        path, sensor_modalities=["point_cloud"], obs_horizon=2, horizon=3, future_horizon=3,
-        foresight_enabled=True, pc_dim=3,
-    )
-    for dataset in (pretrain, future):
-        with pytest.raises(InvalidObservationError, match=r"nonfinite.*episode=0.*row=4.*sample=0"):
-            dataset[0]
-        assert dataset[1]["obs"]["point_cloud"].isfinite().all()
+    expected = r"nonfinite.*point=1, channel=2.*episode=0.*row=4.*rows=\[3,6\)"
+    with pytest.raises(InvalidObservationError, match=expected):
+        AFROPretrainDataset(path, frame_stride=2, horizon=5, pad_after=0)
+    with pytest.raises(InvalidObservationError, match=expected):
+        HandQueryForesightDataset(
+            path, sensor_modalities=["point_cloud"], obs_horizon=2, horizon=3, future_horizon=3,
+            foresight_enabled=True, pc_dim=3,
+        )
+
+
+@pytest.mark.parametrize("field", ["eef_pose", "fingertip_xyz", "camera_intrinsic", "camera_extrinsic",
+                                   "finger_tactile_force", "taxel_tactile_force"])
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_nonfinite_identity_observation(make_store, field, bad):
+    values = np.ones((7, *FIXED_OBSERVATION_SHAPES[field]), dtype=np.float32)
+    values[4].flat[-1] = bad
+    channel = tuple(n - 1 for n in values.shape[1:])
+    path = make_store([3, 7], **{field: values})
+    with pytest.raises(InvalidObservationError) as exc:
+        DemonstrationDataset(path, sensor_modalities=[field], obs_horizon=1)
+    for detail in (f"field={field}", "episode=1", "rows=[3,6)", "row=4", f"channel={channel}"):
+        assert detail in str(exc.value)
+
+
+@pytest.mark.parametrize("mode", ["identity", "limits", "mean_std"])
+def test_chunked_preflight_and_padded_samples(make_store, monkeypatch, mode):
+    clouds = np.ones((7, 2, 6), dtype=np.float32) * np.arange(1, 8, dtype=np.float32)[:, None, None]
+    clouds[..., 5] = np.nan  # XYZ-only training.
+    force = np.ones((7, 5, 3), dtype=np.float32)
+    rgb = np.ones((7, 2, 2, 3), dtype=np.uint8)
+    path = make_store([3, 7], point_cloud=clouds, finger_tactile_force=force, rgb=rgb)
+    reads = []
+    getitem = zarr.Array.__getitem__
+
+    def record(array, selection):
+        if array.path.startswith("data/"):
+            rows = selection[0] if isinstance(selection, tuple) else selection
+            reads.append((array.basename, rows))
+        return getitem(array, selection)
+
+    monkeypatch.setattr(zarr.Array, "__getitem__", record)
+    with patch.object(
+        EpisodeStore, "validate_chunk", autospec=True, side_effect=EpisodeStore.validate_chunk,
+    ) as validate:
+        dataset = DemonstrationDataset(
+            path, sensor_modalities=["point_cloud", "finger_tactile_force", "rgb"], pc_dim=3,
+            horizon=3, obs_horizon=3, pad_before=1, pad_after=1,
+        )
+        assert reads == [(key, rows) for key in ("point_cloud", "finger_tactile_force")
+                         for rows in (slice(0, 3), slice(3, 6), slice(6, 7))]
+        modes = {"point_cloud": mode}
+        normalizer = LinearNormalizer(normalization_feature_shapes({"point_cloud": 3}, modes))
+        fit_observation_normalizer(dataset, normalizer, modes)
+        for index, rows in [(0, [0, 0, 1]), (2, [1, 2, 2]), (3, [3, 3, 4]), (6, [5, 6, 6])]:
+            np.testing.assert_array_equal(dataset[index]["obs"]["point_cloud"], clouds[rows, :, :3])
+        assert [(call.args[1], call.args[2]) for call in validate.call_args_list] == [
+            (key, start) for key in ("point_cloud", "finger_tactile_force") for start in (0, 3, 6)
+        ]
 
 
 def test_dropout_preserves_the_last_geometric_point(make_store):

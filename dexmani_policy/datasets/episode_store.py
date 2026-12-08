@@ -66,10 +66,7 @@ class EpisodeStore:
         arr = self[key]
         rows = slice(start, stop)
         selection = rows if columns is None else (rows,) + (slice(None),) * (arr.ndim - 2) + (columns,)
-        values = np.asarray(arr[selection], dtype=self._read_dtype(key))
-        if key in POINT_CLOUD_FIELDS:
-            validate_point_cloud(key, values, describe_frame=lambda frame: self.describe_row(start + frame))
-        return values
+        return np.asarray(arr[selection], dtype=self._read_dtype(key))
 
     def _read_dtype(self, key):
         dtype = self[key].dtype
@@ -115,9 +112,33 @@ class EpisodeStore:
                 yield start, self.read_chunk(key, start, stop, columns=columns)
                 start = stop
 
-    def describe_row(self, row):
-        episode = self.episode_ends.searchsorted(row, side="right")
-        return f"path={self.path}, episode={episode}, row={row}"
+    def validate_observations(self, fields: dict[str, slice | None], episode_mask: np.ndarray) -> None:
+        for key, columns in fields.items():
+            if key not in POINT_CLOUD_FIELDS and self[key].dtype.kind != "f":
+                continue
+            for start, values in self.iter_chunks(key, episode_mask=episode_mask, columns=columns):
+                self.validate_chunk(key, start, values, columns=columns)
+
+    def validate_chunk(self, key: str, start: int, values: np.ndarray, *, columns: slice | None = None) -> None:
+        def describe_frame(frame):
+            row = start + frame
+            episode = self.episode_ends.searchsorted(row, side="right")
+            return (
+                f"path={self.path}, episode={episode}, source={self.episode_groups[episode]!r}, "
+                f"row={row}, rows=[{start},{start + len(values)})"
+            )
+
+        if key in POINT_CLOUD_FIELDS:
+            validate_point_cloud(key, values, describe_frame=describe_frame)
+            return
+        finite = np.isfinite(values)
+        if not finite.all():
+            frame, *channel = map(int, np.unravel_index(finite.argmin(), finite.shape))
+            if columns is not None:
+                channel[-1] = range(self[key].shape[-1])[columns][channel[-1]]
+            raise InvalidObservationError(
+                f"Nonfinite data: field={key}, {describe_frame(frame)}, channel={tuple(channel)}"
+            )
 
     @property
     def n_episodes(self):
@@ -134,19 +155,3 @@ class EpisodeStore:
 
     def __getitem__(self, key):
         return self.data[key]
-
-
-def check_finite(buffer, key, start, values, columns=None):
-    finite = np.isfinite(values)
-    if finite.all():
-        return
-    location = [int(index) for index in np.unravel_index(finite.argmin(), finite.shape)]
-    row = int(start + location[0])
-    episode = int(np.searchsorted(buffer.episode_ends, row, side="right"))
-    if columns is not None:
-        location[-1] = int(np.arange(buffer[key].shape[-1])[columns][location[-1]])
-    raise ValueError(
-        f"Nonfinite data: path={buffer.path}, field={key}, episode={episode}, "
-        f"source={buffer.episode_groups[episode]!r}, "
-        f"row={row}, channel={tuple(location[1:])}"
-    )

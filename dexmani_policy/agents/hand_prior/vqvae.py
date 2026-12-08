@@ -113,23 +113,40 @@ class ResidualVectorQuantizer(nn.Module):
         return output, torch.stack(losses).sum()
 
     @torch.no_grad()
-    def pop_epoch_metrics(self):
-        metrics = {}
-        for i, layer in enumerate(self.layers):
+    def pop_epoch_metrics(self) -> dict[str, dict[str, int | float]]:
+        state_names = ("embed", "embedding_sum", "cluster_size")
+        summaries = []
+        for layer in self.layers:
             hits = layer.epoch_hits
-            used = hits.count_nonzero()
-            p = hits.float() / hits.sum()
+            total = hits.sum()
+            # Avoid division by zero on device. Empty epochs are rejected after the transfer.
+            p = hits.float() / total.clamp_min(1)
             perplexity = (-torch.special.xlogy(p, p).sum()).exp()
-            finite = layer.embed.isfinite().all() & layer.embedding_sum.isfinite().all() & layer.cluster_size.isfinite().all()
             max_norm = layer.embed.double().norm(dim=-1).max()
-            used, perplexity, max_norm, finite = torch.stack((used, perplexity, max_norm, finite)).tolist()
-            metrics[f"vq_layer_{i}"] = {
+            finite = [getattr(layer, name).isfinite().all() for name in state_names]
+            summaries.append(torch.stack((hits.count_nonzero(), perplexity, max_norm, *finite)))
+
+        used_codes, perplexities, max_norms, *state_flags = torch.stack(summaries, dim=1).tolist()
+        for name, flags in zip(state_names, state_flags):
+            if not all(flags):
+                raise FloatingPointError(f"VQ EMA numerical failure: layer={flags.index(False)}, invalid_state={name}")
+
+        metrics = {}
+        for i, (used, perplexity, max_norm) in enumerate(zip(used_codes, perplexities, max_norms)):
+            if used == 0:
+                raise FloatingPointError(f"VQ EMA numerical failure: layer={i}, no assignments")
+            layer_metrics = {
                 "used_codes": int(used), "perplexity": perplexity,
-                "dead_code_ratio": 1 - used / layer.codebook_size,
-                "max_embedding_norm": max_norm if math.isfinite(max_norm) else None,
-                "has_nonfinite": not bool(finite),
+                "zero_hit_ratio": 1 - used / self.layers[i].codebook_size,
+                "max_embedding_norm": max_norm,
             }
-            hits.zero_()
+            for name, value in layer_metrics.items():
+                if not math.isfinite(value):
+                    raise FloatingPointError(f"VQ EMA numerical failure: layer={i}, invalid_metric={name}")
+            metrics[f"vq_layer_{i}"] = layer_metrics
+
+        for layer in self.layers:
+            layer.epoch_hits.zero_()
         return metrics
 
 

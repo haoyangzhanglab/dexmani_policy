@@ -63,8 +63,6 @@ def load_codebook(
 ) -> tuple[HandStateCodebook, dict[str, Tensor]]:
     with np.load(Path(path).expanduser(), allow_pickle=False) as data:
         validate_codebook_export(data["codebook_export"].item())
-        if "hand_prototypes" not in data.files:
-            raise ValueError(f"{path}: missing hand_prototypes. Retrain the VQ-VAE and export its codebook.")
         poses = torch.from_numpy(data["hand_prototypes"])
         affine = {
             key: torch.from_numpy(data[f"hand_normalizer_{key}"])

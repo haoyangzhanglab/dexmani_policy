@@ -82,6 +82,9 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         self.sampler = self.build_sampler(self.train_mask)
         if not len(self.sampler):
             raise ValueError("No training sequence windows: selected episodes are too short")
+        self.episode_store.validate_observations(
+            {key: self.consumed_fields[key] for key in self.sensor_modalities}, self.train_mask,
+        )
 
     def _build_fields(self) -> dict[str, slice | None]:
         return {
@@ -127,13 +130,12 @@ class DemonstrationDataset(torch.utils.data.Dataset):
     def __getitems__(self, indices):
         indices = list(indices)
         samples = self._read_samples(indices)
-        return [self._prepare_sample(sample, index) for index, sample in zip(indices, samples)]
+        return [self._prepare_sample(sample) for sample in samples]
 
     def _read_samples(self, indices):
         return self.sampler.sample_batch(indices)
 
-    def _prepare_sample(self, sample, index):
-        self.sampler.validate_point_clouds(sample, index)
+    def _prepare_sample(self, sample):
         data = self.sample_to_data(sample)
         obs = data["obs"]
         # Each sample has a separate writable row range for in-place augmentation.

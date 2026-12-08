@@ -31,7 +31,7 @@ bash scripts/training/train.sh "$RECIPE" task_name=multi_grasp hydra.run.dir="$R
 bash scripts/eval/evaluate.sh --checkpoint "$RUN/checkpoints/latest.pt" --episodes 100
 ```
 
-新实验使用新的 `RUN` 目录。续训时运行 `python -m dexmani_policy.training.resume --run "$RUN"`。
+新实验使用新的 `RUN` 目录。续训时运行 `python -m dexmani_policy.training.resume --run "$RUN"`。续训需要 checkpoint 中的 `rng_state`，在下一批数据读取前恢复 Python、NumPy 和 Torch CPU 的随机状态。在 CUDA 上续训还需要保存的 CUDA RNG。DataLoader worker 的随机状态、预取队列和硬件差异仍会影响训练轨迹。仅评测或用已有策略权重初始化新实验时，无需训练 RNG。
 
 ### DexJoCo
 
@@ -67,13 +67,19 @@ Hand Query 使用四路观测。`point_cloud`、`eef_pose` 和 `fingertip_xyz` �
 
 序列窗口按 episode 计数。用 `dataset.sampler.window_info(indices)` 可查询未裁剪的窗口起点，以及所属 episode 的起始行和结束行（不含）。读取时，左、右 padding 分别重复该 episode 的首帧和末帧。`dataloader.shuffle=true` 时，每个 epoch 在内存中保留一份随机排列，续训从该排列的相应位置继续。
 
+Dataset 初始化时按 Zarr chunk 检查所选训练 episode 的浮点观测，观测编码器预训练还会检查验证集。AdapTac 的历史力与未来力来自同一字段，只扫描一次。遇到 NaN/Inf 时，`InvalidObservationError` 会给出字段、Zarr 路径、episode、读取行范围和首个异常位置。uint8 RGB 只检查形状和类型。
+
 `hand_query_foresight` 只保留当前动作和未来目标帧都在同一 episode 内的窗口。追加 `agent.foresight_enabled=false` 可在相同窗口上训练纯 Flow Matching 基线。
 
 `optimizer.obs_lr=0` 将整个观测编码器冻结在 eval 模式。未单独指定时继承 `optimizer.lr`。Dataset 增强由各配方独立控制。
 
+策略 EMA 每次 optimizer update 后更新一次。checkpoint 的 `global_step` 是已完成的更新数，也是下一次 EMA 使用的零基索引。`update_after_step=0` 时前两次更新直接复制参数。
+
 三个点云字段 `point_cloud`、`hand_pointcloud` 和 `object_pointcloud` 共用逐帧输入约定。模型使用的通道都必须有限，且至少一个点的 XYZ 非零。允许原点和尾部零填充。在线评测在 episode 的 `failure_reason` 中记录无效观测。
 
-使用旧 DQ-RISE 码本的实验需要重新训练 VQ-VAE、导出新码本，再从头训练下游策略。两个导出配方和指标定义见[预训练说明](data/README.md)。
+部署接口返回从窗口第 `n_obs_steps - 1` 行（零基）开始的 FP32 物理动作。启用 `center_rotvec` 时，每臂的旋转在拟合归一化前左乘 `Rx(π)`，部署解码时恢复到环境坐标系。R3D 启用 `use_aux_ee` 时训练目标为 19 维关节动作加 9 维辅助末端姿态，环境只接收 19 维关节动作。
+
+DQ-RISE 训练从 VQ-VAE 导出的手姿码本初始化。`zero_hit_ratio` 表示本轮未命中的 code 占本层码本的比例。两种导出配方和指标定义见[预训练说明](data/README.md)。
 
 ## 文档
 

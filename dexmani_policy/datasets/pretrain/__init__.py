@@ -20,6 +20,7 @@ class ObservationPretrainDataset(Dataset):
         self.sampler = self.build_sampler(self.train_mask)
         if not len(self.sampler):
             raise ValueError(f"No {type(self).__name__} training windows")
+        episode_store.validate_observations(normalization_fields, self.train_mask | self.val_mask)
 
     def __len__(self):
         return len(self.sampler)
@@ -33,8 +34,6 @@ class ObservationPretrainDataset(Dataset):
     def __getitems__(self, indices):
         indices = list(indices)
         samples = self.sampler.sample_batch(indices)
-        for index, sample in zip(indices, samples):
-            self.sampler.validate_point_clouds(sample, index)
         return [self.sample_to_data(sample) for sample in samples]
 
     def training_summary(self):

@@ -81,13 +81,10 @@ def evaluate_vq(vqvae: HandVQVAE, targets: Tensor, hand_bounds: Tensor, batch_si
         recon_sum += recon_mse.double() * batch.shape[0]
         distances = codebook_distances(batch, prototypes)
         lookup_sum += distances.amin(-1).double().square().sum()
-    metrics = {
+    return {
         "val_recon_mse": float(recon_sum / len(targets)),
         "val_lookup_mse": float(lookup_sum / targets.numel()),
     }
-    if not all(isfinite(value) for value in metrics.values()):
-        raise FloatingPointError(f"Non-finite VQ evaluation: {metrics}")
-    return metrics
 
 
 def score_xhand_table(poses: Tensor, targets: Tensor) -> dict[str, float]:
@@ -182,17 +179,12 @@ def train(cfg):
                 sums += torch.stack((recon_loss, commitment_loss, recon_mse)).double() * batch.shape[0]
             train_count += batch.shape[0]
 
-        train_metrics = dict(zip(("enc", "vq", "mse"), (sums / train_count).tolist()))
-        train_total = (
-            recipe.enc_loss_weight * train_metrics["enc"] + recipe.vq_loss_weight * train_metrics["vq"]
-        )
+        layer_metrics = vqvae.quantizer.pop_epoch_metrics()
+        enc, vq, mse = (sums / train_count).tolist()
         metrics = {
-            "train_enc": train_metrics["enc"],
-            "train_vq": train_metrics["vq"],
-            "train_mse": train_metrics["mse"],
-            "train_total": train_total,
+            "train_enc": enc, "train_vq": vq, "train_mse": mse,
+            "train_total": recipe.enc_loss_weight * enc + recipe.vq_loss_weight * vq,
             "lr": lr,
-            **vqvae.quantizer.pop_epoch_metrics(),
         }
         snapshot = epoch % recipe.save_epochs == 0 or epoch == recipe.num_epochs
         if val_targets is not None and (not selecting or snapshot):
@@ -205,6 +197,9 @@ def train(cfg):
                 metrics.update(score_xhand_table(poses, val_targets))
             else:
                 metrics.update(evaluate_vq(vqvae, val_targets, hand_bounds, recipe.batch_size))
+        for name, value in metrics.items():
+            if not isfinite(value):
+                raise FloatingPointError(f"VQ numerical failure: epoch={epoch}, invalid_metric={name}")
         logger.info(
             "epoch %4d | lr %.2e | train recon %.5f commitment %.5f recon_mse %.5f",
             epoch,
@@ -217,6 +212,7 @@ def train(cfg):
             logger.info(
                 "val_recon_mse %.7f | val_lookup_mse %.7f", metrics["val_recon_mse"], metrics["val_lookup_mse"],
             )
+        metrics.update(layer_metrics)
         with (output_dir / "metrics.jsonl").open("a", encoding="utf-8") as file:
             file.write(json.dumps({"epoch": epoch, **metrics}, allow_nan=False) + "\n")
 

@@ -21,13 +21,12 @@ class AdapTacDataset(DemonstrationDataset):
         del sampler.fields[self.force_key]  # Read history and targets together below.
         return sampler
 
-    def _read_samples(self, indices):
+    def _read_samples(self, indices: list[int]) -> list[dict[str, np.ndarray]]:
         samples = super()._read_samples(indices)
-        window, start, end = self.sampler.window_info(indices)
+        window, start, end = self.sampler.window_info(np.asarray(indices)[:, None])
         # Extra left padding still anchors future force at the next frame after the observed history.
         first = np.maximum(window, start - self.action_start_index)
-        rows = first[:, None] + np.arange(self.horizon + 1)
-        rows = np.clip(rows, start[:, None], end[:, None] - 1)
+        rows = np.clip(first + np.arange(self.horizon + 1), start, end - 1)
         force = self.episode_store.read_rows_by_chunk(self.force_key, rows)
         history, future = np.split(force, [self.obs_horizon], axis=1)
         for sample, obs_force, target in zip(samples, history, future):
