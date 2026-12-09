@@ -16,20 +16,23 @@ from dexmani_policy.deployment import restore_policy, select_inference_weights
 from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
 from dexmani_policy.env_runner.sim_runner import SimRunner
 from dexmani_policy.evaluation.metrics import summarize_episodes, summarize_seed_results
-from dexmani_policy.evaluation.seeds import group_episode_seeds, validate_seeds
+from dexmani_policy.evaluation.seeds import (
+    EVAL_GROUP_SIZE,
+    EVAL_POOL_SHUFFLE_SEED,
+    group_episode_seeds,
+    validate_seeds,
+)
 
 
 def build_runner(cfg, agent, *, inference_steps, action_steps, skip_intermediate_observations,
-                 randomize, env_rebuild_interval) -> SimRunner | DexJoCoRunner:
+                 randomize: bool | None, env_rebuild_interval) -> SimRunner | DexJoCoRunner:
     options = dict(cfg["env_runner"])
     runner_class = get_class(options.pop("_target_"))
     if issubclass(runner_class, DexJoCoRunner):
         if cfg["action_key"] != "action_rotvec":
             raise ValueError("DexJoCo requires action_key='action_rotvec'")
         env_kwargs = options.get("env_kwargs") or {}
-        if randomize is None:
-            randomize = env_kwargs.get("randomize", cfg["training_data"]["train_group"] == "rand_full")
-        options.update(env_kwargs={**env_kwargs, "randomize": randomize}, data_processing=cfg["data_processing"])
+        options.update(env_kwargs={**env_kwargs, "randomize": bool(randomize)}, data_processing=cfg["data_processing"])
     elif issubclass(runner_class, SimRunner):
         if cfg["action_key"] == "action_rotvec":
             raise ValueError("DexManiSim does not support action_key='action_rotvec'")
@@ -90,14 +93,6 @@ def evaluate_policy(
         skip_intermediate_observations=skip_intermediate_observations,
         randomize=randomize, env_rebuild_interval=env_rebuild_interval,
     )
-    groups = {}
-    if isinstance(runner, SimRunner):
-        groups = group_episode_seeds(runner.load_seed_pool(runner.task_name), eval_seeds, episodes_per_seed)
-        if runner.env_kwargs["render_mode"] == "human" and not os.environ.get("DISPLAY"):
-            raise RuntimeError("Viewer requires an X11/XWayland DISPLAY")
-
-    directory = create_run_directory(run_dir / "eval", output_dir)
-    path = directory / "result_details.json"
     record: dict[str, Any] = {
         "schema_version": 2,
         "run_dir": str(run_dir),
@@ -115,6 +110,14 @@ def evaluate_policy(
         },
         "seed_results": [], "statistics": None, "completed": False,
     }
+    if isinstance(runner, SimRunner):
+        groups = group_episode_seeds(runner.load_seed_pool(runner.task_name), eval_seeds, episodes_per_seed)
+        if runner.env_kwargs["render_mode"] == "human" and not os.environ.get("DISPLAY"):
+            raise RuntimeError("Viewer requires an X11/XWayland DISPLAY")
+        record["protocol"].update(eval_pool_shuffle_seed=EVAL_POOL_SHUFFLE_SEED, eval_group_size=EVAL_GROUP_SIZE)
+
+    directory = create_run_directory(run_dir / "eval", output_dir)
+    path = directory / "result_details.json"
     write_json(path, record)
     for eval_seed in eval_seeds:
         group: dict[str, Any] = {"eval_seed": eval_seed, "episodes": [], "statistics": None}

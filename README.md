@@ -44,7 +44,7 @@ bash scripts/training/train.sh "$RECIPE" task_name=multi_grasp training.seed="$S
 
 ### DexJoCo
 
-将导出的示教放在 `robot_data/dexjoco/<task>.zarr`，配方可选 `dp`、`dp3` 或 `flowmatch`。 [数据导出、专家回放与评测](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md)
+将导出的示教放在 `robot_data/dexjoco/<task>.zarr`，配方可选 `dp`、`dp3` 或 `flowmatch`。[DexJoCo 示教导出](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md#1-在-dexjoco-导出示教)
 
 ```bash
 RECIPE=flowmatch
@@ -70,14 +70,20 @@ bash scripts/eval/evaluate.sh "$RUN" \
 
 # 快速调试
 bash scripts/eval/evaluate.sh "$RUN" --eval-seeds 0 --episodes-per-seed 2
+
+# DexJoCo：显式选择 rand_full 或 rand_obj
+bash scripts/eval/evaluate.sh "$RUN" --randomize
+bash scripts/eval/evaluate.sh "$RUN" --no-randomize
 ```
 
 默认解析 `$RUN/checkpoints/latest.pt` 的符号链接。`run_dir` 和 `--output-dir` 的相对路径从命令执行目录解析，`--checkpoint` 的相对路径从 Run 目录解析，也可使用绝对路径。仿真评测默认选择 EMA，缺少 EMA 时需显式选择 `--weights raw`。部署接口 `load_policy()` 省略权重选项时沿用 checkpoint 的 `eval.use_ema`。默认设备为 `cuda:0`，推理步数和动作步数沿用 checkpoint，可用 `--device`、`--inference-steps` 和 `--action-steps` 覆盖。
 
 正式协议依次评测 Seed 0、1、2，每组 50 个 Episode，共 150 个。主指标是三个组各自成功率的 **Mean ± Std**，Std 使用样本标准差（`ddof=1`）。终端显示百分比，JSON 保存 0～1 的成功率。单组调试时标准差为 `null`。
 
-- **DexManiSim** 按给定的评测 Seed 顺序，从任务的固定种子池中确定性地无放回抽取各组。比较不同策略时应保持 Seed 顺序和每组回合数一致。每回合以实际的 `episode_seed` 重置环境并初始化独立 Torch Generator。可用 `--env-rebuild-interval` 调整组内重建间隔。内置 SimRunner 支持通过 `+env_runner.skip_intermediate_observations=true` 配置跳过中间观测，或通过 `--skip-intermediate-observations` 和 `--no-skip-intermediate-observations` 覆盖。录像时须关闭跳帧。
-- **DexJoCo** 为每个 `eval_seed` 新建一个环境，并在建环境前初始化 Python、NumPy 和 Torch 的随机流。组内连续 reset 并执行策略，结果用从 0 开始的 `episode_index` 标识回合。该组结束后关闭环境，再开始下一组。视觉随机化可用 `--randomize` 和 `--no-randomize` 切换。
+- **DexManiSim** 将任务的固定 Seed Pool 排序，以 shuffle seed 0 打乱，再按每组 50 个 `episode_seed` 连续切分。`eval_seed` 是组号。默认组 0、1、2 使用打乱后的前 150 个种子。不同策略和 checkpoint 共享各组内容，执行顺序与单独选组均不影响结果。`--episodes-per-seed N` 取各正式组的前 N 个（1～50）。每回合以实际的 `episode_seed` 重置环境并初始化独立 Torch Generator。结果的 `protocol.eval_pool_shuffle_seed` 和 `protocol.eval_group_size` 记录分组规则。可用 `--env-rebuild-interval` 调整组内重建间隔。训练时可用 `+env_runner.skip_intermediate_observations=true` 设置评测跳帧，评测时可用 `--skip-intermediate-observations` 或 `--no-skip-intermediate-observations` 覆盖。录像时须关闭跳帧。
+- **DexJoCo** 为每个 `eval_seed` 初始化 Python、NumPy 和 Torch 的随机流，再用该 seed 创建独立环境。正式评测在同一环境连续 reset 并运行 50 个 Episode，结果用从 0 开始的 `episode_index` 标识回合。默认评测条件固定为 `rand_obj`，与 checkpoint 的训练组无关。`--no-randomize` 显式选择 `rand_obj`，评测 `rand_full` 必须显式传入 `--randomize`。结果中的 `dexjoco.eval_group` 记录环境实际使用的条件。
+
+比较同一任务的不同策略时，须保持评测组、每组回合数、控制频率、`action_steps`、`inference_steps`、随机化条件及其他环境参数一致。
 
 结果默认写入 `$RUN/eval/<eval_id>/result_details.json`，可用 `--output-dir` 指定空目录。文件逐回合更新，含实际 checkpoint、权重、评测协议和各组的完整回合记录。`completed=true` 表示所有组均已按指定数量结束。`avg_steps` 统计成功回合首次达到成功条件的平均步数，`avg_steps_all` 统计全部回合的平均执行步数。视频默认关闭，追加 `--video` 即可按 Seed 保存。
 DexJoCo 回合结果的可选字段 `task_info` 仅保存终止步的原生任务诊断，例如夹取次数、任务阶段、任务完成条件和任务自身的失败原因（`task_info.failure_reason`）。

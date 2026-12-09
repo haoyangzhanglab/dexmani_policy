@@ -19,7 +19,7 @@ from dexmani_policy.evaluation.metrics import summarize_episodes, summarize_seed
 from dexmani_policy.evaluation.seeds import group_episode_seeds
 
 
-def save_run(run_dir, *, dexjoco_task=None, step=7, ema=True, latest=True):
+def save_run(run_dir, *, dexjoco_task=None, train_group="rand_obj", env_kwargs=None, step=7, ema=True, latest=True):
     runner = DexJoCoRunner if dexjoco_task else SimRunner
     arms = 2 if dexjoco_task and dexjoco_task.startswith("bimanual_") else 1
     dims = {"proprio": 23 * arms, "action": 22 * arms} if dexjoco_task else {"joint_state": 19, "action": 19}
@@ -28,9 +28,9 @@ def save_run(run_dir, *, dexjoco_task=None, step=7, ema=True, latest=True):
                   "n_obs_steps": 2, "n_action_steps": 4},
         "env_runner": {"_target_": f"{runner.__module__}.{runner.__name__}",
                        "task_name": dexjoco_task or "multi_grasp",
-                       "env_kwargs": {"randomize_dynamics": True} if dexjoco_task else {"observation_keys": ["unused"]}},
+                       "env_kwargs": env_kwargs if dexjoco_task else {"observation_keys": ["unused"]}},
         "action_key": "action_rotvec" if dexjoco_task else "action", "control_dt_s": 0.05,
-        "eval": {"inference_steps": 8, "use_ema": False}, "training_data": {"train_group": "rand_obj"},
+        "eval": {"inference_steps": 8, "use_ema": False}, "training_data": {"train_group": train_group},
         "data_processing": {key: {} for key in dims if key != "action"}, "normalization_dims": dims,
     }
     return save_checkpoint(
@@ -55,7 +55,7 @@ def restore(monkeypatch):
 
 def test_default_cli_runs_latest_ema_on_three_disjoint_groups(tmp_path, monkeypatch, restore):
     checkpoint = save_run(tmp_path)
-    save_run(tmp_path, step=99, latest=False)
+    other_checkpoint = save_run(tmp_path, step=99, latest=False)
     load = Mock(wraps=rollout.load_checkpoint)
     monkeypatch.setattr(rollout, "load_checkpoint", load)
     resets = []
@@ -108,6 +108,7 @@ def test_default_cli_runs_latest_ema_on_three_disjoint_groups(tmp_path, monkeypa
     )
     protocol = record["protocol"]
     assert (protocol["eval_seeds"], protocol["episodes_per_seed"], protocol["video"]) == ([0, 1, 2], 50, False)
+    assert (protocol["eval_pool_shuffle_seed"], protocol["eval_group_size"]) == (0, 50)
     assert (protocol["action_steps"], protocol["control_dt_s"], protocol["env_rebuild_interval"]) == (4, 0.05, 25)
     groups = {}
     for group in record["seed_results"]:
@@ -124,6 +125,22 @@ def test_default_cli_runs_latest_ema_on_three_disjoint_groups(tmp_path, monkeypa
     assert (record["statistics"]["avg_steps"], record["statistics"]["avg_steps_all"]) == (1, 2)
     assert record["statistics"]["success_rate_std"] == 0
 
+    other, _ = rollout.evaluate_policy(tmp_path, checkpoint=other_checkpoint, eval_seeds=[2, 0, 1])
+    for group in other["seed_results"]:
+        assert [ep["episode_seed"] for ep in group["episodes"]] == groups[group["eval_seed"]]
+
+
+def test_fixed_episode_seed_groups():
+    pool = list(range(200))
+    full = group_episode_seeds(pool, [0, 1, 2], 50)
+    expected = pool.copy()
+    random.Random(0).shuffle(expected)
+    assert full == {0: expected[:50], 1: expected[50:100], 2: expected[100:150]}
+    assert group_episode_seeds(pool, [0, 1, 2], 50) == full
+    assert group_episode_seeds(pool[::-1], [2, 0, 1], 50) == full
+    assert group_episode_seeds(pool, [1], 50) == {1: full[1]}
+    assert group_episode_seeds(pool, [0, 1, 2], 2) == {seed: group[:2] for seed, group in full.items()}
+
 
 @pytest.mark.parametrize("absolute", [False, True])
 def test_explicit_checkpoint_raw_and_single_seed(tmp_path, monkeypatch, restore, absolute):
@@ -132,16 +149,18 @@ def test_explicit_checkpoint_raw_and_single_seed(tmp_path, monkeypatch, restore,
     path = save_run(other_run, step=3, latest=False)
     run_dir = tmp_path / "custom_run" if absolute else tmp_path
     run_dir.mkdir(exist_ok=True)
-    monkeypatch.setattr(SimRunner, "load_seed_pool", staticmethod(lambda task: [42]))
+    pool = list(range(200))
+    monkeypatch.setattr(SimRunner, "load_seed_pool", staticmethod(lambda task: pool))
 
     def run(self, *, eval_seed, episode_seeds, video_save_dir):
-        assert (eval_seed, episode_seeds, self.inference_steps, self.action_steps) == (8, [42], 5, 2)
-        yield {"eval_seed": eval_seed, "episode_seed": 42, "success": False, "steps": None, "total_steps": 3}
+        assert (eval_seed, self.inference_steps, self.action_steps) == (1, 5, 2)
+        seed, = episode_seeds
+        yield {"eval_seed": eval_seed, "episode_seed": seed, "success": False, "steps": None, "total_steps": 3}
 
     monkeypatch.setattr(SimRunner, "run", run)
     record, result_path = rollout.evaluate_policy(
         run_dir, checkpoint=path if absolute else path.relative_to(run_dir), weights="raw",
-        inference_steps=5, action_steps=2, eval_seeds=[8], episodes_per_seed=1, device="cpu",
+        inference_steps=5, action_steps=2, eval_seeds=[1], episodes_per_seed=1, device="cpu",
     )
     assert result_path.parents[2] == run_dir and record["run_dir"] == str(run_dir)
     assert record["checkpoint"] == str(path if absolute else path.relative_to(run_dir))
@@ -169,7 +188,7 @@ def test_missing_ema_and_missing_latest_fail_explicitly(tmp_path, restore):
     ("bimanual_unlock_ipad", False, False, {"unlock_state": "failed", "unlock_index": 0, "failure_reason": "wrong_digit"}),
 ])
 def test_dexjoco_three_seed_rollout(tmp_path, monkeypatch, restore, task_name, success, truncated, diagnostics):
-    save_run(tmp_path, dexjoco_task=task_name)
+    save_run(tmp_path, dexjoco_task=task_name, env_kwargs={"randomize_dynamics": True})
     bimanual = task_name.startswith("bimanual_")
     observation = {"proprio": np.zeros(46 if bimanual else 23)}
     events = []
@@ -248,6 +267,33 @@ def test_dexjoco_three_seed_rollout(tmp_path, monkeypatch, restore, task_name, s
         rollout.evaluate_policy(tmp_path, env_rebuild_interval=1)
 
 
+@pytest.mark.parametrize("train_group, env_kwargs, flags, expected", [
+    ("rand_obj", None, [], False),
+    ("rand_full", None, [], False),
+    ("rand_obj", {"randomize": True}, [], False),
+    ("rand_obj", {"randomize": False}, ["--randomize"], True),
+    ("rand_full", {"randomize": True}, ["--no-randomize"], False),
+])
+def test_dexjoco_cli_randomization(tmp_path, monkeypatch, restore, train_group, env_kwargs, flags, expected):
+    save_run(tmp_path, dexjoco_task="water_plant", train_group=train_group, env_kwargs=env_kwargs)
+
+    def make_env(task, **kwargs):
+        assert kwargs["randomize"] is expected
+        return SimpleNamespace(
+            dt=0.05, camera="front", data_processing={"proprio": {}}, unwrapped=SimpleNamespace(randomize_dynamics=False, **kwargs),
+            reset=lambda: ({}, {}), action_cnt=1, close=lambda: None,
+        )
+
+    monkeypatch.setitem(sys.modules, "dexjoco.policy_env", SimpleNamespace(DexJoCoEnv=make_env, SIMULATOR_REVISION="test"))
+    monkeypatch.setattr(DexJoCoRunner, "_run_episode", lambda *args: (True, 1, {}))
+    output = tmp_path / "eval_result"
+    evaluate.main([str(tmp_path), "--eval-seeds", "0", "--episodes-per-seed", "1", "--output-dir", str(output), *flags])
+    record = json.loads((output / "result_details.json").read_text())
+    assert record["protocol"]["env_kwargs"]["randomize"] is expected
+    assert record["dexjoco"]["eval_group"] == ("rand_full" if expected else "rand_obj")
+    assert record["dexjoco"]["train_group"] == train_group
+
+
 def test_seed_level_statistics():
     def group(steps):
         episodes = [{"success": n is not None, "steps": n, "total_steps": n + 1 if n is not None else 10} for n in steps]
@@ -265,7 +311,7 @@ def test_seed_level_statistics():
 
 def test_incomplete_group_preserves_progress(tmp_path, monkeypatch, restore):
     save_run(tmp_path)
-    monkeypatch.setattr(SimRunner, "load_seed_pool", staticmethod(lambda task: list(range(6))))
+    monkeypatch.setattr(SimRunner, "load_seed_pool", staticmethod(lambda task: list(range(200))))
     path = tmp_path / "result/result_details.json"
 
     def run(self, *, eval_seed, episode_seeds, **kwargs):
@@ -284,8 +330,16 @@ def test_incomplete_group_preserves_progress(tmp_path, monkeypatch, restore):
     assert not incomplete["completed"] and incomplete["statistics"] is None
 
 
-def test_refuse_insufficient_pool_and_duplicate_eval_seeds(tmp_path):
-    with pytest.raises(ValueError, match="149 seeds, need 150"):
-        group_episode_seeds(list(range(149)), [0, 1, 2], 50)
+def test_fixed_group_bounds():
+    with pytest.raises(ValueError, match="group ID 2: pool of 149 seeds supports 2 complete groups"):
+        group_episode_seeds(list(range(149)), [2], 2)
+    with pytest.raises(ValueError, match="group ID -1"):
+        group_episode_seeds(list(range(200)), [-1], 2)
+    for count in (-1, 0, 51):
+        with pytest.raises(ValueError, match=r"episodes_per_seed must be in \[1, 50\]"):
+            group_episode_seeds(list(range(200)), [0], count)
+
+
+def test_refuse_duplicate_eval_seeds(tmp_path):
     with pytest.raises(ValueError, match="duplicate"):
         rollout.evaluate_policy(tmp_path, eval_seeds=[0, 0])
