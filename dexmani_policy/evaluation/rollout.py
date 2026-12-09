@@ -32,7 +32,8 @@ def build_runner(cfg, agent, *, inference_steps, action_steps, skip_intermediate
         if cfg["action_key"] != "action_rotvec":
             raise ValueError("DexJoCo requires action_key='action_rotvec'")
         env_kwargs = options.get("env_kwargs") or {}
-        options.update(env_kwargs={**env_kwargs, "randomize": bool(randomize)}, data_processing=cfg["data_processing"])
+        options["env_kwargs"] = {**env_kwargs, "randomize": bool(randomize), "randomize_dynamics": False}
+        options["data_processing"] = cfg["data_processing"]
     elif issubclass(runner_class, SimRunner):
         if cfg["action_key"] == "action_rotvec":
             raise ValueError("DexManiSim does not support action_key='action_rotvec'")

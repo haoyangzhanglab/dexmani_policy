@@ -81,7 +81,7 @@ bash scripts/eval/evaluate.sh "$RUN" --no-randomize
 正式协议依次评测 Seed 0、1、2，每组 50 个 Episode，共 150 个。主指标是三个组各自成功率的 **Mean ± Std**，Std 使用样本标准差（`ddof=1`）。终端显示百分比，JSON 保存 0～1 的成功率。单组调试时标准差为 `null`。
 
 - **DexManiSim** 将任务的固定 Seed Pool 排序，以 shuffle seed 0 打乱，再按每组 50 个 `episode_seed` 连续切分。`eval_seed` 是组号。默认组 0、1、2 使用打乱后的前 150 个种子。不同策略和 checkpoint 共享各组内容，执行顺序与单独选组均不影响结果。`--episodes-per-seed N` 取各正式组的前 N 个（1～50）。每回合以实际的 `episode_seed` 重置环境并初始化独立 Torch Generator。结果的 `protocol.eval_pool_shuffle_seed` 和 `protocol.eval_group_size` 记录分组规则。可用 `--env-rebuild-interval` 调整组内重建间隔。训练时可用 `+env_runner.skip_intermediate_observations=true` 设置评测跳帧，评测时可用 `--skip-intermediate-observations` 或 `--no-skip-intermediate-observations` 覆盖。录像时须关闭跳帧。
-- **DexJoCo** 为每个 `eval_seed` 初始化 Python、NumPy 和 Torch 的随机流，再用该 seed 创建独立环境。正式评测在同一环境连续 reset 并运行 50 个 Episode，结果用从 0 开始的 `episode_index` 标识回合。默认评测条件固定为 `rand_obj`，与 checkpoint 的训练组无关。`--no-randomize` 显式选择 `rand_obj`，评测 `rand_full` 必须显式传入 `--randomize`。结果中的 `dexjoco.eval_group` 记录环境实际使用的条件。
+- **DexJoCo** 为每个 `eval_seed` 初始化 Python、NumPy 和 Torch 的随机流，再用该 seed 创建独立环境。正式评测在同一环境连续 reset 并运行 50 个 Episode，结果用从 0 开始的 `episode_index` 标识回合。默认使用 `rand_obj`。`--no-randomize` 显式选择 `rand_obj`，`--randomize` 显式启用 `rand_full` 视觉随机化。两种模式均固定关闭动力学随机化（`randomize_dynamics=False`），与训练组和 checkpoint 保存的随机化配置无关。结果中的 `dexjoco.eval_group` 和 `dexjoco.randomize_dynamics` 记录环境实际使用的条件。
 
 比较同一任务的不同策略时，须保持评测组、每组回合数、控制频率、`action_steps`、`inference_steps`、随机化条件及其他环境参数一致。
 

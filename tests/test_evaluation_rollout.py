@@ -188,7 +188,7 @@ def test_missing_ema_and_missing_latest_fail_explicitly(tmp_path, restore):
     ("bimanual_unlock_ipad", False, False, {"unlock_state": "failed", "unlock_index": 0, "failure_reason": "wrong_digit"}),
 ])
 def test_dexjoco_three_seed_rollout(tmp_path, monkeypatch, restore, task_name, success, truncated, diagnostics):
-    save_run(tmp_path, dexjoco_task=task_name, env_kwargs={"randomize_dynamics": True})
+    save_run(tmp_path, dexjoco_task=task_name, env_kwargs={"offsamples": 4})
     bimanual = task_name.startswith("bimanual_")
     observation = {"proprio": np.zeros(46 if bimanual else 23)}
     events = []
@@ -199,8 +199,10 @@ def test_dexjoco_three_seed_rollout(tmp_path, monkeypatch, restore, task_name, s
         dt = 0.05
         camera = "back" if bimanual else "front"
 
-        def __init__(self, task, *, seed, sensor_modalities, action_format, record_video, randomize, randomize_dynamics):
+        def __init__(self, task, *, seed, sensor_modalities, action_format, record_video, randomize, randomize_dynamics,
+                     offsamples):
             assert (task, sensor_modalities, record_video, randomize) == (task_name, ["proprio"], True, True)
+            assert offsamples == 4 and randomize_dynamics is False
             assert torch.initial_seed() == seed
             self.unwrapped = SimpleNamespace(action_format=action_format, randomize=randomize, randomize_dynamics=randomize_dynamics)
             self.data_processing: dict[str, dict] = {"proprio": {}}
@@ -237,8 +239,9 @@ def test_dexjoco_three_seed_rollout(tmp_path, monkeypatch, restore, task_name, s
     monkeypatch.setattr(video, "save_episode_video", lambda frames, fps, path: str(path))
     record, path = rollout.evaluate_policy(tmp_path, episodes_per_seed=2, device="cpu", video=True, randomize=True)
     assert json.loads(path.read_text()) == record
+    assert record["protocol"]["env_kwargs"] == {"offsamples": 4, "randomize": True, "randomize_dynamics": False}
     assert record["dexjoco"] == {
-        "simulator_revision": "test", "task": task_name, "eval_group": "rand_full", "randomize_dynamics": True,
+        "simulator_revision": "test", "task": task_name, "eval_group": "rand_full", "randomize_dynamics": False,
         "camera": Env.camera, "sensor_modalities": ["proprio"], "observation_processing": {"proprio": {}},
         "action_format": "rotvec", "policy_rng": "seed_once_per_eval_seed", "train_group": "rand_obj",
     }
@@ -270,17 +273,19 @@ def test_dexjoco_three_seed_rollout(tmp_path, monkeypatch, restore, task_name, s
 @pytest.mark.parametrize("train_group, env_kwargs, flags, expected", [
     ("rand_obj", None, [], False),
     ("rand_full", None, [], False),
-    ("rand_obj", {"randomize": True}, [], False),
-    ("rand_obj", {"randomize": False}, ["--randomize"], True),
-    ("rand_full", {"randomize": True}, ["--no-randomize"], False),
+    ("rand_full", {"randomize_dynamics": False}, [], False),
+    ("rand_obj", {"randomize": True, "randomize_dynamics": True}, [], False),
+    ("rand_obj", {"randomize": False, "randomize_dynamics": True}, ["--randomize"], True),
+    ("rand_full", {"randomize": True, "randomize_dynamics": True}, ["--no-randomize"], False),
 ])
 def test_dexjoco_cli_randomization(tmp_path, monkeypatch, restore, train_group, env_kwargs, flags, expected):
     save_run(tmp_path, dexjoco_task="water_plant", train_group=train_group, env_kwargs=env_kwargs)
 
     def make_env(task, **kwargs):
         assert kwargs["randomize"] is expected
+        assert kwargs["randomize_dynamics"] is False
         return SimpleNamespace(
-            dt=0.05, camera="front", data_processing={"proprio": {}}, unwrapped=SimpleNamespace(randomize_dynamics=False, **kwargs),
+            dt=0.05, camera="front", data_processing={"proprio": {}}, unwrapped=SimpleNamespace(**kwargs),
             reset=lambda: ({}, {}), action_cnt=1, close=lambda: None,
         )
 
@@ -290,6 +295,8 @@ def test_dexjoco_cli_randomization(tmp_path, monkeypatch, restore, train_group, 
     evaluate.main([str(tmp_path), "--eval-seeds", "0", "--episodes-per-seed", "1", "--output-dir", str(output), *flags])
     record = json.loads((output / "result_details.json").read_text())
     assert record["protocol"]["env_kwargs"]["randomize"] is expected
+    assert record["protocol"]["env_kwargs"]["randomize_dynamics"] is False
+    assert record["dexjoco"]["randomize_dynamics"] is False
     assert record["dexjoco"]["eval_group"] == ("rand_full" if expected else "rand_obj")
     assert record["dexjoco"]["train_group"] == train_group
 

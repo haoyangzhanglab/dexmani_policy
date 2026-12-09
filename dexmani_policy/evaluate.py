@@ -21,7 +21,8 @@ def main(argv=None):
     parser.add_argument("--output-dir", help="Empty result directory (default: run_dir/eval/<eval_id>)")
     parser.add_argument("--video", action="store_true", help="Save episode videos")
     parser.add_argument("--randomize", action=argparse.BooleanOptionalAction,
-                        help="Enable DexJoCo rand_full. The default and --no-randomize use rand_obj.")
+                        help="DexJoCo visual randomization (enabled: rand_full, default: rand_obj). "
+                             "Dynamics randomization is always off.")
     parser.add_argument("--skip-intermediate-observations", action=argparse.BooleanOptionalAction,
                         help="Only read frames used for inference (DexManiSim, without video)")
     parser.add_argument("--env-rebuild-interval", type=int,
