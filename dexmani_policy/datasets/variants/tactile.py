@@ -22,8 +22,8 @@ class AdapTacDataset(DemonstrationDataset):
         return sampler
 
     def _read_samples(self, indices: list[int]) -> list[dict[str, np.ndarray]]:
-        samples = super()._read_samples(indices)
-        window, start, end = self.sampler.window_info(np.asarray(indices)[:, None])
+        window, start, end = self.sampler.batch_window_bounds(indices)
+        samples = self.sampler.read_windows(window, start, end)
         # Extra left padding still anchors future force at the next frame after the observed history.
         first = np.maximum(window, start - self.action_start_index)
         rows = np.clip(first + np.arange(self.horizon + 1), start, end - 1)

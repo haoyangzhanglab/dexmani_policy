@@ -90,24 +90,11 @@ class PolicyRuntime:
     def predict(self, observation, *, rtc_prefix=None, delay_steps=0, rtc_guidance_cap=0.0):
         import torch
 
-        if type(delay_steps) is not int or delay_steps < 0:
-            raise ValueError("delay_steps must be a non-negative integer")
-        if rtc_prefix is None:
-            if delay_steps:
-                raise ValueError("No prefix requires delay_steps=0")
-        else:
+        if rtc_prefix is not None:
             prefix = np.asarray(rtc_prefix)
-            if (
-                prefix.ndim != 2
-                or prefix.shape[1] != self.info.control_action_dim
-                or prefix.dtype.kind not in "fiu"
-                or not delay_steps <= len(prefix) <= self.info.future_steps
-            ):
-                raise ValueError("Invalid physical RTC prefix")
-            prefix = contiguous_numpy(prefix, dtype=np.float32)
-            if not np.isfinite(prefix).all():
-                raise ValueError("Nonfinite physical RTC prefix")
-            rtc_prefix = torch.from_numpy(prefix).unsqueeze(0).to(self.generator.device)
+            if prefix.dtype.kind not in "fiu":
+                raise ValueError("Physical RTC prefix must be a real numeric array")
+            rtc_prefix = torch.from_numpy(contiguous_numpy(prefix, dtype=np.float32)).unsqueeze(0)
         return predict_actions(
             self.agent, observation, rgb_preprocessing=self.info.rgb_preprocessing, inference_steps=self.info.inference_steps,
             generator=self.generator, rtc_prefix=rtc_prefix,

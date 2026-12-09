@@ -3,11 +3,7 @@ defaults:
   - _self_
   - tactile: force
 
-# AdapTac 扩展：分指未来力预测、池化前双向交互与力引导融合。
-# 本项目适配：Point Transformer 场景编码、五指触觉 token、历史特征拼接及 joint state 条件。
-# 默认预测 q+1…q+15 的五指绝对力。越过 episode 末尾时重复末帧，完整序列参与 MSE。
-# identity 保留数据单位和传感器坐标。
-# 当前仿真值为传感器轴力 / [50,50,100] N（法向 max(0,-z)，生产端裁剪），不是原始牛顿值。
+# 触觉预测从最后一帧观测的下一帧开始。越过 episode 末尾时重复末帧，完整序列参与 MSE。
 
 policy_name: adaptac
 

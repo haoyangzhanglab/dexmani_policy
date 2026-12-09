@@ -1,7 +1,5 @@
 # AFRO: KolaKivy/AFRO@283024a49e2c14bc030debf15383a4e7ee73836d.
 
-import math
-
 import torch
 from diffusers.schedulers.scheduling_ddim import DDIMScheduler
 from timm.layers import GELUTanh, Mlp
@@ -14,6 +12,7 @@ from dexmani_policy.agents.action_decoders.backbones.modules import (
 )
 from dexmani_policy.agents.modules import build_mlp
 from dexmani_policy.agents.obs_encoder.pointcloud.pointnet import PointNet
+from dexmani_policy.common.config import validate_loss_weights
 from dexmani_policy.common.normalizer import (
     LinearNormalizer,
     normalization_feature_shapes,
@@ -118,8 +117,7 @@ class AFRO(nn.Module):
                  covariance_weight=1.0):
         super().__init__()
         self.loss_weights = (invariance_weight, variance_weight, covariance_weight)
-        if any(not math.isfinite(w) or w < 0 for w in self.loss_weights) or not any(self.loss_weights):
-            raise ValueError("VICReg weights must be finite, nonnegative, and at least one positive")
+        validate_loss_weights(self.loss_weights)
         self.ema_target_epoch = ema_target_epoch
         self.encoder = PointNet(3, 64, pooling="max")
         self.teacher = PointNet(3, 64, pooling="max")

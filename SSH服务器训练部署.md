@@ -4,14 +4,42 @@
 
 ## 1. 连接服务器，确定路径
 
-本地需要 SSH 和 rsync，远端需要 Bash、rsync、tmux、GPU，以及已安装[训练依赖](README.md#安装与数据准备)的 Python 环境。连接示例服务器需要访问其内网。在本地 `~/.ssh/config` 中添加或复用以下别名。
+本地需要 SSH 和 rsync，并能访问跳板机。训练服务器需要 Bash、rsync、tmux、GPU 和已安装训练依赖的 Python 环境。[训练依赖](README.md#安装与数据准备)
+
+当前工作站已配置两跳公钥登录，运行 `ssh dexserver` 即可以 `zjuri` 身份进入训练服务器。SSH、rsync 和远程训练脚本都使用 `dexserver`，由本机通过 `dexjump` 建立连接。
+
+本机 `~/.ssh/config` 的相关设置如下。两跳均使用 `IdentityFile` 指定的密钥。
 
 ```sshconfig
+Host dexjump
+    HostName 192.168.88.195
+    Port 51822
+    User zjurobot
+
 Host dexserver
     HostName 192.168.88.230
     Port 51822
     User zjuri
+    ProxyJump dexjump
+    ControlMaster auto
+    ControlPath ~/.ssh/dex-%C
+    ControlPersist 1h
+    ServerAliveInterval 60
+    ServerAliveCountMax 5
+
+Host dexjump dexserver
+    IdentityFile ~/.ssh/id_rsa
+    IdentitiesOnly yes
 ```
+
+在新工作站上配置时，将 `IdentityFile` 换成该机的密钥路径，再按以下顺序登记对应的公钥。当前工作站已完成登记。
+
+```bash
+ssh-copy-id -i ~/.ssh/id_rsa.pub dexjump
+ssh-copy-id -i ~/.ssh/id_rsa.pub dexserver
+```
+
+同一工作站上的多个终端可以复用训练机连接，空闲 1 小时后自动关闭。用 `ssh -O check dexserver` 查看复用状态，或用 `ssh -O exit dexserver` 提前关闭连接。
 
 将 `REPO`、`DATA_ROOT` 和 `PYTHON` 改为远端实际的绝对路径。`REPO` 用于保存源码快照和日志，`DATA_ROOT` 用于示教、权重和本例的实验结果。先确认账号和主机。
 

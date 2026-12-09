@@ -68,8 +68,8 @@ class _FlowDecoder(nn.Module):
             self.num_inference_steps if inference_steps is None
             else positive_int(inference_steps, "inference_steps")
         )
-        guided = rtc_enabled(rtc_prefix, action_shape, history_offset, rtc_guidance_cap)
-        rtc_context = torch.inference_mode(False) if guided else nullcontext()
+        guided = rtc_enabled(rtc_prefix, action_shape, history_offset, delay_steps, rtc_guidance_cap)
+        rtc_context: torch.inference_mode | nullcontext = torch.inference_mode(False) if guided else nullcontext()
         with rtc_context, torch.no_grad():
             if guided:
                 # RTC differentiates through x, and autograd may need to save the condition.

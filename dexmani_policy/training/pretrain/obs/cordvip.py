@@ -1,7 +1,5 @@
 # CordViP: xuanxuanzzzii/cordvip@ad6d441abe7b0480cf79b0311db266965c1313b6.
 
-import math
-
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -10,6 +8,7 @@ from dexmani_policy.agents.modules import build_mlp
 from dexmani_policy.agents.obs_encoder.interaction.correspondence import (
     ContactCoordinationEncoder,
 )
+from dexmani_policy.common.config import validate_loss_weights
 from dexmani_policy.common.normalizer import (
     LinearNormalizer,
     normalization_feature_shapes,
@@ -36,9 +35,7 @@ class CordViP(nn.Module):
         contact_loss_weight=1.0, arm_loss_weight=1.0, hand_loss_weight=1.0,
     ):
         super().__init__()
-        weights = (contact_loss_weight, arm_loss_weight, hand_loss_weight)
-        if any(not math.isfinite(w) or w < 0 for w in weights) or not any(w > 0 for w in weights):
-            raise ValueError("Loss weights must be finite, nonnegative, and at least one positive")
+        validate_loss_weights((contact_loss_weight, arm_loss_weight, hand_loss_weight))
         self.encoder = ContactCoordinationEncoder()
         self.n_obs_steps = n_obs_steps
         dims = {"hand_pointcloud": 3, "object_pointcloud": 3, "joint_state": 19}

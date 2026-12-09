@@ -42,9 +42,11 @@ class EpisodeRunner:
         self.env_kwargs = env_kwargs or {}
         self.agent = agent
         self.inference_steps = inference_steps
-        self.action_steps = positive_int(agent.n_action_steps if action_steps is None else action_steps, "action_steps")
-        if self.action_steps > agent.future_steps:
+        if action_steps is None:
+            action_steps = agent.n_action_steps
+        elif positive_int(action_steps, "action_steps") > agent.future_steps:
             raise ValueError(f"action_steps must not exceed future_steps ({agent.future_steps})")
+        self.action_steps = action_steps
         self.n_obs_steps = agent.n_obs_steps
         self.sensor_modalities = [key for key in agent.normalization_dims if key != "action"]
         self.rgb_preprocessing = rgb_preprocessing

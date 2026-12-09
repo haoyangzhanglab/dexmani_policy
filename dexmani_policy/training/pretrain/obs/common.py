@@ -108,7 +108,7 @@ def evaluate(model, dataset, batch_size, device, *, stop):
     device = torch.device(device)
     rng_state, training = get_rng_state(device), model.training
     try:
-        # Reuse the same diffusion noise across validations without seeding other GPUs.
+        # Seed the validation device without resetting other GPUs.
         validation_seed = 0
         torch.set_rng_state(torch.Generator().manual_seed(validation_seed).get_state())
         if device.type == "cuda":

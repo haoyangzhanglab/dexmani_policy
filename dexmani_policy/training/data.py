@@ -125,12 +125,14 @@ def build_dataset(cfg):
         else:
             dims[key] = buffer[key].shape[-1]
     dims["action"] = dataset.action_dim
-    if cfg.agent.action_dim is None:
-        cfg.agent.action_dim = dims["action"]
-    if "state_key" in cfg.agent and cfg.agent.state_dim is None:
-        cfg.agent.state_dim = dims[cfg.agent.state_key]
-    if dims["action"] != cfg.agent.action_dim:
-        raise ValueError("Dataset action width including auxiliary targets must match agent.action_dim")
+    width_fields = {"action_dim": "action"}
+    if "state_dim" in cfg.agent:
+        width_fields["state_dim"] = cfg.agent.get("state_key", "joint_state")
+    for setting, field in width_fields.items():
+        if cfg.agent[setting] is None:
+            cfg.agent[setting] = dims[field]
+        elif cfg.agent[setting] != dims[field]:
+            raise ValueError(f"agent.{setting}={cfg.agent[setting]} does not match dataset {field} width {dims[field]}")
     print(f"[Dataset] {dataset.training_summary()}")
     return dataset, {"field_dims": dims, "control_dt_s": dt}
 

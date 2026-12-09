@@ -59,7 +59,6 @@ class EpisodeStore:
                 raise ValueError(f"{self.path}: source_episodes must identify every Real segment")
             self.episode_groups = sources
         else:
-            # Current simulation stores contain independent episodes.
             self.episode_groups = list(range(self.n_episodes))
 
     def read_chunk(self, key, start, stop, *, columns=None):

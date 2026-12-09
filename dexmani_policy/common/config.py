@@ -84,6 +84,11 @@ def positive_int(value: int, name: str) -> int:
     return value
 
 
+def validate_loss_weights(weights: tuple[float, ...]) -> None:
+    if not all(0 <= weight < math.inf for weight in weights) or not any(weights):
+        raise ValueError("Loss weights must be finite, nonnegative, and at least one positive")
+
+
 def validate_action_window(horizon: int, n_obs_steps: int, n_action_steps: int) -> None:
     for name, value in (
         ("horizon", horizon),

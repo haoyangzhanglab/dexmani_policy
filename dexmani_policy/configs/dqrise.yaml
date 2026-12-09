@@ -2,8 +2,6 @@ defaults:
   - common
   - _self_
 
-# flow 联合预测 7 维手臂关节和 1 个 PC1 手型编号。
-
 policy_name: dqrise
 
 horizon: 16

@@ -114,7 +114,7 @@ class ResidualVectorQuantizer(nn.Module):
 
     @torch.no_grad()
     def pop_epoch_metrics(self) -> dict[str, dict[str, int | float]]:
-        state_names = ("embed", "embedding_sum", "cluster_size")
+        state_names = ("embedding_sum", "cluster_size")
         summaries = []
         for layer in self.layers:
             hits = layer.epoch_hits
@@ -133,17 +133,17 @@ class ResidualVectorQuantizer(nn.Module):
 
         metrics = {}
         for i, (used, perplexity, max_norm) in enumerate(zip(used_codes, perplexities, max_norms)):
+            if not math.isfinite(max_norm):
+                raise FloatingPointError(f"VQ EMA numerical failure: layer={i}, invalid_state=embed")
             if used == 0:
                 raise FloatingPointError(f"VQ EMA numerical failure: layer={i}, no assignments")
-            layer_metrics = {
+            if not math.isfinite(perplexity):
+                raise FloatingPointError(f"VQ EMA numerical failure: layer={i}, invalid_metric=perplexity")
+            metrics[f"vq_layer_{i}"] = {
                 "used_codes": int(used), "perplexity": perplexity,
                 "zero_hit_ratio": 1 - used / self.layers[i].codebook_size,
                 "max_embedding_norm": max_norm,
             }
-            for name, value in layer_metrics.items():
-                if not math.isfinite(value):
-                    raise FloatingPointError(f"VQ EMA numerical failure: layer={i}, invalid_metric={name}")
-            metrics[f"vq_layer_{i}"] = layer_metrics
 
         for layer in self.layers:
             layer.epoch_hits.zero_()

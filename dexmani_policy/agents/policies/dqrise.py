@@ -49,7 +49,6 @@ class DQRISE(Policy):
         self,
         *,
         num_codes: int,
-        hand_coordinate_dim: Literal[1] = 1,
         horizon: int = 16,
         n_obs_steps: int = 2,
         n_action_steps: int = 8,
@@ -75,8 +74,8 @@ class DQRISE(Policy):
         time_shift_alpha: float = 3.0,
         action_repeat: int = 4,
     ) -> None:
-        if action_dim != self.arm_dim + self.hand_dim or hand_coordinate_dim != 1:
-            raise ValueError("DQ-RISE requires 7 arm joints and 12 hand joints represented by one scalar hand rank")
+        if action_dim != self.arm_dim + self.hand_dim:
+            raise ValueError("DQ-RISE requires 7 arm joints and 12 hand joints")
 
         obs_encoder = RGBPointObservationEncoder(
             pc_dim=pc_dim,

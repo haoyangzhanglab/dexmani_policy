@@ -5,6 +5,7 @@ from typing import Any, cast
 import torch
 from torch import nn
 
+from dexmani_policy.agents.action_decoders.sampling.rtc import rtc_enabled
 from dexmani_policy.common.config import (
     POINT_CLOUD_FIELDS,
     InvalidObservationError,
@@ -209,6 +210,38 @@ class Policy(nn.Module):
         rtc_guidance_cap: float = 0.0,
     ) -> dict[str, torch.Tensor]:
         device = next(self.parameters()).device
+        kwargs = {}
+        if rtc_prefix is not None or type(delay_steps) is not int or delay_steps or rtc_guidance_cap:
+            if not self.supports_rtc:
+                raise NotImplementedError(f"{type(self).__name__} does not support RTC")
+            # AdapTac samples its condition, so reject invalid requests before advancing the generator.
+            batch = next(iter(obs_dict.values())).shape[0]
+            guided = rtc_enabled(
+                rtc_prefix, (batch, self.future_steps, self.control_action_dim),
+                offset=0, delay=delay_steps, beta=rtc_guidance_cap,
+            )
+        else:
+            guided = False
+        if rtc_prefix is not None:
+            if rtc_prefix.shape[-1] != self.control_action_dim:
+                raise ValueError(f"Physical RTC prefix must have shape [B, L, {self.control_action_dim}]")
+            if rtc_prefix.dtype == torch.bool or rtc_prefix.is_complex():
+                raise ValueError("Physical RTC prefix must contain real numeric actions")
+            rtc_prefix = rtc_prefix.float()
+            if not rtc_prefix.isfinite().all():
+                raise ValueError("Nonfinite physical RTC prefix")
+            if guided:
+                rtc_prefix = rtc_prefix.to(device)
+                if self.center_rotvec:
+                    rtc_prefix = rebase_eef_rotvec(rtc_prefix)
+                field = self.normalizer["action"]
+                scale = field.scale[: self.control_action_dim]
+                offset = field.offset[: self.control_action_dim]
+                kwargs = {
+                    "rtc_prefix": rtc_prefix * scale + offset, "delay_steps": delay_steps,
+                    "history_offset": self.action_start_index, "rtc_guidance_cap": rtc_guidance_cap,
+                }
+
         obs = {}
         for key, value in obs_dict.items():
             if key in POINT_CLOUD_FIELDS:
@@ -221,24 +254,7 @@ class Policy(nn.Module):
                 validate_point_cloud(key, value, width=width)
             obs[key] = value.to(device)
         condition = self._inference_condition(obs, generator)
-        if not self.supports_rtc and (rtc_prefix is not None or delay_steps or rtc_guidance_cap):
-            raise NotImplementedError(f"{type(self).__name__} does not support RTC")
-
         action_shape = (condition.shape[0], self.horizon, self.decoder_action_dim)
-        kwargs = {}
-        if rtc_prefix is not None:
-            field = self.normalizer["action"]
-            scale = field.scale[: self.control_action_dim]
-            offset = field.offset[: self.control_action_dim]
-            rtc_prefix = rtc_prefix.to(device=condition.device, dtype=torch.float32)
-            if self.center_rotvec:
-                rtc_prefix = rebase_eef_rotvec(rtc_prefix)
-            kwargs = {
-                "rtc_prefix": rtc_prefix * scale + offset,
-                "delay_steps": delay_steps,
-                "history_offset": self.action_start_index,
-                "rtc_guidance_cap": rtc_guidance_cap,
-            }
         prediction = self.action_decoder.predict_action(
             condition, action_shape, inference_steps=inference_steps, generator=generator, **kwargs
         )

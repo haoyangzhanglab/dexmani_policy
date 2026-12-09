@@ -190,7 +190,6 @@ class AdapTac(DiffusionPolicy):
         obs = self._preprocess_obs(obs_dict)
         # Identity keeps current force, future target and prediction in dataset coordinates and units.
         current_force = obs[self.force_key].reshape(-1, self.n_obs_steps, self.force_dim)
-        # Shared frame encoders return [B*N,D]; concatenate each sample's oldest-to-newest history.
         features = tuple(
             feature.unflatten(0, (-1, self.n_obs_steps)).flatten(1)
             for feature in self.obs_encoder(obs)
