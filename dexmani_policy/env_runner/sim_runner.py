@@ -61,8 +61,8 @@ class EpisodeRunner:
         history = [history[0]] * (self.n_obs_steps - len(history)) + history
         return {name: [obs[name] for obs in history] for name in self.sensor_modalities}
 
-    def _run_episode(self, env, initial_observation, episode_seed: int | None) -> tuple[bool, int | None]:
-        """Record first raw success separately from the final hold/grace success."""
+    def _run_episode(self, env, initial_observation, episode_seed: int | None) -> tuple[bool, int | None, dict[str, Any]]:
+        """Return final success, the first step meeting the success condition, and terminal info."""
         self.obs_buffer.clear()
         self.update_obs(initial_observation)
         generator = None
@@ -94,20 +94,28 @@ class EpisodeRunner:
                     task_done_step = env.action_cnt
 
                 if done or truncated:
-                    return bool(info["success"]), task_done_step
+                    return bool(info["success"]), task_done_step, info
 
     def _episode_result(self, env, observation, *, eval_seed: int, index: int, video_save_dir: Path | None,
-                        episode_seed: int | None = None) -> dict[str, Any]:
+                        episode_seed: int | None = None, include_task_info: bool = False) -> dict[str, Any]:
         result: dict[str, Any] = {"task_name": self.task_name, "eval_seed": eval_seed, "video": None}
         if episode_seed is None:
             result["episode_index"] = index
         else:
             result["episode_seed"] = episode_seed
         try:
-            success, steps = self._run_episode(env, observation, episode_seed)
+            success, steps, final_info = self._run_episode(env, observation, episode_seed)
         except InvalidObservationError as exc:
             success, steps = False, None
             result["failure_reason"] = str(exc)
+        else:
+            if include_task_info:
+                task_info = {
+                    key: value for key, value in final_info.items()
+                    if key not in {"success", "success_condition", "is_success"}
+                }
+                if task_info:
+                    result["task_info"] = task_info
         result.update(success=success, steps=steps, total_steps=env.action_cnt)
         if video_save_dir is not None and env.action_cnt:
             from dexmani_policy.env_runner.video import save_episode_video

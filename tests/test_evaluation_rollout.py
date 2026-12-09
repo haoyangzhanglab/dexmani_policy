@@ -2,6 +2,7 @@ import json
 import random
 import sys
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock
 
 import numpy as np
@@ -18,18 +19,19 @@ from dexmani_policy.evaluation.metrics import summarize_episodes, summarize_seed
 from dexmani_policy.evaluation.seeds import group_episode_seeds
 
 
-def save_run(run_dir, runner=SimRunner, *, step=7, ema=True, latest=True):
-    dexjoco = runner is DexJoCoRunner
-    field = "proprio" if dexjoco else "joint_state"
-    cfg = {
+def save_run(run_dir, *, dexjoco_task=None, step=7, ema=True, latest=True):
+    runner = DexJoCoRunner if dexjoco_task else SimRunner
+    arms = 2 if dexjoco_task and dexjoco_task.startswith("bimanual_") else 1
+    dims = {"proprio": 23 * arms, "action": 22 * arms} if dexjoco_task else {"joint_state": 19, "action": 19}
+    cfg: dict[str, Any] = {
         "agent": {"_target_": "dexmani_policy.agents.policies.base.Policy", "horizon": 8,
                   "n_obs_steps": 2, "n_action_steps": 4},
         "env_runner": {"_target_": f"{runner.__module__}.{runner.__name__}",
-                       "task_name": "water_plant" if dexjoco else "multi_grasp",
-                       "env_kwargs": {"randomize_dynamics": True} if dexjoco else {"observation_keys": ["unused"]}},
-        "action_key": "action_rotvec" if dexjoco else "action", "control_dt_s": 0.05,
+                       "task_name": dexjoco_task or "multi_grasp",
+                       "env_kwargs": {"randomize_dynamics": True} if dexjoco_task else {"observation_keys": ["unused"]}},
+        "action_key": "action_rotvec" if dexjoco_task else "action", "control_dt_s": 0.05,
         "eval": {"inference_steps": 8, "use_ema": False}, "training_data": {"train_group": "rand_obj"},
-        "data_processing": {field: {}}, "normalization_dims": {field: 23 if dexjoco else 19, "action": 22 if dexjoco else 19},
+        "data_processing": {key: {} for key in dims if key != "action"}, "normalization_dims": dims,
     }
     return save_checkpoint(
         run_dir / "checkpoints" / f"step_{step:08d}.pt",
@@ -79,7 +81,9 @@ def test_default_cli_runs_latest_ema_on_three_disjoint_groups(tmp_path, monkeypa
 
         def step(self, action):
             self.action_cnt += 1
-            return {}, 0, True, False, {"success": True, "success_condition": True}
+            done = self.action_cnt == 2
+            info = {"success": done, "success_condition": True, "executed_joint_action": action.copy()}
+            return {"joint_state": action}, 0, done, False, info
 
         def close(self):
             closed.append(self.count)
@@ -87,7 +91,7 @@ def test_default_cli_runs_latest_ema_on_three_disjoint_groups(tmp_path, monkeypa
     def predict(agent, history, *, generator, inference_steps, rgb_preprocessing):
         assert generator.initial_seed() == history["joint_state"][-1].item()
         assert inference_steps == 8
-        return [0]
+        return [history["joint_state"][-1]] * 2
 
     pool = list(range(200))
     monkeypatch.setattr(SimRunner, "load_seed_pool", staticmethod(lambda task: list(reversed(pool))))
@@ -110,12 +114,14 @@ def test_default_cli_runs_latest_ema_on_three_disjoint_groups(tmp_path, monkeypa
         seed = group["eval_seed"]
         assert group["statistics"]["n_episodes"] == 50
         assert all(ep["eval_seed"] == seed and "seed" not in ep for ep in group["episodes"])
+        assert all("task_info" not in ep for ep in group["episodes"])
         groups[seed] = [ep["episode_seed"] for ep in group["episodes"]]
     assert groups == group_episode_seeds(pool, [0, 1, 2], 50)
     assert resets == [seed for group in groups.values() for seed in group]
     assert len(set(resets)) == 150 and closed == [1, 24] + [25] * 5
     assert record["seed_results"][0]["episodes"][1]["reset_rebuilt_after"] == "scene must be rebuilt"
     assert record["completed"] and record["statistics"]["n_episodes"] == 150
+    assert (record["statistics"]["avg_steps"], record["statistics"]["avg_steps_all"]) == (1, 2)
     assert record["statistics"]["success_rate_std"] == 0
 
 
@@ -154,18 +160,28 @@ def test_missing_ema_and_missing_latest_fail_explicitly(tmp_path, restore):
     restore.assert_not_called()
 
 
-def test_dexjoco_seeds_constructor_and_continuous_rng(tmp_path, monkeypatch, restore):
-    save_run(tmp_path, DexJoCoRunner)
+@pytest.mark.parametrize("task_name, success, truncated, diagnostics", [
+    ("water_plant", True, False, {}),
+    ("pinch_tongs", False, True, {"pinch_count": 2}),
+    ("bimanual_hanoi", True, False, {
+        "tower_state": {"A": [], "B": [], "C": ["hanoi_disk_large", "hanoi_disk_medium", "hanoi_disk_small"]},
+    }),
+    ("bimanual_unlock_ipad", False, False, {"unlock_state": "failed", "unlock_index": 0, "failure_reason": "wrong_digit"}),
+])
+def test_dexjoco_three_seed_rollout(tmp_path, monkeypatch, restore, task_name, success, truncated, diagnostics):
+    save_run(tmp_path, dexjoco_task=task_name)
+    bimanual = task_name.startswith("bimanual_")
+    observation = {"proprio": np.zeros(46 if bimanual else 23)}
     events = []
     draws = []
     actions = []
 
     class Env:
         dt = 0.05
-        camera = "front"
+        camera = "back" if bimanual else "front"
 
         def __init__(self, task, *, seed, sensor_modalities, action_format, record_video, randomize, randomize_dynamics):
-            assert (task, sensor_modalities, record_video, randomize) == ("water_plant", ["proprio"], True, True)
+            assert (task, sensor_modalities, record_video, randomize) == (task_name, ["proprio"], True, True)
             assert torch.initial_seed() == seed
             self.unwrapped = SimpleNamespace(action_format=action_format, randomize=randomize, randomize_dynamics=randomize_dynamics)
             self.data_processing: dict[str, dict] = {"proprio": {}}
@@ -176,12 +192,16 @@ def test_dexjoco_seeds_constructor_and_continuous_rng(tmp_path, monkeypatch, res
             events.append(("reset", self.seed))
             draws.append((random.random(), np.random.rand()))
             self.action_cnt = 0
-            return {"proprio": np.zeros(23)}, {}
+            return observation, {"initial_state": np.zeros(3)}
 
         def step(self, action):
             actions.append(action)
             self.action_cnt += 1
-            return {}, 0, True, False, {"success": True, "success_condition": True}
+            if self.action_cnt == 1:
+                info = {"success": False, "success_condition": False, "is_success": False, "intermediate_only": True}
+                return observation, 0, False, False, info
+            info = {"success": success, "success_condition": success, "is_success": success, **diagnostics}
+            return {}, 0, not truncated, truncated, info
 
         def get_video(self):
             return []
@@ -199,20 +219,30 @@ def test_dexjoco_seeds_constructor_and_continuous_rng(tmp_path, monkeypatch, res
     record, path = rollout.evaluate_policy(tmp_path, episodes_per_seed=2, device="cpu", video=True, randomize=True)
     assert json.loads(path.read_text()) == record
     assert record["dexjoco"] == {
-        "simulator_revision": "test", "task": "water_plant", "eval_group": "rand_full", "randomize_dynamics": True,
-        "camera": "front", "sensor_modalities": ["proprio"], "observation_processing": {"proprio": {}},
+        "simulator_revision": "test", "task": task_name, "eval_group": "rand_full", "randomize_dynamics": True,
+        "camera": Env.camera, "sensor_modalities": ["proprio"], "observation_processing": {"proprio": {}},
         "action_format": "rotvec", "policy_rng": "seed_once_per_eval_seed", "train_group": "rand_obj",
     }
     assert events == [(kind, seed) for seed in [0, 1, 2] for kind in ("create", "reset", "reset", "close")]
+    assert record["statistics"] == {
+        "success_rate_mean": float(success), "success_rate_std": 0, "n_success": 6 if success else 0,
+        "n_episodes": 6, "n_seeds": 3, "avg_steps": 2 if success else None, "avg_steps_all": 2,
+    }
     for seed, group in enumerate(record["seed_results"]):
         py, np_rng = random.Random(seed), np.random.RandomState(seed)
         start = 2 * seed
         assert draws[start:start + 2] == [(py.random(), np_rng.rand()) for _ in range(2)]
-        expected = torch.rand(2, generator=torch.Generator().manual_seed(seed)).tolist()
-        assert actions[start:start + 2] == expected
+        expected = torch.rand(4, generator=torch.Generator().manual_seed(seed)).tolist()
+        assert actions[4 * seed:4 * (seed + 1)] == expected
         for index, ep in enumerate(group["episodes"]):
             assert (ep["eval_seed"], ep["episode_index"]) == (seed, index)
             assert "episode_seed" not in ep
+            assert "failure_reason" not in ep
+            assert (ep["success"], ep["steps"], ep["total_steps"]) == (success, 2 if success else None, 2)
+            if diagnostics:
+                assert ep["task_info"] == diagnostics
+            else:
+                assert "task_info" not in ep
             assert ep["video"] == f"videos/seed_{seed}/episode_{index}.mp4"
     with pytest.raises(ValueError, match="env_rebuild_interval=0"):
         rollout.evaluate_policy(tmp_path, env_rebuild_interval=1)

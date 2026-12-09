@@ -11,6 +11,12 @@ from dexmani_policy.common.image_util import preprocess_rgb, rgb_preprocessing_k
 from dexmani_policy.datasets.demonstration import DemonstrationDataset
 from dexmani_policy.datasets.transforms import ImageAugmentation
 from dexmani_policy.deployment import prepare_observations
+from dexmani_policy.training.config import load_config
+
+
+@pytest.mark.parametrize("overrides", [[], ["+eval=dexjoco_env"]])
+def test_flowmatch_rgb_color_augmentation_is_disabled(overrides):
+    assert load_config("flowmatch", overrides).dataset.get("rgb_color_aug") is None
 
 
 def test_resize_intrinsics():
@@ -78,7 +84,10 @@ def test_dataset_and_deployment_projection(make_store, monkeypatch):
            "camera_intrinsic": np.stack([intrinsic, intrinsic]),
            "camera_extrinsic": np.tile(extrinsic.ravel(), (2, 1))}
     config = {"rgb_preprocess_size": (12, 12), "rgb_random_crop_size": (9, 7)}
-    dataset = DemonstrationDataset(make_store([2], **raw), sensor_modalities=list(raw), obs_horizon=1, **config)
+    dataset = DemonstrationDataset(
+        make_store([2], **raw), sensor_modalities=list(raw), obs_horizon=1,
+        rgb_preprocess_size=config["rgb_preprocess_size"], rgb_random_crop_size=config["rgb_random_crop_size"],
+    )
     # Choose the eval center for this training window so both entry points must agree.
     monkeypatch.setattr(torch, "randint", lambda high, size: torch.tensor(2))
     obs = dataset[1]["obs"]
@@ -94,7 +103,7 @@ def test_dataset_and_deployment_projection(make_store, monkeypatch):
     processor = ImageProcessor(image_size=(18, 14), image_mean=(0, 0, 0), image_std=(1, 1, 1))
     image, transform = processor.process_images(obs["rgb"], return_transform=True)
     grid, valid = project_to_image(obs["point_cloud"], obs["camera_intrinsic"].reshape(1, 3, 3),
-                                   obs["camera_extrinsic"].reshape(1, 3, 4), transform, image.shape[-2:])
+                                   obs["camera_extrinsic"].reshape(1, 3, 4), transform, (image.shape[-2], image.shape[-1]))
     assert valid.tolist() == [[True, False, False]]
     # First point: original (3,2) -> resized (4.75,4.5) -> crop (2.75,2.5) -> model (6,5.5).
     pixel = (grid[0, 0] + 1) * torch.tensor([7, 9]) - 0.5

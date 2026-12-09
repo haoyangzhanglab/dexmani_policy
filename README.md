@@ -80,6 +80,7 @@ bash scripts/eval/evaluate.sh "$RUN" --eval-seeds 0 --episodes-per-seed 2
 - **DexJoCo** 为每个 `eval_seed` 新建一个环境，并在建环境前初始化 Python、NumPy 和 Torch 的随机流。组内连续 reset 并执行策略，结果用从 0 开始的 `episode_index` 标识回合。该组结束后关闭环境，再开始下一组。视觉随机化可用 `--randomize` 和 `--no-randomize` 切换。
 
 结果默认写入 `$RUN/eval/<eval_id>/result_details.json`，可用 `--output-dir` 指定空目录。文件逐回合更新，含实际 checkpoint、权重、评测协议和各组的完整回合记录。`completed=true` 表示所有组均已按指定数量结束。`avg_steps` 统计成功回合首次达到成功条件的平均步数，`avg_steps_all` 统计全部回合的平均执行步数。视频默认关闭，追加 `--video` 即可按 Seed 保存。
+DexJoCo 回合结果的可选字段 `task_info` 仅保存终止步的原生任务诊断，例如夹取次数、任务阶段、任务完成条件和任务自身的失败原因（`task_info.failure_reason`）。
 
 ## 策略配置
 

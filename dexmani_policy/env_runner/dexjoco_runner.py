@@ -39,7 +39,9 @@ class DexJoCoRunner(EpisodeRunner):
             self._validate_env(env)
             for index in range(episodes_per_seed):
                 observation, _ = env.reset()
-                yield self._episode_result(env, observation, eval_seed=eval_seed, index=index, video_save_dir=video_save_dir)
+                yield self._episode_result(
+                    env, observation, eval_seed=eval_seed, index=index, video_save_dir=video_save_dir, include_task_info=True,
+                )
 
     def _validate_env(self, env):
         from dexjoco.policy_env import SIMULATOR_REVISION

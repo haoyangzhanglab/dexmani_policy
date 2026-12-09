@@ -230,6 +230,7 @@ def test_rollout_records_invalid_episode_and_continues(monkeypatch):
     assert [ep["success"] for ep in episodes] == [False, False, False, False, True]
     for episode, reason in zip(episodes, ["all XYZ are zero", "Missing", "Nonfinite", "rectangular"]):
         assert reason in episode["failure_reason"]
+        assert "task_info" not in episode
     assert "failure_reason" not in episodes[-1]
 
 
