@@ -1,40 +1,25 @@
-import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
+import imageio.v3 as iio
 import numpy as np
 
+from dexmani_policy.common.io_util import cleanup_on_exit
 
-def save_episode_video(frames, fps, path) -> str:
-    from imageio_ffmpeg import get_ffmpeg_exe
+
+@contextmanager
+def open_video(path: Path, fps: float, width: int, height: int):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    writer = iio.imopen(path, "w", plugin="pyav")
+    with cleanup_on_exit(writer.close):
+        writer.init_video_stream("libx264", fps=float(fps), pixel_format="yuv444p" if width % 2 or height % 2 else "yuv420p")
+        yield writer
+
+
+def save_episode_video(frames: np.ndarray | None, fps: float, path: Path) -> None:
     if frames is None or len(frames) == 0:
         raise ValueError(f"No video frames for {path}")
-
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
     _, height, width, _ = frames.shape
-    cmd = [
-        get_ffmpeg_exe(),
-        "-y",
-        "-loglevel",
-        "error",
-        "-f",
-        "rawvideo",
-        "-pixel_format",
-        "rgb24",
-        "-video_size",
-        f"{width}x{height}",
-        "-framerate",
-        str(fps),
-        "-i",
-        "-",
-        "-pix_fmt",
-        "yuv420p",
-        "-vcodec",
-        "libx264",
-        "-crf",
-        "23",
-        str(path),
-    ]
-    frames = np.ascontiguousarray(frames, dtype=np.uint8)
-    subprocess.run(cmd, input=frames.data.cast("B"), check=True)
-    return str(path)
+    with open_video(path, fps, width, height) as writer:
+        for frame in frames:
+            writer.write_frame(frame)

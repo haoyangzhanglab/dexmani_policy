@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import subprocess
 from collections import deque
 from contextlib import ExitStack
+from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -13,15 +15,18 @@ from dexmani_policy.common.config import (
     InvalidObservationError,
     positive_int,
 )
-from dexmani_policy.common.io_util import cleanup_on_exit
 from dexmani_policy.common.pytorch_util import set_seed
 from dexmani_policy.deployment import predict_actions
+from dexmani_policy.evaluation.artifact import save_artifact
 
 if TYPE_CHECKING:
     from dexmani_policy.agents.policies.base import Policy
 
 
 class EpisodeRunner:
+    simulator: str
+    action_space: str
+
     def __init__(
         self,
         task_name: str,
@@ -61,8 +66,7 @@ class EpisodeRunner:
         history = [history[0]] * (self.n_obs_steps - len(history)) + history
         return {name: [obs[name] for obs in history] for name in self.sensor_modalities}
 
-    def _run_episode(self, env, initial_observation, episode_seed: int | None) -> tuple[bool, int | None, dict[str, Any]]:
-        """Return final success, the first step meeting the success condition, and terminal info."""
+    def _run_episode(self, env, initial_observation, episode_seed: int | None, actions: list[np.ndarray]):
         self.obs_buffer.clear()
         self.update_obs(initial_observation)
         generator = None
@@ -85,43 +89,56 @@ class EpisodeRunner:
             skip_steps = len(action_chunk) - self.n_obs_steps if skip_observations else 0
             for index, action in enumerate(action_chunk):
                 if index < skip_steps:
-                    _, _, done, truncated, info = env.step_physics(action, collect_tactile=collect_tactile)
+                    obs, _, done, truncated, info = env.step_physics(action, collect_tactile=collect_tactile)
                 else:
                     obs, _, done, truncated, info = env.step(action)
-                    if not (done or truncated):
-                        self.update_obs(obs)
+                executed = info["executed_joint_action"] if self.action_space == "joint" else action
+                actions.append(np.array(executed, copy=True))
+                if index >= skip_steps and not (done or truncated):
+                    self.update_obs(obs)
                 if info["success_condition"] and task_done_step is None:
                     task_done_step = env.action_cnt
 
                 if done or truncated:
-                    return bool(info["success"]), task_done_step, info
+                    return task_done_step, info, bool(done), bool(truncated)
 
-    def _episode_result(self, env, observation, *, eval_seed: int, index: int, video_save_dir: Path | None,
-                        episode_seed: int | None = None, include_task_info: bool = False) -> dict[str, Any]:
-        result: dict[str, Any] = {"task_name": self.task_name, "eval_seed": eval_seed, "video": None}
-        if episode_seed is None:
-            result["episode_index"] = index
-        else:
+    def _episode_result(
+        self, env, observation, *, eval_dir: Path, eval_seed: int, index: int, video: bool,
+        replay_metadata: dict[str, Any], episode_seed: int | None = None,
+    ) -> dict[str, Any]:
+        identity = {"task_name": self.task_name, "eval_seed": eval_seed, "episode_index": index}
+        result: dict[str, Any] = {**identity, "video": None}
+        if episode_seed is not None:
             result["episode_seed"] = episode_seed
+        actions: list[np.ndarray] = []
         try:
-            success, steps, final_info = self._run_episode(env, observation, episode_seed)
+            steps, info, terminated, truncated = self._run_episode(env, observation, episode_seed, actions)
         except InvalidObservationError as exc:
-            success, steps = False, None
+            steps, info, terminated, truncated = None, {"success": False, "failed": False}, False, False
             result["failure_reason"] = str(exc)
         else:
-            if include_task_info:
-                task_info = {
-                    key: value for key, value in final_info.items()
-                    if key not in {"success", "success_condition", "is_success"}
-                }
-                if task_info:
-                    result["task_info"] = task_info
-        result.update(success=success, steps=steps, total_steps=env.action_cnt)
-        if video_save_dir is not None and env.action_cnt:
+            if self.simulator == "dexjoco":
+                diagnostics = {k: v for k, v in info.items() if k not in {"success", "success_condition", "is_success"}}
+                if diagnostics:
+                    result["task_info"] = diagnostics
+        outcome = {"success": bool(info["success"]), "terminated": terminated, "truncated": truncated}
+        if self.simulator == "dexmani_sim":
+            outcome["failed"] = bool(info["failed"])
+        if len(actions) != env.action_cnt:
+            raise RuntimeError(f"Recorded {len(actions)} actions for {env.action_cnt} environment steps")
+        result.update(steps=steps, total_steps=len(actions), **outcome)
+        if video and actions:
             from dexmani_policy.env_runner.video import save_episode_video
 
+            path = Path("videos") / f"seed_{eval_seed}" / f"episode_{index}.mp4"
             fps = getattr(env, "metadata", {}).get("render_fps", 1 / env.dt)
-            result["video"] = save_episode_video(env.get_video(), fps, video_save_dir / f"episode_{index}.mp4")
+            save_episode_video(env.get_video(), fps, eval_dir / path)
+            result["video"] = path.as_posix()
+        result["replay_artifact"] = save_artifact(eval_dir, actions, {
+            **identity, **outcome, **replay_metadata, "simulator": self.simulator,
+            "action_space": self.action_space, "episode_seed": episode_seed,
+            "env_kwargs": self.env_kwargs, "dt": env.dt, "steps": len(actions),
+        })
         return result
 
     def _validate_env(self, env):
@@ -130,6 +147,9 @@ class EpisodeRunner:
 
 
 class SimRunner(EpisodeRunner):
+    simulator = "dexmani_sim"
+    action_space = "joint"
+
     def __init__(self, *args, env_rebuild_interval=None, **kwargs):
         super().__init__(*args, **kwargs)
         if env_rebuild_interval is None:
@@ -149,20 +169,25 @@ class SimRunner(EpisodeRunner):
 
         return [int(value) for value in (DATA_DIR / "eval_seeds" / f"{task_name}.txt").read_text().split()]
 
-    def run(self, *, eval_seed: int, episode_seeds: list[int], video_save_dir: Path | None = None):
-        if self.skip_intermediate_observations and video_save_dir is not None:
+    def run(self, *, eval_dir: Path, eval_seed: int, episode_seeds: list[int], video: bool = False):
+        if self.skip_intermediate_observations and video:
             raise ValueError("--skip-intermediate-observations requires video=False")
-        from dexmani_sim import EpisodeRejected, resolve_env_class
+        from dexmani_sim import PACKAGE_DIR, EpisodeRejected, resolve_env_class
+        from dexmani_sim.envs.lifecycle import open_env
 
         set_seed(eval_seed)
         env_class = resolve_env_class(self.task_name)
+        source = PACKAGE_DIR.parent
+        revision = (subprocess.check_output(
+            ["git", "describe", "--always", "--dirty", "--abbrev=40"], cwd=source, text=True,
+        ).strip() if (source / ".git").exists() else version("dexmani_sim"))
         interval = self.env_rebuild_interval
         with ExitStack() as resources:
             def fresh_env():
                 resources.close()
-                env = env_class(record_video=video_save_dir is not None, observation_keys=tuple(self.sensor_modalities),
-                                **self.env_kwargs)
-                resources.enter_context(cleanup_on_exit(env.close))
+                env = resources.enter_context(open_env(
+                    env_class, record_video=video, observation_keys=tuple(self.sensor_modalities), **self.env_kwargs,
+                ))
                 self._validate_env(env)
                 return env
 
@@ -181,7 +206,8 @@ class SimRunner(EpisodeRunner):
                     env = fresh_env()
                     observation, _ = env.reset(seed=episode_seed)
                 result = self._episode_result(
-                    env, observation, eval_seed=eval_seed, index=index, episode_seed=episode_seed, video_save_dir=video_save_dir,
+                    env, observation, eval_seed=eval_seed, index=index, episode_seed=episode_seed, video=video,
+                    eval_dir=eval_dir, replay_metadata={"scene_info": env.scene_info, "simulator_revision": revision},
                 )
                 if rejection is not None:
                     result["reset_rebuilt_after"] = rejection

@@ -21,7 +21,7 @@ dependencies = [
     "huggingface-hub",
     "peft",
     "wandb",
-    "imageio-ffmpeg",
+    "imageio[pyav]>=2.37",
 ]
 
 [project.optional-dependencies]

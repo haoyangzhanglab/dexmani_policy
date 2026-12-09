@@ -38,7 +38,7 @@ bash scripts/training/train.sh "$RECIPE" task_name=multi_grasp training.seed="$S
 | `config.yaml` | 实际生效的实验配置。`code_revision` 保存新建 Run 时的 Git commit 和工作区 dirty 状态，续训沿用 Checkpoint 中的记录 |
 | `metrics.jsonl` | 按训练步数记录的指标 |
 | `checkpoints/` | 策略权重及断点续训所需的训练状态 |
-| `eval/<eval_id>/` | 本次评测的 `result_details.json`，开启录像时另有 `videos/seed_<eval_seed>/` |
+| `eval/<eval_id>/` | 本次评测的 `result_details.json`、逐回合 `replay/`，开启录像时另有 `videos/seed_<eval_seed>/` |
 
 新实验使用新的 `RUN` 目录。续训时运行 `python -m dexmani_policy.training.resume --run "$RUN"`。续训需要 checkpoint 中的 `rng_state`，在下一批数据读取前恢复主进程的 Python、NumPy 和 Torch CPU 随机状态。在 CUDA 上续训还会恢复对应设备的 CUDA RNG。训练数据增强按训练 seed、epoch 和绝对样本索引确定，结果与 worker 数量和预取顺序无关。硬件差异仍可能影响训练轨迹。仅评测或用已有策略权重初始化新实验时，无需训练 RNG。
 
@@ -85,8 +85,37 @@ bash scripts/eval/evaluate.sh "$RUN" --no-randomize
 
 比较同一任务的不同策略时，须保持评测组、每组回合数、控制频率、`action_steps`、`inference_steps`、随机化条件及其他环境参数一致。
 
-结果默认写入 `$RUN/eval/<eval_id>/result_details.json`，可用 `--output-dir` 指定空目录。文件逐回合更新，含实际 checkpoint、权重、评测协议和各组的完整回合记录。`completed=true` 表示所有组均已按指定数量结束。`avg_steps` 统计成功回合首次达到成功条件的平均步数，`avg_steps_all` 统计全部回合的平均执行步数。视频默认关闭，追加 `--video` 即可按 Seed 保存。
+结果默认写入 `$RUN/eval/<eval_id>/result_details.json`，可用 `--output-dir` 指定空目录。文件逐回合更新，含实际 checkpoint、权重、评测协议和各组的完整回合记录。`completed=true` 表示所有组均已按指定数量结束。`avg_steps` 统计成功回合首次达到成功条件的平均步数，`avg_steps_all` 统计全部回合的平均执行步数。追加 `--video` 即可按 Seed 保存正式评测时的原生录像。`video` 与 `replay_artifact` 均使用相对于评测目录的路径。
 DexJoCo 回合结果的可选字段 `task_info` 仅保存终止步的原生任务诊断，例如夹取次数、任务阶段、任务完成条件和任务自身的失败原因（`task_info.failure_reason`）。
+
+### 单回合回放与导出
+
+正式评测的结果格式为 schema 3，Replay Artifact 格式为 schema 1。每个回合的 `replay_artifact` 相对于评测目录，指向 `replay/seed_<eval_seed>/episode_<index>.npz`。用 `np.load(path, allow_pickle=False)` 读取 `actions` 和标量 JSON 字符串 `metadata`。DexManiSim 保存控制器执行的关节目标和 `scene_info`。DexJoCo 保存逐步执行的 rotvec 动作、初始布局和 reset 前三个 RandomState 的完整状态。`episode_index` 从 0 开始，DexJoCo 的 Artifact 中 `episode_seed` 为 `null`。
+
+```bash
+# 在 policy 环境中运行。EVAL 指向包含 result_details.json 的目录。
+MUJOCO_GL=egl python -m dexmani_policy.replay_eval \
+    --eval-dir "$EVAL" --eval-seed 1 --episode-index 12 \
+    --width 640 --height 480 --cameras all \
+    --modalities rgb depth point_cloud --frame-stride 10
+```
+
+DexManiSim 的相机名为 `single_view_camera`，追加 `model_point_cloud` 可保存手和物体表面点。DexJoCo 单臂相机为 `front left right handcam_rgb`，双臂为 `back handcam_rgb_left handcam_rgb_right`。用 `--cameras` 加一个或多个名称可选择视角。
+
+默认输出至 `$EVAL/exports/seed_<eval_seed>/episode_<index>_<width>x<height>/`，也可用 `--output-dir` 指定空目录。回放核对动作数、success、terminated、truncated 和 DexManiSim 的 failed，全部吻合后发布导出目录。复现实验时应保留模拟器代码、模型资源和运行环境。
+
+| 文件 | 内容 |
+|---|---|
+| `videos/<camera>.mp4` | RGB 完整回合。帧 0 为 reset 后的画面，帧 T 为第 T 个控制动作后的画面 |
+| `rgb/<camera>/<frame>.png` | 原始 RGB 关键帧。采样含帧 0、stride 的倍数以及末帧 |
+| `depth/<camera>.npz` | `depth`、`frame_indices`、`timestamps`、`intrinsics`、`extrinsics`。DexManiSim 深度为 uint16 毫米，DexJoCo 为 float32 米 |
+| `point_cloud/<camera>/<frame>.npz` | 有效像素的稠密 `points[N,6]`、`frame_index` 和 `timestamp`。XYZ 为世界坐标米，RGB 在 [0,1] |
+| `model_point_cloud/{hand,object}/<frame>.npz` | DexManiSim 模型表面 XYZRGB，字段和坐标约定同相机点云 |
+| `metadata.json` | 来源、帧序号、仿真时间、播放 FPS、模态、单位及逐帧标定。`calibration[相机名]` 中的 K 使用整数像素中心，[R\|t] 将世界坐标转换为 OpenCV 相机坐标 |
+
+因策略观测无效而中止的回合保留已执行的动作和 `failure_reason`。若尚未执行动作，回放只导出 reset 帧。
+
+MP4 使用 ImageIO 的 PyAV 后端编码为 H.264。仿真时间为 `frame_index × dt` 秒。默认视频沿用环境播放帧率，缺省时取控制频率。`--fps` 仅调整播放速度。
 
 ## 策略配置
 

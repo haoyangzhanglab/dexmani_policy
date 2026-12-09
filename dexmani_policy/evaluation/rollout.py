@@ -15,6 +15,7 @@ from dexmani_policy.common.io_util import cleanup_on_exit, write_json
 from dexmani_policy.deployment import restore_policy, select_inference_weights
 from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
 from dexmani_policy.env_runner.sim_runner import SimRunner
+from dexmani_policy.evaluation.artifact import RESULT_SCHEMA_VERSION
 from dexmani_policy.evaluation.metrics import summarize_episodes, summarize_seed_results
 from dexmani_policy.evaluation.seeds import (
     EVAL_GROUP_SIZE,
@@ -95,7 +96,7 @@ def evaluate_policy(
         randomize=randomize, env_rebuild_interval=env_rebuild_interval,
     )
     record: dict[str, Any] = {
-        "schema_version": 2,
+        "schema_version": RESULT_SCHEMA_VERSION,
         "run_dir": str(run_dir),
         "checkpoint": str(checkpoint.relative_to(run_dir) if checkpoint.is_relative_to(run_dir) else checkpoint),
         "global_step": global_step,
@@ -123,17 +124,16 @@ def evaluate_policy(
     for eval_seed in eval_seeds:
         group: dict[str, Any] = {"eval_seed": eval_seed, "episodes": [], "statistics": None}
         record["seed_results"].append(group)
-        video_directory = directory / "videos" / f"seed_{eval_seed}" if video else None
         if isinstance(runner, DexJoCoRunner):
-            results = runner.run(eval_seed=eval_seed, episodes_per_seed=episodes_per_seed, video_save_dir=video_directory)
+            results = runner.run(eval_seed=eval_seed, episodes_per_seed=episodes_per_seed,
+                                 video=video, eval_dir=directory)
         else:
-            results = runner.run(eval_seed=eval_seed, episode_seeds=groups[eval_seed], video_save_dir=video_directory)
+            results = runner.run(eval_seed=eval_seed, episode_seeds=groups[eval_seed],
+                                 video=video, eval_dir=directory)
         with cleanup_on_exit(results.close):
             for episode in results:
                 if isinstance(runner, DexJoCoRunner) and "dexjoco" not in record:
                     record["dexjoco"] = {**runner.benchmark, "train_group": cfg["training_data"]["train_group"]}
-                if episode.get("video") is not None:
-                    episode["video"] = os.path.relpath(episode["video"], directory)
                 group["episodes"].append(episode)
                 group["statistics"] = summarize_episodes(group["episodes"])
                 write_json(path, record)

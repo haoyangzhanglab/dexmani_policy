@@ -10,7 +10,8 @@ from dexmani_policy.agents.policies.r3d import R3D
 from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
 from dexmani_policy.datasets.demonstration import DemonstrationDataset
 from dexmani_policy.datasets.variants.r3d import R3DDataset
-from dexmani_policy.env_runner.sim_runner import EpisodeRunner
+from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
+from dexmani_policy.env_runner.sim_runner import SimRunner
 from dexmani_policy.training.initialization import initialize_policy
 
 
@@ -120,16 +121,20 @@ def test_deployed_action_chunk_reaches_environment(action_case):
             received.append(action.copy())
             self.action_cnt = len(received)
             done = self.action_cnt == len(controls) - 1
-            return observation, 0.0, done, False, {"success": done, "success_condition": done}
+            return observation, 0.0, done, False, {"success": done, "success_condition": done, "executed_joint_action": action}
 
-    runner = EpisodeRunner("test", agent=policy, inference_steps=2, action_steps=None, rgb_preprocessing={}, control_dt_s=0.1)
+    options = {"agent": policy, "inference_steps": 2, "action_steps": None, "rgb_preprocessing": {}, "control_dt_s": 0.1}
+    runner = (DexJoCoRunner("test", data_processing={}, **options) if dataset.action_key == "action_rotvec"
+              else SimRunner("test", **options))
+    recorded: list[np.ndarray] = []
     with (
         patch.object(policy.obs_encoder, "forward", return_value=torch.zeros(1, 1, 8)),
         patch.object(policy.action_decoder, "predict_action", return_value=prediction) as decoder,
     ):
-        runner._run_episode(FakeEnv(), observation, episode_seed=None if dataset.action_key == "action_rotvec" else 7)
+        runner._run_episode(FakeEnv(), observation, episode_seed=None if dataset.action_key == "action_rotvec" else 7, actions=recorded)
     decoder.assert_called_once()
     assert decoder.call_args.args[1] == prediction.shape
     assert all(isinstance(action, np.ndarray) and action.dtype == np.float32 for action in received)
     # Two observations leave row 0 in history. The environment consumes only primary control channels.
+    np.testing.assert_array_equal(recorded, received)
     assert_physical_actions(torch.from_numpy(np.stack(received)), controls[1:], dataset.action_key)

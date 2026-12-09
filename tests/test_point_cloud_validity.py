@@ -30,6 +30,7 @@ from dexmani_policy.datasets.variants.hand_query_foresight import (
 )
 from dexmani_policy.deployment import PolicyRuntime
 from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
+from dexmani_policy.evaluation.artifact import DEXJOCO_RNG_NAMES, load_artifact
 from dexmani_policy.training.data import fit_observation_normalizer
 
 
@@ -187,9 +188,13 @@ def test_online_policy_and_deployment(field):
         policy.predict_action({field: torch.full((1, 2, 4, 3), 1e100, dtype=torch.float64)})
 
 
-def test_rollout_records_invalid_episode_and_continues(monkeypatch):
+def test_rollout_records_invalid_episode_and_continues(monkeypatch, tmp_path):
     class SensorEnv:
-        index = 0
+        dt = 0.1
+
+        def __init__(self):
+            self.index = 0
+            self.unwrapped = SimpleNamespace(**{k: np.random.RandomState(0) for k in DEXJOCO_RNG_NAMES})
 
         def reset(self):
             self.index += 1
@@ -201,7 +206,7 @@ def test_rollout_records_invalid_episode_and_continues(monkeypatch):
                 del obs["point_cloud"]
             elif self.index == 3:
                 obs["joint_state"][0] = np.nan
-            return obs, {}
+            return obs, {"initial_state": {"index": self.index}}
 
         def step(self, action):
             self.action_cnt += 1
@@ -224,7 +229,12 @@ def test_rollout_records_invalid_episode_and_continues(monkeypatch):
                           control_dt_s=0.1, data_processing={})
     monkeypatch.setitem(sys.modules, "dexjoco.policy_env", SimpleNamespace(DexJoCoEnv=lambda *args, **kwargs: SensorEnv()))
     monkeypatch.setattr(runner, "_validate_env", lambda env: None)
-    episodes = list(runner.run(eval_seed=0, episodes_per_seed=5))
+    runner.benchmark = {"simulator_revision": "test"}
+    episodes = list(runner.run(eval_dir=tmp_path, eval_seed=0, episodes_per_seed=5))
+    for ep in episodes:
+        actions, meta = load_artifact(tmp_path / ep["replay_artifact"])
+        assert len(actions) == meta["steps"] == ep["total_steps"]
+        assert meta["success"] == ep["success"]
     assert [ep["episode_index"] for ep in episodes] == list(range(5))
     assert [ep["total_steps"] for ep in episodes] == [0, 0, 0, 1, 1]
     assert [ep["success"] for ep in episodes] == [False, False, False, False, True]

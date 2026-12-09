@@ -3,6 +3,7 @@ from pathlib import Path
 from dexmani_policy.common.io_util import cleanup_on_exit
 from dexmani_policy.common.pytorch_util import set_seed
 from dexmani_policy.env_runner.sim_runner import EpisodeRunner
+from dexmani_policy.evaluation.artifact import DEXJOCO_RNG_NAMES
 
 
 def observation_processing(data_processing, sensor_modalities):
@@ -16,6 +17,8 @@ def observation_processing(data_processing, sensor_modalities):
 
 
 class DexJoCoRunner(EpisodeRunner):
+    simulator = "dexjoco"
+    action_space = "rotvec"
     env_rebuild_interval = 0
 
     def __init__(self, *args, data_processing, env_rebuild_interval=0, **kwargs):
@@ -26,21 +29,24 @@ class DexJoCoRunner(EpisodeRunner):
             raise ValueError("--skip-intermediate-observations requires DexManiSim")
         self.data_processing = data_processing
 
-    def run(self, *, eval_seed: int, episodes_per_seed: int, video_save_dir: Path | None = None):
+    def run(self, *, eval_dir: Path, eval_seed: int, episodes_per_seed: int, video: bool = False):
         from dexjoco.policy_env import DexJoCoEnv
 
         set_seed(eval_seed)
         env = DexJoCoEnv(
             self.task_name, sensor_modalities=self.sensor_modalities,
             action_format="rotvec", seed=eval_seed,
-            record_video=video_save_dir is not None, **self.env_kwargs,
+            record_video=video, **self.env_kwargs,
         )
         with cleanup_on_exit(env.close):
             self._validate_env(env)
             for index in range(episodes_per_seed):
-                observation, _ = env.reset()
+                rng_before_reset = {name: getattr(env.unwrapped, name).get_state() for name in DEXJOCO_RNG_NAMES}
+                observation, reset_info = env.reset()
                 yield self._episode_result(
-                    env, observation, eval_seed=eval_seed, index=index, video_save_dir=video_save_dir, include_task_info=True,
+                    env, observation, eval_seed=eval_seed, index=index, video=video, eval_dir=eval_dir,
+                    replay_metadata={"initial_state": reset_info["initial_state"], "rng_before_reset": rng_before_reset,
+                                     "simulator_revision": self.benchmark["simulator_revision"]},
                 )
 
     def _validate_env(self, env):
