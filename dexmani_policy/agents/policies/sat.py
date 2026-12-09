@@ -10,6 +10,7 @@ from dexmani_policy.agents.action_decoders.backbones.sat import (
     OfficialSATBackbone,
 )
 from dexmani_policy.agents.action_decoders.flow import RectifiedFlow
+from dexmani_policy.agents.obs_encoder.pointcloud.pointnet import PointNet
 from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
 from dexmani_policy.agents.policies.base import (
     Policy,
@@ -21,11 +22,12 @@ from dexmani_policy.agents.policies.base import (
 class SATObservationEncoder(nn.Module):
     """Adapt frame-major RGB-3D tokens to SAT's observation context."""
 
-    def __init__(self, encoder: RGBPointObservationEncoder, out_dim: int) -> None:
+    def __init__(self, encoder: RGBPointObservationEncoder, out_dim: int, global_scene_token: bool = False) -> None:
         super().__init__()
         self.encoder = encoder
         self.projection = nn.Linear(encoder.out_dim, out_dim)
         self.frame_embedding = nn.Parameter(torch.zeros(1, encoder.n_obs_steps, 1, out_dim))
+        self.scene_pointnet = PointNet(3, out_dim, pooling="max") if global_scene_token else None
 
     @property
     def rgb_encoder(self):
@@ -38,6 +40,10 @@ class SATObservationEncoder(nn.Module):
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
         tokens = self.projection(self.encoder(obs))
         frames = tokens.unflatten(1, (self.encoder.n_obs_steps, -1))
+        if self.scene_pointnet is not None:
+            scene = self.scene_pointnet(obs["point_cloud"][..., :3])
+            scene = scene.unflatten(0, (frames.shape[0], self.encoder.n_obs_steps))
+            frames = torch.cat((scene.unsqueeze(2), frames), dim=2)
         return (frames + self.frame_embedding.to(tokens.dtype)).flatten(1, 2)
 
 
@@ -71,6 +77,7 @@ class SAT(Policy):
         action_repeat: int = 1,
         inference_init: str = "zeros",
         training_shuffle: bool = True,
+        global_scene_token: bool = False,
     ) -> None:
         if (horizon, action_dim) != (16, len(XARM7_XHAND_JOINTS)):
             raise ValueError("SAT requires horizon=16 and xArm7 + XHand12 actions")
@@ -88,7 +95,7 @@ class SAT(Policy):
             rgb_backbone_name=rgb_backbone_name,
             rgb_semantic_sampling=rgb_semantic_sampling,
         )
-        obs_encoder = SATObservationEncoder(rgb_point, out_dim=hidden_dim)
+        obs_encoder = SATObservationEncoder(rgb_point, out_dim=hidden_dim, global_scene_token=global_scene_token)
 
         backbone = OfficialSATBackbone(
             horizon=horizon,

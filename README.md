@@ -86,7 +86,7 @@ MUJOCO_GL=egl python -m dexmani_policy.replay_eval \
 | [flowmatch](dexmani_policy/configs/flowmatch.yaml) | 融合图像与点云特征，用流匹配生成动作，可选手臂与手部分解 | [DeCAL 动作分解](https://arxiv.org/abs/2609.09119) |
 | [maniflow](dexmani_policy/configs/maniflow.yaml) | 在流匹配之外加入一致性训练 | [ManiFlow](https://arxiv.org/abs/2509.01819) |
 | [r3d](dexmani_policy/configs/r3d.yaml) | 使用预训练的 Uni3D 编码场景点云 | [R3D](https://arxiv.org/abs/2604.15281) |
-| [sat](dexmani_policy/configs/sat.yaml) | 融合 RGB、点云和关节状态，用 Rectified Flow 预测 xArm7 与 XHand 的关节动作 | [SAT](https://arxiv.org/abs/2603.03960) |
+| [sat](dexmani_policy/configs/sat.yaml) | 融合 RGB、点云和关节状态，用 Rectified Flow 预测 xArm7 与 XHand 的关节动作，默认 6 层 × 768 维 | [SAT](https://arxiv.org/abs/2603.03960) |
 | [dqrise](dexmani_policy/configs/dqrise.yaml) | 联合预测连续手臂动作和码本中的离散手姿 | [DQ-RISE](https://arxiv.org/abs/2509.17450) |
 | [dexlatent](dexmani_policy/configs/dexlatent.yaml) | 在预训练的 XHand 连续手姿空间中预测手部动作 | [DexLatent](https://github.com/EmptyBlueBox/DexLatent) |
 | [afro](dexmani_policy/configs/afro.yaml) | 从示教中预训练场景动力学表征 | [AFRO](https://arxiv.org/abs/2512.00074) |
