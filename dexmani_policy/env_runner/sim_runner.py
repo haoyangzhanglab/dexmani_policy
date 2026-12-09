@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import subprocess
 from collections import deque
 from contextlib import ExitStack
-from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -17,7 +15,7 @@ from dexmani_policy.common.config import (
 )
 from dexmani_policy.common.pytorch_util import set_seed
 from dexmani_policy.deployment import predict_actions
-from dexmani_policy.evaluation.artifact import save_artifact
+from dexmani_policy.evaluation.artifact import dexmani_sim_revision, save_artifact
 
 if TYPE_CHECKING:
     from dexmani_policy.agents.policies.base import Policy
@@ -172,15 +170,12 @@ class SimRunner(EpisodeRunner):
     def run(self, *, eval_dir: Path, eval_seed: int, episode_seeds: list[int], video: bool = False):
         if self.skip_intermediate_observations and video:
             raise ValueError("--skip-intermediate-observations requires video=False")
-        from dexmani_sim import PACKAGE_DIR, EpisodeRejected, resolve_env_class
+        from dexmani_sim import EpisodeRejected, resolve_env_class
         from dexmani_sim.envs.lifecycle import open_env
 
         set_seed(eval_seed)
         env_class = resolve_env_class(self.task_name)
-        source = PACKAGE_DIR.parent
-        revision = (subprocess.check_output(
-            ["git", "describe", "--always", "--dirty", "--abbrev=40"], cwd=source, text=True,
-        ).strip() if (source / ".git").exists() else version("dexmani_sim"))
+        revision = dexmani_sim_revision()
         interval = self.env_rebuild_interval
         with ExitStack() as resources:
             def fresh_env():

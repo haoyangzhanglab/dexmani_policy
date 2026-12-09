@@ -268,7 +268,9 @@ def test_dexjoco_three_seed_rollout(tmp_path, monkeypatch, restore, task_name, s
         assert generator is None
         return torch.rand(3).numpy()
 
-    monkeypatch.setitem(sys.modules, "dexjoco.policy_env", SimpleNamespace(DexJoCoEnv=Env, SIMULATOR_REVISION="test"))
+    monkeypatch.setitem(sys.modules, "dexjoco.policy_env", SimpleNamespace(
+        DexJoCoEnv=Env, SIMULATOR_REVISION="test", __file__=tmp_path / "dexjoco/dexjoco/policy_env.py",
+    ))
     monkeypatch.setattr(sim_runner, "predict_actions", predict)
     record, path = rollout.evaluate_policy(tmp_path, episodes_per_seed=2, device="cpu", video=True, randomize=True)
     assert json.loads(path.read_text()) == record
@@ -337,7 +339,9 @@ def test_dexjoco_cli_randomization(tmp_path, monkeypatch, restore, train_group, 
             reset=lambda: ({}, {"initial_state": {}}), action_cnt=1, close=lambda: None,
         )
 
-    monkeypatch.setitem(sys.modules, "dexjoco.policy_env", SimpleNamespace(DexJoCoEnv=make_env, SIMULATOR_REVISION="test"))
+    monkeypatch.setitem(sys.modules, "dexjoco.policy_env", SimpleNamespace(
+        DexJoCoEnv=make_env, SIMULATOR_REVISION="test", __file__=tmp_path / "dexjoco/dexjoco/policy_env.py",
+    ))
 
     def run_episode(self, env, observation, episode_seed, actions):
         actions.append(np.zeros(22))

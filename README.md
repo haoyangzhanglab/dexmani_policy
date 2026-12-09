@@ -90,7 +90,9 @@ DexJoCo 回合结果的可选字段 `task_info` 仅保存终止步的原生任�
 
 ### 单回合回放与导出
 
-正式评测的结果格式为 schema 3，Replay Artifact 格式为 schema 1。每个回合的 `replay_artifact` 相对于评测目录，指向 `replay/seed_<eval_seed>/episode_<index>.npz`。用 `np.load(path, allow_pickle=False)` 读取 `actions` 和标量 JSON 字符串 `metadata`。DexManiSim 保存控制器执行的关节目标和 `scene_info`。DexJoCo 保存逐步执行的 rotvec 动作、初始布局和 reset 前三个 RandomState 的完整状态。`episode_index` 从 0 开始，DexJoCo 的 Artifact 中 `episode_seed` 为 `null`。
+正式评测的结果格式为 schema 3，回放只接受 schema 2 的 Replay Artifact。每个回合的 `replay_artifact` 相对于评测目录，指向 `replay/seed_<eval_seed>/episode_<index>.npz`。用 `np.load(path, allow_pickle=False)` 读取 `actions` 和标量 JSON 字符串 `metadata`。DexManiSim 保存控制器执行的关节目标和 `scene_info`。DexJoCo 保存逐步执行的 rotvec 动作、初始布局和 reset 前三个 RandomState 的完整状态。`episode_index` 从 0 开始，DexJoCo 的 Artifact 中 `episode_seed` 为 `null`。
+
+`simulator_revision` 记录仿真器 checkout 的完整 Git HEAD SHA。存在已暂存、未暂存或未跟踪的改动时追加 `-dirty`。非 Git 安装使用 DexManiSim 包版本或 DexJoCo 的 `SIMULATOR_REVISION`。回放在创建导出目录和仿真环境前核对该字段。复现带 `-dirty` 的评测还应保留当时的工作区改动。
 
 ```bash
 # 在 policy 环境中运行。EVAL 指向包含 result_details.json 的目录。
@@ -108,12 +110,14 @@ DexManiSim 的相机名为 `single_view_camera`，追加 `model_point_cloud` 可
 |---|---|
 | `videos/<camera>.mp4` | RGB 完整回合。帧 0 为 reset 后的画面，帧 T 为第 T 个控制动作后的画面 |
 | `rgb/<camera>/<frame>.png` | 原始 RGB 关键帧。采样含帧 0、stride 的倍数以及末帧 |
-| `depth/<camera>.npz` | `depth`、`frame_indices`、`timestamps`、`intrinsics`、`extrinsics`。DexManiSim 深度为 uint16 毫米，DexJoCo 为 float32 米 |
+| `depth/<camera>.npz` | 原始 `depth` 和布尔 `valid_mask` 的形状均为 `(关键帧数, 高, 宽)`。`near_m`、`far_m` 为米制裁剪面标量。第 i 行的 `frame_indices`、`timestamps`、`intrinsics`、`extrinsics` 对应同一深度帧 |
 | `point_cloud/<camera>/<frame>.npz` | 有效像素的稠密 `points[N,6]`、`frame_index` 和 `timestamp`。XYZ 为世界坐标米，RGB 在 [0,1] |
 | `model_point_cloud/{hand,object}/<frame>.npz` | DexManiSim 模型表面 XYZRGB，字段和坐标约定同相机点云 |
 | `metadata.json` | 来源、帧序号、仿真时间、播放 FPS、模态、单位及逐帧标定。`calibration[相机名]` 中的 K 使用整数像素中心，[R\|t] 将世界坐标转换为 OpenCV 相机坐标 |
 
-因策略观测无效而中止的回合保留已执行的动作和 `failure_reason`。若尚未执行动作，回放只导出 reset 帧。
+DexManiSim 的原始深度为 uint16 毫米，`valid_mask = depth > 0`。DexJoCo 为 float32 米，Mask 标记有限且满足 `0 < depth < far_m * (1 - 1e-5)` 的像素。筛选稠密点云时使用该 Mask，Depth 文件保留原始像素值。
+
+Artifact 的 `metadata.steps` 等于结果行的 `total_steps`，均为实际动作数。结果行的 `steps` 记录首次满足成功条件时的动作步。因策略观测无效而中止的回合保留已执行的动作和 `failure_reason`。若尚未执行动作，回放只导出 reset 帧。
 
 MP4 使用 ImageIO 的 PyAV 后端编码为 H.264。仿真时间为 `frame_index × dt` 秒。默认视频沿用环境播放帧率，缺省时取控制频率。`--fps` 仅调整播放速度。
 

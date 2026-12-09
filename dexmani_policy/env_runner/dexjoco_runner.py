@@ -3,7 +3,7 @@ from pathlib import Path
 from dexmani_policy.common.io_util import cleanup_on_exit
 from dexmani_policy.common.pytorch_util import set_seed
 from dexmani_policy.env_runner.sim_runner import EpisodeRunner
-from dexmani_policy.evaluation.artifact import DEXJOCO_RNG_NAMES
+from dexmani_policy.evaluation.artifact import DEXJOCO_RNG_NAMES, dexjoco_revision
 
 
 def observation_processing(data_processing, sensor_modalities):
@@ -50,14 +50,12 @@ class DexJoCoRunner(EpisodeRunner):
                 )
 
     def _validate_env(self, env):
-        from dexjoco.policy_env import SIMULATOR_REVISION
-
         processing = observation_processing(env.data_processing, self.sensor_modalities)
         if processing != self.data_processing:
             raise ValueError(f"DexJoCo observation mismatch: checkpoint={self.data_processing}, environment={processing}")
         super()._validate_env(env)
         self.benchmark = {
-            "simulator_revision": SIMULATOR_REVISION, "task": self.task_name,
+            "simulator_revision": dexjoco_revision(), "task": self.task_name,
             "eval_group": "rand_full" if env.unwrapped.randomize else "rand_obj",
             "randomize_dynamics": env.unwrapped.randomize_dynamics,
             "camera": env.camera, "sensor_modalities": self.sensor_modalities,

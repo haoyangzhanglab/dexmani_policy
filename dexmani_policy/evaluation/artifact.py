@@ -1,4 +1,6 @@
 import json
+import subprocess
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -7,8 +9,33 @@ import numpy as np
 from dexmani_policy.common.io_util import atomic_path
 
 RESULT_SCHEMA_VERSION = 3
-ARTIFACT_SCHEMA_VERSION = 1
+ARTIFACT_SCHEMA_VERSION = 2
 DEXJOCO_RNG_NAMES = ("reset_rng", "dynamics_rng", "visual_rng")
+
+
+def simulator_revision(repo_root: Path, fallback: str) -> str:
+    if not (repo_root / ".git").exists():
+        return fallback
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_root, text=True).strip()
+    changes = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=repo_root)
+    return f"{sha}-dirty" if changes else sha
+
+
+def dexmani_sim_revision() -> str:
+    from dexmani_sim import PACKAGE_DIR
+
+    return simulator_revision(PACKAGE_DIR.parent, fallback="") or version("dexmani_sim")
+
+
+def dexjoco_revision() -> str:
+    from dexjoco.policy_env import SIMULATOR_REVISION
+    from dexjoco.policy_env import __file__ as policy_env_file
+
+    # In the checkout the Python project is <root>/dexjoco. A wheel lives in site-packages.
+    project = Path(policy_env_file).resolve().parents[1]
+    if project.name != "dexjoco":
+        return SIMULATOR_REVISION
+    return simulator_revision(project.parent, SIMULATOR_REVISION)
 
 
 def _numpy_json(value):
