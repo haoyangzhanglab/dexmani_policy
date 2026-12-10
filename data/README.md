@@ -33,7 +33,14 @@ DP 使用全局图像特征。FlowMatch、SAT 和 DQ-RISE 用相机内外参将�
 | CordViP | 从手与物体点云、关节状态学习交互表征。启用接触损失时还需 `contact_map` 标签。[接触标签生成](../dexmani_policy/datasets/preprocess/contact_map.py) | `encoder.pt` → `initialization.encoder` |
 | DQ-RISE | 从示教中的 XHand 关节目标学习离散手姿码本。 | `codebook.npz` → `initialization.codebook` |
 
-在已安装依赖的 Python 环境中，从仓库根目录运行对应模块。
+CordViP 的默认配方使用离线接触标签。安装可选依赖 `python -m pip install -e '.[preprocess]'` 后，从原始示教生成带标签的预训练集。默认输出为原示教旁的 `cordvip/<原文件名>`，保留回合边界、手和物体的 XYZ 及关节状态。
+
+```bash
+python -m dexmani_policy.datasets.preprocess.contact_map \
+  --zarr-path robot_data/dexmani_sim/pick_apple_messy.zarr
+```
+
+从仓库根目录运行对应的预训练模块。CordViP 的接触损失设为零时，可用 `zarr_path` 直接指定原始示教。下游策略训练使用含动作的原始示教。
 
 ```bash
 python -m dexmani_policy.training.pretrain.obs.cordvip

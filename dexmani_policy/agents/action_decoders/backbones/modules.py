@@ -56,6 +56,8 @@ class SinusoidalTimestepEmbedding(nn.Module):
 class FlowTimestepEmbedding(nn.Module):
     """Continuous sin/cos features with OpenPI's 0.004–4.0 periods."""
 
+    frequencies: torch.Tensor
+
     def __init__(self, dim: int):
         super().__init__()
         if dim <= 0 or dim % 2:

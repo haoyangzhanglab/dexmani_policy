@@ -36,10 +36,10 @@ class TrainingConfigTest(unittest.TestCase):
             normalizer = LinearNormalizer({"joint_state": (19,), "point_cloud": (3,)})
             inherited = {"point_cloud": {"scale": torch.full((3,), 2.), "offset": torch.ones(3)}}
             reader = dataset.episode_store
-            with patch.object(reader, "read_chunk", wraps=reader.read_chunk) as read:
+            with patch.object(reader, "_read_rows", wraps=reader._read_rows) as read:
                 fit_observation_normalizer(dataset, normalizer, {"joint_state": "limits"}, inherited_affines=inherited)
             start = 2 * int(dataset.train_mask.argmax())
-            read.assert_called_once_with("joint_state", start, start + 2, columns=None)
+            read.assert_called_once_with("joint_state", start, start + 2, None)
             torch.testing.assert_close(normalizer["joint_state"].scale, torch.full((19,), 2.))
             torch.testing.assert_close(normalizer["joint_state"].offset, torch.full((19,), -1. - 2 * start))
             torch.testing.assert_close(normalizer["point_cloud"].state_dict(), inherited["point_cloud"])

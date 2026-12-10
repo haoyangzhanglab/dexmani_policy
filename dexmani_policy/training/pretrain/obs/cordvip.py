@@ -80,7 +80,6 @@ class CordViP(nn.Module):
         if not all(0 <= weight < inf for weight in weights) or not any(weights):
             raise ValueError("Loss weights must be finite, nonnegative, and at least one positive")
         self.encoder = ContactCoordinationEncoder()
-        self.n_obs_steps = n_obs_steps
         dims = {"hand_pointcloud": 3, "object_pointcloud": 3, "joint_state": 19}
         self.normalizer = LinearNormalizer(normalization_feature_shapes(dims, normalization))
 
@@ -111,13 +110,13 @@ class CordViP(nn.Module):
         metrics = {}
         if self.arm_loss_weight > 0:
             condition = torch.cat((robot_pc.flatten(1), object_pc.flatten(1), hand_state.flatten(1)), dim=1)
-            arm_loss = F.mse_loss(self.arm_head(condition), obs["joint_state"][:, self.n_obs_steps - 1, :7])
+            arm_loss = F.mse_loss(self.arm_head(condition), obs["joint_state"][:, -1, :7])
             loss = loss + self.arm_loss_weight * arm_loss
             if log_metrics:
                 metrics["arm"] = arm_loss.detach()
         if self.hand_loss_weight > 0:
             condition = torch.cat((robot_pc.flatten(1), object_pc.flatten(1), arm_state.flatten(1)), dim=1)
-            hand_loss = F.mse_loss(self.hand_head(condition), obs["joint_state"][:, self.n_obs_steps - 1, 7:19])
+            hand_loss = F.mse_loss(self.hand_head(condition), obs["joint_state"][:, -1, 7:19])
             loss = loss + self.hand_loss_weight * hand_loss
             if log_metrics:
                 metrics["hand"] = hand_loss.detach()
@@ -130,6 +129,7 @@ class CordViP(nn.Module):
             if log_metrics:
                 metrics["contact"] = contact_loss.detach()
         return loss, {"loss": loss.detach(), **metrics} if log_metrics else {}
+
 
 def export_encoder(checkpoint: Checkpoint, output_path: str | Path) -> None:
     cfg = checkpoint.effective_config
@@ -157,20 +157,16 @@ def evaluate(model: CordViP, dataset, batch_size: int, device: torch.device, *,
              stop: StopRequest) -> dict[str, float] | None:
     if stop.requested:
         return None
-    rng_state, training = get_rng_state(device), model.training
+    training = model.training
     try:
-        # Seed the validation device without resetting other GPUs.
-        validation_seed = 0
-        torch.set_rng_state(torch.Generator().manual_seed(validation_seed).get_state())
-        if device.type == "cuda":
-            torch.cuda.set_rng_state(torch.Generator(device=device).manual_seed(validation_seed).get_state(), device)
         model.eval()
         totals: dict[str, torch.Tensor | float] = {}
-        loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=0)
+        # Iterating a DataLoader draws a base seed even for deterministic, single-process validation.
+        loader = DataLoader(dataset, batch_size=batch_size, generator=torch.Generator())
         for batch in loader:
             if stop.requested:
                 return None
-            count = next(iter(batch["obs"].values())).shape[0]
+            count = batch["obs"]["joint_state"].shape[0]
             _, metrics = model(dict_apply(batch, lambda x: x.to(device)))
             accumulate_metrics(totals, metrics, weight=count)
         if stop.requested:
@@ -178,7 +174,6 @@ def evaluate(model: CordViP, dataset, batch_size: int, device: torch.device, *,
         return to_log_scalars({f"val/{key}": value / len(dataset) for key, value in totals.items()})
     finally:
         model.train(training)
-        set_rng_state(rng_state, device)
 
 
 def train(cfg: DictConfig, *, checkpoint: Checkpoint | None = None, max_updates: int | None = None) -> None:
@@ -248,7 +243,7 @@ def train(cfg: DictConfig, *, checkpoint: Checkpoint | None = None, max_updates:
     stop_step = total if max_updates is None else min(total, step + max_updates)
 
     def forward(batch, *, log_metrics):
-        count = next(iter(batch["obs"].values())).shape[0]
+        count = batch["obs"]["joint_state"].shape[0]
         batch = dict_apply(batch, lambda x: x.to(device, non_blocking=True))
         loss, metrics = model(batch, log_metrics=log_metrics)
         return loss, metrics, count
@@ -261,7 +256,6 @@ def train(cfg: DictConfig, *, checkpoint: Checkpoint | None = None, max_updates:
             if resume_rng_state is not None:
                 set_rng_state(resume_rng_state, device)
             while step < stop_step:
-                model.train()
                 current_epoch, groups = epoch_batch_groups(loader, step, updates_per_epoch, accumulation)
                 iterator = iter(loader)
                 for group_size in groups:

@@ -3,7 +3,7 @@
 import argparse
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -89,28 +89,25 @@ def generate(zarr_path, output=None, num_workers=1, *, device="cpu"):
             "contact_map", shape=(rows, point_count),
             chunks=(CHUNK_ROWS, point_count), dtype="float32",
         )
-        # Open3D's OpenMP runtime cannot safely be inherited by forked workers.
-        workers = (
-            ProcessPoolExecutor(
-                max_workers=num_workers, mp_context=get_context("spawn"),
-                initializer=torch.set_num_threads, initargs=(1,),
-            )
-            if num_workers > 1 else nullcontext()
-        )
-        with workers as pool:
-            map_frames = map if pool is None else pool.map
+        with ExitStack() as workers:
+            pool = None
+            if num_workers > 1:
+                # Open3D's OpenMP runtime cannot safely be inherited by forked workers.
+                pool = workers.enter_context(ProcessPoolExecutor(
+                    max_workers=num_workers, mp_context=get_context("spawn"),
+                    initializer=torch.set_num_threads, initargs=(1,),
+                ))
             for start in range(0, rows, CHUNK_ROWS):
                 stop = min(start + CHUNK_ROWS, rows)
-                points = {}
-                for key, columns in fields.items():
-                    values = buffer.read_chunk(key, start, stop, columns=columns)
-                    if columns is not None:
-                        buffer.validate_chunk(key, start, values, columns=columns)
-                        points[key] = values
+                batch = {
+                    key: buffer.read_validated_chunk(key, start, stop, columns=columns)
+                    for key, columns in fields.items()
+                }
+                for key, values in batch.items():
                     outputs[key][start:stop] = values
-                objects, hand = points["object_pointcloud"], points["hand_pointcloud"]
-                normals = np.stack(list(map_frames(estimate_normals, objects)))
-                labels[start:stop] = batched_contact_maps(objects, normals, hand, device)
+                objects, hand = batch["object_pointcloud"], batch["hand_pointcloud"]
+                normals = map(estimate_normals, objects) if pool is None else pool.map(estimate_normals, objects)
+                labels[start:stop] = batched_contact_maps(objects, np.stack(list(normals)), hand, device)
                 print(f"Contact rows {stop}/{rows}", flush=True)
         temporary.rename(output)
     print(f"Saved {output}")
