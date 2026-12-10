@@ -103,7 +103,6 @@ class RectifiedFlow(_FlowDecoder):
         action_repeat: int = 4,
         share_context_kv: bool = False,
         inference_init: str = "gaussian",
-        training_shuffle: bool = False,
     ) -> None:
         super().__init__(model, num_inference_steps, action_repeat)
         if time_sample_mode not in {"beta", "uniform", "shifted_uniform"}:
@@ -116,7 +115,6 @@ class RectifiedFlow(_FlowDecoder):
         self.time_sample_mode = time_sample_mode
         self.time_shift_alpha = time_shift_alpha
         self.inference_init = inference_init
-        self.training_shuffle = training_shuffle
 
     def compute_loss(
         self,
@@ -125,9 +123,7 @@ class RectifiedFlow(_FlowDecoder):
         *,
         log_metrics: bool = True,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        model_kwargs: dict[str, bool | int] = {}
-        if self.training_shuffle:
-            model_kwargs["shuffle"] = True
+        model_kwargs = {}
         if self.action_repeat > 1:
             actions = actions.repeat_interleave(self.action_repeat, dim=0)
             if self.share_context_kv:

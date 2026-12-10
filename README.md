@@ -1,6 +1,6 @@
 # DexMani Policy
 
-DexMani Policy 从仿真和真机示教中学习灵巧手操作策略，在 DexManiSim 和 DexJoCo 中进行闭环评测。各策略共用数据、训练和评测流程，主要区别在于观测模态、动作表示和学习目标。
+DexMani Policy 是面向 RAL/IROS 论文的个人研究代码库，从仿真和真机示教中学习灵巧手操作策略，在 DexManiSim 和 DexJoCo 中进行闭环评测。
 
 ## 整体架构
 
@@ -29,13 +29,38 @@ python -m pip check
 
 ### 训练
 
-训练入口按 Hydra 配方读取示教。每个样本包含长度为 `horizon` 的时间窗口，策略根据窗口前 `n_obs_steps` 帧观测学习预测动作序列。训练产出的 checkpoint 保存策略权重和生效配置，供评测与部署恢复。[本地训练入口](scripts/training/train.sh) · [远程训练与续训](SSH服务器训练部署.md)
+训练入口按 Hydra 配方读取示教。每个样本包含 `horizon` 步，策略根据窗口前 `n_obs_steps` 帧观测学习预测动作序列。默认输出为 `experiments/<policy>/<task>/<run>/`，其中 `config.yaml` 和 `metrics.jsonl` 保存运行配置与指标，`checkpoints/` 保存 `latest.pt` 和定期 checkpoint。单个 checkpoint 包含用于加载策略的生效配置。
+
+```bash
+RUN=experiments/dp3/pick_apple_messy/example
+python -m dexmani_policy.train --config-name=dp3 hydra.run.dir="$RUN"
+
+python -m dexmani_policy.train --config-name=dp3 \
+    initialization.policy="$RUN/checkpoints/latest.pt" training.seed=43
+
+python -m dexmani_policy.training.resume --run "$RUN" --device cuda:0
+python -m dexmani_policy.training.resume --run "$RUN" \
+    --zarr-path /new/data/pick_apple_messy.zarr --device cuda:0
+```
+
+`initialization.policy` 加载模型权重和 Normalizer，以当前 seed 和新的 Optimizer、Scheduler 从第 0 步开始。Resume 恢复模型、EMA、Optimizer、Scheduler、训练步数、采样位置和训练进程 RNG。移动数据目录后可用 `--zarr-path` 指定新位置，继续使用相同的数据内容、回合顺序和划分。更换数据时使用 Warm Start。[本地训练入口](scripts/training/train.sh) · [远程训练与续训](SSH服务器训练部署.md)
 
 ### 闭环评测与回放
 
-评测入口从 checkpoint 恢复策略并选择对应的仿真环境。策略用最近 `n_obs_steps` 帧观测预测一段动作，环境默认执行其中的 `n_action_steps` 步，再用更新后的观测重新预测。[评测入口](scripts/eval/evaluate.sh)
+评测入口从 checkpoint 恢复策略并选择对应的仿真环境。评测和部署默认按 checkpoint 的 `eval.use_ema` 选择权重，评测时可用 `--weights ema` 或 `--weights raw` 覆盖。策略用最近 `n_obs_steps` 帧观测预测一段动作，环境默认执行其中的 `n_action_steps` 步，再用更新后的观测重新预测。[评测入口](scripts/eval/evaluate.sh)
 
-默认评测 3 组，每组 50 个回合，报告各组成功率的均值与样本标准差。DexManiSim 用固定场景种子池划分评测组，DexJoCo 用各组的种子初始化环境。评测保留逐回合结果和已执行动作，可据此重放指定回合。[回放入口](dexmani_policy/replay_eval.py)
+默认评测 3 组，每组 50 个回合，报告各组成功率的均值与样本标准差。DexManiSim 用固定场景种子池划分评测组，DexJoCo 用各组的种子初始化环境。每完成一组就在 `eval/<eval_run>/result_details.json` 保存结果。进程中断时，当前组可能丢失。`--video` 与 `--save-replay` 分别开启视频和动作回放，可独立使用或同时开启。
+
+在无显示器的环境运行 DexJoCo 时，先执行 `export MUJOCO_GL=egl`。
+
+```bash
+python -m dexmani_policy.evaluate "$RUN"
+python -m dexmani_policy.evaluate "$RUN" --video
+python -m dexmani_policy.evaluate "$RUN" --save-replay --output-dir "$RUN/eval/replay_example"
+python -m dexmani_policy.replay_eval --eval-dir "$RUN/eval/replay_example" --eval-seed 0 --episode-index 0
+```
+
+Replay 使用当前模拟器重建场景并执行记录的动作，报告实际终止和成功结果。输出目录中的 `exports/` 保存回放导出及相机标定数据。[回放入口](dexmani_policy/replay_eval.py)
 
 ## 策略配方
 

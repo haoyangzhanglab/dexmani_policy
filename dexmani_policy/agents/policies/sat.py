@@ -76,7 +76,6 @@ class SAT(Policy):
         time_sample_mode: str = "uniform",
         action_repeat: int = 1,
         inference_init: str = "zeros",
-        training_shuffle: bool = True,
         global_scene_token: bool = False,
     ) -> None:
         if (horizon, action_dim) != (16, len(XARM7_XHAND_JOINTS)):
@@ -113,7 +112,6 @@ class SAT(Policy):
             action_repeat=action_repeat,
             time_sample_mode=time_sample_mode,
             inference_init=inference_init,
-            training_shuffle=training_shuffle,
         )
 
         super().__init__(

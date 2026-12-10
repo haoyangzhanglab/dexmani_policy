@@ -190,25 +190,12 @@ class OfficialSATBackbone(nn.Module):
         return tuple(block.attn.context_keys_values(context) for block in self.blocks)
 
     def forward(
-        self, x: torch.Tensor, timestep: torch.Tensor, context: torch.Tensor, *,
-        shuffle: bool = False, context_kv=None,
+        self, x: torch.Tensor, timestep: torch.Tensor, context: torch.Tensor, *, context_kv=None,
     ) -> torch.Tensor:
         tokens = self.tokenize_actions(x)
-        permutation = None
-        if shuffle:
-            batch_size, joint_count = tokens.shape[:2]
-            # Ranking distinct random values within each row yields independent joint permutations.
-            ranks = torch.randperm(batch_size * joint_count, device=x.device)
-            permutation = ranks.view(batch_size, joint_count).argsort(dim=1)
-            tokens = tokens.gather(1, permutation.unsqueeze(-1).expand_as(tokens))
-
         time = self.t_embedder(timestep)
         for layer, block in enumerate(self.blocks):
             kv = block.attn.context_keys_values(context) if context_kv is None else context_kv[layer]
             tokens = block(tokens, time, kv)
 
-        velocity = self.final_layer(tokens, time).transpose(1, 2)
-        if permutation is not None:
-            joint_index = permutation.unsqueeze(1).expand_as(velocity)
-            velocity = torch.empty_like(velocity).scatter_(2, joint_index, velocity)
-        return velocity
+        return self.final_layer(tokens, time).transpose(1, 2)

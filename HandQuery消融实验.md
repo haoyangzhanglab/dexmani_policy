@@ -84,7 +84,7 @@
 | B | 0.05 | 0 | 64 |
 | C | 0.05 | 0.05 | 64 |
 
-## 下一轮实验
+## 当时提出的后续实验
 
 1. **先检验 E8 能否跨训练种子复现。** 固定 `dataset.seed=42`、同一批示教和 E8 权重系数 0.0020，用训练种子 43、44 分别成对训练普通策略与 E8。在两批场景上分别报告配对差。
 2. **隔离未来 query 损失的影响。** 两组都保留普通基线的 27,538 个动作窗口，仅对缺失未来标签的位置屏蔽辅助损失。对齐辅助头初始化后的随机数状态，再比较损失权重 0 与 0.05。
@@ -92,17 +92,12 @@
 
 ## 归档与复测
 
-文中的实验链接沿用仓库根目录下的历史 `experiments/` 路径。该目录未纳入 Git，查阅逐回合记录或运行下列命令需要先恢复对应归档。
+文中的实验链接沿用仓库根目录下的历史 `experiments/` 路径，查阅逐回合记录需要对应归档。当前配方为 `hand_query` 和 `hand_query_foresight`，E8 和 G4 属于历史实验。
 
-- **复现历史结果。** 使用基于 `1daab1c` 的策略工作区及归档源码，`dexmani_sim` 为 `01669fc`，`dexjoco` 为 `53356f2`。按协议中的原始清单评测，独立组使用 `confirmation_seeds`。[源码哈希][hashes] · [历史评测协议][protocol]
+- 历史主评测使用基于 `1daab1c` 的策略工作区，`dexmani_sim` 为 `01669fc`，`dexjoco` 为 `53356f2`。独立组使用历史协议中的 `confirmation_seeds`。[历史评测协议][protocol]
 - **复用权重。** 归档包含普通基线与 E8 的 50k 训练 checkpoint，以及供普通推理入口使用的 E8 导出权重。历史导出校验显示，raw 和 EMA 各 263 个主干状态张量逐值一致，独立组前 4 个场景的成功标记与步数也与原记录一致。[普通基线权重][base-ckpt] · [E8 训练权重][e8-full] · [E8 推理权重][e8-export] · [导出校验][export-check] · [4 回合复测][smoke]
 
-若要把 E8 与当前仓库的策略比较，可运行以下命令。当前默认协议用种子 0 打乱种子池，评测三组、每组 50 回合。[当前闭环评测说明](README.md#闭环评测与回放)
-
-```bash
-study=experiments/train/hand_query_foresight/pour/ablation_seed42_100demos_50k_20261207
-bash scripts/eval/evaluate.sh "$study/E8_contact" --checkpoint ../E8_contact_inference_50k.pt
-```
+当前可用 `--config-name=hand_query_foresight agent.foresight_enabled=false` 启动关闭 Foresight 的消融，两组共享同一采样窗口约束。[训练入口](README.md#训练)
 
 [fresh-verify]: experiments/train/hand_query/pour/seed42_100demos_50k_current_default_20261206/verification.json
 [analysis]: experiments/train/hand_query_foresight/pour/ablation_seed42_100demos_50k_20261207/analysis.json
@@ -130,4 +125,3 @@ bash scripts/eval/evaluate.sh "$study/E8_contact" --checkpoint ../E8_contact_inf
 [e8-export]: experiments/train/hand_query_foresight/pour/ablation_seed42_100demos_50k_20261207/E8_contact_inference_50k.pt
 [export-check]: experiments/train/hand_query_foresight/pour/ablation_seed42_100demos_50k_20261207/inference_export.json
 [smoke]: experiments/train/hand_query_foresight/pour/ablation_seed42_100demos_50k_20261207/deployment_smoke/result_details.json
-[hashes]: experiments/train/hand_query_foresight/pour/ablation_seed42_100demos_50k_20261207/experiment_source_sha256.json

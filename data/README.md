@@ -31,3 +31,5 @@ AdapTac 的 `tactile=force` 读取每指合力 `finger_tactile_force`，`tactile
 | AFRO | 从任务示教学习场景动力学表征。[预训练入口](../scripts/pretrain/afro.sh) | `encoder.pt` → `initialization.encoder` |
 | CordViP | 从手与物体点云、关节状态学习交互表征。启用接触损失时还需 `contact_map` 标签。[接触标签生成](../dexmani_policy/datasets/preprocess/contact_map.py) · [预训练入口](../scripts/pretrain/cordvip.sh) | `encoder.pt` → `initialization.encoder` |
 | DQ-RISE | 从示教中的 XHand 关节目标学习离散手姿码本。[VQ-VAE 预训练入口](../scripts/pretrain/vqvae.sh) | `codebook.npz` → `initialization.codebook` |
+
+AFRO 和 CordViP 用 `--resume-from RUN_DIR` 续训，移动原有示教后可同时指定 `--zarr-path NEW_PATH`。

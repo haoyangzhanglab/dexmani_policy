@@ -16,14 +16,12 @@ from dexmani_policy.training.runtime import lock_run_directory
 
 def prepare_resume(
     run, *, device=None, num_workers=None, log_interval=None, use_compile=None,
-    compile_mode=None, cudnn_benchmark=None, wandb=False, total_steps=None,
+    compile_mode=None, cudnn_benchmark=None, wandb=False, total_steps=None, zarr_path=None,
 ):
     directory = Path(run).expanduser().resolve()
     source = directory / "checkpoints" / "latest.pt"
     checkpoint = load_checkpoint(source)
     cfg = OmegaConf.create(checkpoint.effective_config)
-    if "action_repeat" not in cfg.agent:
-        raise ValueError("Resume checkpoint is missing agent.action_repeat")
     if total_steps is not None:
         cfg.training.loop.total_train_steps = positive_int(total_steps, "total_steps")
     if checkpoint.global_step >= cfg.training.loop.total_train_steps:
@@ -31,6 +29,8 @@ def prepare_resume(
         return None
     cfg.workspace.output_dir = str(directory)
     cfg.workspace.wandb_enabled = wandb
+    if zarr_path is not None:
+        cfg.zarr_path = zarr_path
     if device is not None:
         cfg.training.device = device
     if num_workers is not None:
@@ -51,6 +51,7 @@ def prepare_resume(
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
+    parser.add_argument("--zarr-path", help="Relocate the same training dataset")
     parser.add_argument("--device")
     parser.add_argument("--num-workers", type=int)
     parser.add_argument("--log-interval", type=int)

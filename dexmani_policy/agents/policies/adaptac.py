@@ -80,14 +80,6 @@ class AdapTac(DiffusionPolicy):
     supports_rtc = True
     supported_action_keys = ("action",)
 
-    @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
-        if checkpoint is not None:
-            saved_agent = checkpoint.effective_config["agent"]
-            if cfg.agent.tactile_encoder._target_ != saved_agent["tactile_encoder"]["_target_"]:
-                raise ValueError("Tactile encoder differs from initialization policy")
-        return super().build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint)
-
     def __init__(
         self,
         horizon: int,

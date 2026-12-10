@@ -1,19 +1,14 @@
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
 
 import hydra
 import torch
 from omegaconf import open_dict
 
-from dexmani_policy.common.checkpoint import Checkpoint
 from dexmani_policy.common.normalizer import normalization_feature_shapes
 from dexmani_policy.training.data import (
     fit_action_normalizer,
     fit_observation_normalizer,
 )
-
-if TYPE_CHECKING:
-    from dexmani_policy.agents.policies.base import Policy
 
 
 def resolve_rgb_architecture(agent, source):
@@ -48,27 +43,8 @@ def inherit_rgb_architecture(agent, saved_agent):
         agent.rgb_backbone_config = rgb
 
 
-def build_policy(cfg, dataset, field_dims, *, checkpoint: Checkpoint | None = None, resuming: bool = False):
-    if checkpoint is not None:
-        if field_dims != cfg.normalization_dims:
-            raise ValueError("Checkpoint data/model mismatch: normalization_dims")
-        dataset.validate_training_data()
-    if resuming:
-        model = create_policy(cfg, dataset, checkpoint=checkpoint)
-        initialize_policy(model, cfg, dataset, field_dims, checkpoint=checkpoint)
-    else:
-        cls = cast("type[Policy]", hydra.utils.get_class(cfg.agent._target_))
-        model = cls.build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint)
-    return model.to(device=cfg.training.device, dtype=torch.float32)
-
-
-def create_policy(cfg, dataset, *, checkpoint=None):
+def create_policy(cfg):
     model = hydra.utils.instantiate(cfg.agent, _convert_="all")
-    if dataset.episode_store[dataset.action_key].shape[-1] != model.control_action_dim:
-        raise ValueError("Dataset primary action width must match policy control output")
-    if checkpoint is not None:
-        return model
-
     rgb_encoder = getattr(model.obs_encoder, "rgb_encoder", None)
     if rgb_encoder is None:
         return model
@@ -95,17 +71,19 @@ def load_encoder_prior(cfg, encoder, fields):
     return payload["normalizer_state"], inherited_fields
 
 
-def initialize_policy(model, cfg, dataset, field_dims, *, checkpoint=None,
-                      hand_affine=None, encode_hand=None, pretrained_state=None, inherited_fields=()):
+def configure_normalizer(model, cfg, dataset, field_dims):
+    if dataset.episode_store[dataset.action_key].shape[-1] != model.control_action_dim:
+        raise ValueError("Dataset primary action width must match policy control output")
     feature_shapes = normalization_feature_shapes(
         field_dims, cfg.normalization, required_identity_fields=model.required_identity_fields,
         required_limits_fields=model.required_limits_fields,
     )
     model.configure_normalizer(field_dims, feature_shapes)
-    if checkpoint is not None:
-        model.load_weights(checkpoint.model_state, "cpu")
-        return model
 
+
+def initialize_policy(model, cfg, dataset, field_dims, *,
+                      hand_affine=None, encode_hand=None, pretrained_state=None, inherited_fields=()):
+    configure_normalizer(model, cfg, dataset, field_dims)
     fit_observation_normalizer(
         dataset, model.normalizer, cfg.normalization,
         initial_state=pretrained_state, inherited_fields=inherited_fields,

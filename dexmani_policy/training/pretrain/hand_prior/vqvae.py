@@ -51,9 +51,7 @@ def codebook_chunk_size(num_codes: int) -> int:
 
 
 def load_hand_splits(cfg) -> tuple[Tensor, Tensor | None]:
-    buffer = EpisodeStore(cfg.dataset.zarr_path, keys=["action"])
-    if buffer.attrs["task_name"] != cfg.task_name:
-        raise ValueError(f"VQ dataset task {buffer.attrs['task_name']!r} differs from {cfg.task_name!r}")
+    buffer = EpisodeStore(cfg.zarr_path, keys=["action"])
     train, val = split_episodes(
         buffer.episode_groups, seed=cfg.dataset.seed,
         val_episodes=cfg.dataset.val_episodes,

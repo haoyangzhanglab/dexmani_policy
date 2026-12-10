@@ -18,16 +18,13 @@ class DexLatent(Policy):
     decoder_action_dim = 39
 
     @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
+    def build_for_training(cls, cfg, dataset, field_dims):
         from dexmani_policy.training.initialization import (
             create_policy,
             initialize_policy,
         )
 
-        if checkpoint is not None:
-            return super().build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint)
-
-        model = create_policy(cfg, dataset)
+        model = create_policy(cfg)
         source = cfg.initialization.dexlatent
         hand_affine = model.hand_prior.initialize_weights(source)
         return initialize_policy(

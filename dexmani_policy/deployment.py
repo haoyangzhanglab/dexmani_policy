@@ -50,8 +50,6 @@ def load_policy(path, *, weights=None, inference_steps=None, device="cuda:0", se
         path = (path / "checkpoints/latest.pt").resolve()
     checkpoint = load_checkpoint(path)
     cfg = checkpoint.effective_config
-    if weights is None:
-        weights = "ema" if cfg["eval"]["use_ema"] else "raw"
     weights, steps, state = select_inference_weights(checkpoint, weights=weights, inference_steps=inference_steps)
     del checkpoint
     agent = restore_policy(cfg, state, device)
@@ -116,21 +114,19 @@ class PolicyRuntime:
 
 
 def select_inference_weights(
-    checkpoint: "Checkpoint", *, weights: str, inference_steps: int | None = None,
+    checkpoint: "Checkpoint", *, weights: str | None = None, inference_steps: int | None = None,
 ) -> tuple[str, int, dict[str, Any]]:
     from hydra.utils import get_class
 
     config = checkpoint.effective_config
     defaults = config["eval"]
+    if weights is None:
+        weights = "ema" if defaults["use_ema"] else "raw"
     if weights not in {"ema", "raw"}:
         raise ValueError("weights must be ema or raw")
     steps = defaults["inference_steps"] if inference_steps is None else inference_steps
     agent_config = config["agent"]
-    target = agent_config["_target_"]
-    try:
-        policy_class = cast("type[Policy]", get_class(target))
-    except ImportError as error:
-        raise ValueError(f"Cannot load agent._target_={target!r}: {error}") from error
+    policy_class = cast("type[Policy]", get_class(agent_config["_target_"]))
     steps = policy_class.validate_inference_steps(steps, agent_config)
     state = checkpoint.ema_model_state if weights == "ema" else checkpoint.model_state
     if state is None:

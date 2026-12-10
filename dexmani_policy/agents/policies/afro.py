@@ -11,15 +11,19 @@ class AFRO(DiffusionPolicy):
     supported_action_keys = ("action",)
 
     @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
-        from dexmani_policy.training.initialization import create_policy, initialize_policy, load_encoder_prior
+    def build_for_training(cls, cfg, dataset, field_dims):
+        from dexmani_policy.training.initialization import (
+            create_policy,
+            initialize_policy,
+            load_encoder_prior,
+        )
 
-        model = create_policy(cfg, dataset, checkpoint=checkpoint)
+        model = create_policy(cfg)
         state, fields = None, ()
-        if checkpoint is None and cfg.initialization.encoder is not None:
+        if cfg.initialization.encoder is not None:
             state, fields = load_encoder_prior(cfg, model.obs_encoder.pc_encoder, ("point_cloud",))
         return initialize_policy(
-            model, cfg, dataset, field_dims, checkpoint=checkpoint, pretrained_state=state, inherited_fields=fields,
+            model, cfg, dataset, field_dims, pretrained_state=state, inherited_fields=fields,
         )
 
     def __init__(

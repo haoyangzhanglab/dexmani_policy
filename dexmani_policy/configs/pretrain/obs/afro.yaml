@@ -10,7 +10,6 @@ model:
   covariance_weight: 1.0
 dataset:
   _target_: dexmani_policy.datasets.pretrain.afro.AFROPretrainDataset
-  zarr_path: ${zarr_path}
   horizon: 33
   frame_stride: 2
   pad_before: 0

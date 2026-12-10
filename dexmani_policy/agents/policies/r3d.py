@@ -57,16 +57,15 @@ class R3D(DiffusionPolicy):
     ee_dim = 9
 
     @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
+    def build_for_training(cls, cfg, dataset, field_dims):
         from dexmani_policy.training.initialization import (
             create_policy,
             initialize_policy,
         )
 
-        model = create_policy(cfg, dataset, checkpoint=checkpoint)
-        if checkpoint is None:
-            model.obs_encoder.pc_encoder.initialize_weights(cfg.initialization.uni3d)
-        return initialize_policy(model, cfg, dataset, field_dims, checkpoint=checkpoint)
+        model = create_policy(cfg)
+        model.obs_encoder.pc_encoder.initialize_weights(cfg.initialization.uni3d)
+        return initialize_policy(model, cfg, dataset, field_dims)
 
     def __init__(
         self,

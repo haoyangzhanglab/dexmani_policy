@@ -1,6 +1,6 @@
 # SSH 服务器训练部署
 
-下面用 DP3 在远端 GPU 上训练 DexManiSim 的 `pick_apple_messy`。本地负责同步示教和发起训练，远端保存源码快照、训练日志和 checkpoint。除 SSH 配置外，以下命令均在**本地仓库根目录的同一个 Bash 会话**中运行。
+下面用 DP3 在远端 GPU 上训练 DexManiSim 的 `pick_apple_messy`。除 SSH 配置外，以下命令均在**本地仓库根目录的同一个 Bash 会话**中运行。
 
 ## 1. 连接服务器，确定路径
 
@@ -41,7 +41,7 @@ ssh-copy-id -i ~/.ssh/id_rsa.pub dexserver
 
 同一工作站上的多个终端可以复用训练机连接，空闲 1 小时后自动关闭。用 `ssh -O check dexserver` 查看复用状态，或用 `ssh -O exit dexserver` 提前关闭连接。
 
-将 `REPO`、`DATA_ROOT` 和 `PYTHON` 改为远端实际的绝对路径。`REPO` 用于保存源码快照和日志，`DATA_ROOT` 用于示教、权重和本例的实验结果。先确认账号和主机。
+将 `REPO`、`DATA_ROOT` 和 `PYTHON` 改为远端实际的绝对路径。`REPO` 是训练和续训共用的项目目录，`DATA_ROOT` 用于示教、权重和实验结果。
 
 ```bash
 HOST=dexserver
@@ -51,9 +51,15 @@ PYTHON=/home/zjuri/miniconda3/envs/policy/bin/python
 ssh "$HOST" 'id -un && hostname'
 ```
 
-## 2. 同步本次训练的数据
+## 2. 同步源码和训练数据
 
-DP3 只需这项任务的 Zarr 示教，可以直接同步到远端的对应目录。其他策略若依赖外部模型，可用同一脚本把本地 `data/pretrained` 同步到 `$DATA_ROOT/data/pretrained`。自行训练的编码器或码本也需先传到服务器，并在启动时通过 `initialization.encoder` 或 `initialization.codebook` 指定远端路径。各策略所需文件见[数据与预训练权重](data/README.md)。
+使用 rsync 更新固定项目目录中的源码。训练还在使用该目录时，等训练结束再更新。并行运行不同代码时，可以手动使用不同的项目目录。
+
+```bash
+bash scripts/remote/sync_code.sh "$HOST" "$REPO"
+```
+
+DP3 只需这项任务的 Zarr 示教。其他策略的外部权重可同步到 `$DATA_ROOT/data/pretrained`，通过对应的 `initialization` 参数指定远端绝对路径。配方使用相对于项目目录的默认路径时，也可以自行维护项目下的 `data` 或 `robot_data` 链接。[数据与预训练权重](data/README.md)
 
 ```bash
 TASK=pick_apple_messy
@@ -64,19 +70,19 @@ bash scripts/remote/sync_data.sh --host "$HOST" --local "$DEMO" --remote "$DATA_
 
 ## 3. 启动训练并查看日志
 
-每次新实验使用新的 `RUN`。启动脚本会上传当前本地源码的快照，并在远端 tmux 会话中运行。示例选择远端 GPU 0。`--` 之后是策略配方和 Hydra 参数，用法与本地训练一致。
+每次新实验使用新的 `RUN`。脚本在远端项目目录启动 tmux 会话，训练配置、指标和 checkpoint 均写入 `--run` 指定的目录。示例选择远端 GPU 0，`--` 之后是策略配方和 Hydra 参数。
 
 ```bash
 SEED=42
-LOCAL_RUN="experiments/train/dp3/$TASK/$(date +%Y-%m-%d_%H-%M-%S)_seed${SEED}"
+LOCAL_RUN="experiments/dp3/$TASK/$(date +%Y-%m-%d_%H-%M-%S)_seed${SEED}"
 RUN="$DATA_ROOT/$LOCAL_RUN"
-REMOTE=(--host "$HOST" --repo "$REPO" --data-root "$DATA_ROOT"
-        --run "$RUN" --python "$PYTHON" --gpu 0)
+REMOTE=(--host "$HOST" --repo "$REPO" --run "$RUN" --python "$PYTHON" --gpu 0)
 
-bash scripts/remote/train_remote.sh "${REMOTE[@]}" -- dp3 task_name="$TASK" training.seed="$SEED"
+bash scripts/remote/train_remote.sh "${REMOTE[@]}" -- dp3 \
+    task_name="$TASK" zarr_path="$DATA_ROOT/$DEMO" training.seed="$SEED"
 ```
 
-在 `--` 前加 `--dry-run` 可离线预览启动命令。实际启动后，记下脚本打印的 `Run` 和 `Session`。把会话名填入下例即可持续查看日志，按 Ctrl-C 结束日志查看，训练继续在后台运行。
+在 `--` 前加 `--dry-run` 可离线预览启动命令。交互式终端加 `--fg` 可通过 SSH 在前台运行，按 Ctrl-C 请求保存 checkpoint 并退出。后台启动后，记下脚本打印的 `Run` 和 `Session`。按 Ctrl-C 可结束日志查看，训练继续在后台运行。
 
 ```bash
 SESSION='<启动时打印的 Session>'
@@ -91,7 +97,7 @@ ssh "$HOST" "tail -F -- '$REPO/logs/$SESSION.log'"
 ssh "$HOST" "tmux -L dexmani_policy send-keys -t '=$SESSION:' C-c"
 ```
 
-续训使用原来的 `RUN` 和示教。脚本根据 `config.yaml` 找到首次训练的源码快照，从 `checkpoints/latest.pt` 恢复。重新打开终端后，请用原实验路径设置变量。若需增加训练预算，可在下列命令末尾加 `-- --total-steps 150000`，将总更新次数设为 150,000。
+续训在同一个项目目录中运行，从原实验的 `checkpoints/latest.pt` 恢复。若需增加训练预算，可在命令末尾加 `-- --total-steps 150000`。若已移动示教目录，可用 `-- --zarr-path /new/data/pick_apple_messy.zarr` 指定新路径。
 
 ```bash
 bash scripts/remote/train_remote.sh "${REMOTE[@]}" --resume

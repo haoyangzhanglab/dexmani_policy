@@ -65,15 +65,14 @@ class Policy(nn.Module):
         return {}
 
     @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
+    def build_for_training(cls, cfg, dataset, field_dims):
         """Build and initialize on CPU before the trainer binds optimizer/EMA parameters."""
         from dexmani_policy.training.initialization import (
             create_policy,
             initialize_policy,
         )
 
-        model = create_policy(cfg, dataset, checkpoint=checkpoint)
-        return initialize_policy(model, cfg, dataset, field_dims, checkpoint=checkpoint)
+        return initialize_policy(create_policy(cfg), cfg, dataset, field_dims)
 
     def __init__(
         self,

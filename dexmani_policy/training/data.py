@@ -10,39 +10,25 @@ from torch.utils.data import DataLoader, Sampler
 from dexmani_policy.common.config import (
     FIXED_OBSERVATION_SHAPES,
     POINT_CLOUD_FIELDS,
+    dexjoco_observation_processing,
 )
 from dexmani_policy.common.normalizer import FieldNormalizer, LinearNormalizer
 from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
 from dexmani_policy.datasets.demonstration import DemonstrationDataset
-from dexmani_policy.env_runner.dexjoco_runner import observation_processing
 
 
-def record_training_data(cfg, store, train, val, *, dexjoco=False, saved=None):
-    layout = {"episode_ends": store.episode_ends.tolist(), "episode_groups": store.episode_groups}
-    seeds = store.meta.get("episode_seeds")
-    if seeds is not None:
-        layout["episode_seeds"] = seeds[...].tolist()
-    ranges = store.attrs.get("source_row_ranges")
-    if ranges is not None:
-        layout["source_row_ranges"] = ranges
+def record_training_data(cfg, store, train, val, *, dexjoco=False):
+    if store.attrs["task_name"] != cfg.task_name:
+        raise ValueError(f"Dataset task mismatch: dataset={store.attrs['task_name']}, config={cfg.task_name}")
     record: dict[str, list | str] = {
         "train_source_episodes": sorted(store.source_groups(train)),
         "val_source_episodes": sorted(store.source_groups(val)),
     }
     if dexjoco:
         record["train_group"] = "rand_full" if store.attrs["randomize"] else "rand_obj"
-    if saved is not None:
-        if store.path != saved["dataset"]["zarr_path"]:
-            raise ValueError(f"Resume Zarr path mismatch: {store.path} vs {saved['dataset']['zarr_path']}")
-        if record != saved["training_data"]:
-            raise ValueError(f"Resume training data mismatch: dataset={record}, checkpoint={saved['training_data']}")
-        if layout != saved["episode_layout"]:
-            raise ValueError(f"Resume episode layout mismatch for {store.path}")
-        return
     with open_dict(cfg):
-        cfg.zarr_path = cfg.dataset.zarr_path = store.path
+        cfg.zarr_path = store.path
         cfg.training_data = record
-        cfg.episode_layout = layout
 
 
 def fit_observation_normalizer(
@@ -104,12 +90,11 @@ def fit_action_normalizer(
 
 
 def build_dataset(cfg):
-    dataset = hydra.utils.instantiate(cfg.dataset, _convert_="all")
+    dataset = hydra.utils.instantiate(
+        cfg.dataset, zarr_path=cfg.zarr_path, pad_before=cfg.n_obs_steps - 1,
+        pad_after=cfg.n_action_steps - 1, _convert_="all",
+    )
     buffer = dataset.episode_store
-    if buffer.attrs["task_name"] != cfg.task_name:
-        raise ValueError(
-            f"Dataset task mismatch: dataset={buffer.attrs['task_name']}, config={cfg.task_name}"
-        )
     action_space = "eef_rotvec" if dataset.action_key == "action_rotvec" else "joint"
     if buffer.attrs["action_space"] != action_space:
         raise ValueError(f"Dataset action_space must be {action_space} for {dataset.action_key}")
@@ -134,7 +119,7 @@ def build_dataset(cfg):
         elif cfg.agent[setting] != dims[field]:
             raise ValueError(f"agent.{setting}={cfg.agent[setting]} does not match dataset {field} width {dims[field]}")
     print(f"[Dataset] {dataset.training_summary()}")
-    return dataset, {"field_dims": dims, "control_dt_s": dt}
+    return dataset, dims, dt
 
 
 def close_data_loader(loader, iterator):
@@ -205,7 +190,7 @@ def epoch_batch_groups(loader, step, updates_per_epoch, accumulation):
 def record_data_processing(cfg, dataset, *, dexjoco=False):
     """记录实际读取字段的处理参数。"""
     if dexjoco:
-        metadata = observation_processing(dataset.episode_store.attrs["data_processing"], dataset.sensor_modalities)
+        metadata = dexjoco_observation_processing(dataset.episode_store.attrs["data_processing"], dataset.sensor_modalities)
     else:
         processing = dataset.episode_store.attrs.get("data_processing") or {}
         fields = dataset.episode_store.keys()

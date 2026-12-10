@@ -26,7 +26,7 @@ class ExperimentLogger:
                     if not line.endswith(b"\n") or json.loads(line)["step"] > resume_step:
                         self.metrics_file.truncate(self.metrics_file.tell() - len(line))
                         break
-            save_run_config(cfg, resuming=resume_step is not None)
+            save_run_config(cfg)
             self.wandb_run = None
             wandb_cfg = workspace.get("wandb_cfg")
             if workspace.get("wandb_enabled", True) and wandb_cfg is not None:
@@ -35,7 +35,8 @@ class ExperimentLogger:
 
                 # Continuation creates a new logging run, including repeated sweep names.
                 self.wandb_run = wandb.init(
-                    dir=str(self.output_dir), id=uuid.uuid4().hex, resume="never", **wandb_cfg
+                    dir=str(self.output_dir), id=uuid.uuid4().hex, resume="never",
+                    settings=wandb.Settings(disable_git=True), **wandb_cfg,
                 )
                 resources.enter_context(cleanup_on_exit(self.wandb_run.finish))
                 self.wandb_run.config.update(OmegaConf.to_container(cfg, resolve=True))

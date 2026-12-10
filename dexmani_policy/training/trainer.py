@@ -1,7 +1,7 @@
 import copy
 from itertools import islice
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import hydra
 import numpy as np
@@ -53,57 +53,70 @@ from dexmani_policy.training.optimization import (
 )
 from dexmani_policy.training.runtime import training_signals
 
+if TYPE_CHECKING:
+    from dexmani_policy.agents.policies.base import Policy
+
 
 def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTrainer":
     cfg = copy.deepcopy(cfg)
     output_dir = normalize_output_dir(cfg)
-    warm_start = cfg.initialization.policy if checkpoint is None else None
-    validate_config(cfg)
+    policy_class = cast("type[Policy]", hydra.utils.get_class(cfg.agent._target_))
+    validate_config(cfg, policy_class)
+    dexjoco = issubclass(hydra.utils.get_class(cfg.env_runner._target_), DexJoCoRunner)
+    if dexjoco != (cfg.action_key == "action_rotvec"):
+        raise ValueError("Only DexJoCo uses action_key='action_rotvec'")
     model_checkpoint = checkpoint
-    if warm_start is not None:
-        warm_start = Path(warm_start).expanduser().resolve()
-        model_checkpoint = load_checkpoint(warm_start)
-        warm_config = model_checkpoint.effective_config
-        if cfg.agent._target_ != warm_config["agent"]["_target_"] or cfg.action_key != warm_config["action_key"]:
-            raise ValueError("Policy initialization requires the same policy and action semantics")
-        if cfg.agent.get("center_rotvec", False) != warm_config["agent"].get("center_rotvec", False):
-            raise ValueError("Policy initialization requires the same agent.center_rotvec setting")
-        with open_dict(cfg):
-            cfg.normalization = warm_config["normalization"]
-            cfg.normalization_dims = warm_config["normalization_dims"]
-            cfg.initialization.policy = str(warm_start)
-        initialization.inherit_rgb_architecture(cfg.agent, warm_config["agent"])
     if checkpoint is None:
         check_fresh_output(output_dir)
-    if model_checkpoint is None:
-        initialization.resolve_rgb_architecture(cfg.agent, cfg.initialization.get("rgb"))
-    set_seed(cfg.training.seed)
+        if cfg.initialization.policy is None:
+            initialization.resolve_rgb_architecture(cfg.agent, cfg.initialization.get("rgb"))
+        else:
+            warm_start = Path(cfg.initialization.policy).expanduser().resolve()
+            model_checkpoint = load_checkpoint(warm_start)
+            warm_config = model_checkpoint.effective_config
+            saved_agent = warm_config["agent"]
+            if cfg.agent._target_ != saved_agent["_target_"] or cfg.action_key != warm_config["action_key"]:
+                raise ValueError("Policy initialization requires the same policy and action semantics")
+            if cfg.agent.get("center_rotvec", False) != saved_agent.get("center_rotvec", False):
+                raise ValueError("Policy initialization requires the same agent.center_rotvec setting")
+            if "codebook" in cfg.initialization:
+                if cfg.initialization.codebook is not None:
+                    raise ValueError("Omit initialization.codebook when loading the table from initialization.policy")
+                with open_dict(cfg.agent):
+                    cfg.agent.num_codes = saved_agent["num_codes"]
+            cfg.normalization = warm_config["normalization"]
+            cfg.initialization.policy = str(warm_start)
+            initialization.inherit_rgb_architecture(cfg.agent, saved_agent)
+        set_seed(cfg.training.seed)
     torch.backends.cudnn.deterministic = False
     torch.backends.cudnn.benchmark = cfg.training.cudnn_benchmark
-    dataset, data_description = build_dataset(cfg)
-    store = dataset.episode_store
-    data_dt = data_description["control_dt_s"]
-    runner_class = hydra.utils.get_class(cfg.env_runner._target_)
-    dexjoco = issubclass(runner_class, DexJoCoRunner)
+    dataset, field_dims, data_dt = build_dataset(cfg)
+    record_training_data(cfg, dataset.episode_store, dataset.train_mask, dataset.val_mask, dexjoco=dexjoco)
     record_data_processing(cfg, dataset, dexjoco=dexjoco)
-    saved = checkpoint.effective_config if checkpoint is not None else None
-    record_training_data(cfg, store, dataset.train_mask, dataset.val_mask, dexjoco=dexjoco, saved=saved)
-    if saved is not None:
-        if dexjoco and cfg.data_processing != saved["data_processing"]:
+    if model_checkpoint is None:
+        model = policy_class.build_for_training(cfg, dataset, field_dims)
+        model.to(device=cfg.training.device, dtype=torch.float32)
+    else:
+        saved = model_checkpoint.effective_config
+        if field_dims != saved["normalization_dims"]:
+            raise ValueError("Checkpoint data/model mismatch: normalization_dims")
+        if cfg.data_processing != saved["data_processing"]:
             raise ValueError(
-                f"Resume DexJoCo observation processing mismatch: "
-                f"checkpoint={saved['data_processing']}, dataset={cfg.data_processing}"
+                f"Observation processing mismatch: checkpoint={saved['data_processing']}, "
+                f"dataset={cfg.data_processing}"
             )
         if not np.isclose(data_dt, saved["control_dt_s"], rtol=1e-6, atol=1e-9):
             raise ValueError(
-                f"Resume control_dt_s mismatch: dataset dt={data_dt} s, "
+                f"Control timestep mismatch: dataset dt={data_dt} s, "
                 f"checkpoint control_dt_s={saved['control_dt_s']} s"
             )
+        model = hydra.utils.instantiate(cfg.agent, _convert_="all")
+        initialization.configure_normalizer(model, cfg, dataset, field_dims)
+        if checkpoint is None:
+            dataset.validate_training_data()
+        model.load_weights(model_checkpoint.model_state, cfg.training.device)
     with open_dict(cfg):
-        cfg.control_dt_s = saved["control_dt_s"] if saved is not None else data_dt
-    model = initialization.build_policy(
-        cfg, dataset, data_description["field_dims"], checkpoint=model_checkpoint, resuming=checkpoint is not None,
-    )
+        cfg.control_dt_s = data_dt
     if checkpoint is None:
         with open_dict(cfg):
             cfg.normalization_dims = model.normalization_dims

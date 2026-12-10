@@ -19,7 +19,7 @@ class DQRISE(Policy):
     decoder_action_dim = arm_dim + 1
 
     @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
+    def build_for_training(cls, cfg, dataset, field_dims):
         from omegaconf import open_dict
 
         from dexmani_policy.agents.hand_prior.codebook import load_codebook
@@ -29,19 +29,12 @@ class DQRISE(Policy):
         )
 
         source = cfg.initialization.codebook
-        if checkpoint is not None:
-            if source is not None:
-                raise ValueError("Omit initialization.codebook when loading the fixed DQ-RISE table from initialization.policy")
-            with open_dict(cfg.agent):
-                cfg.agent.num_codes = checkpoint.effective_config["agent"]["num_codes"]
-            return super().build_for_training(cfg, dataset, field_dims, checkpoint=checkpoint)
-
         if source is None:
             raise ValueError("Fresh DQ-RISE training requires initialization.codebook")
         codebook, hand_affine = load_codebook(source, task_name=cfg.task_name, training_data=cfg.training_data)
         with open_dict(cfg.agent):
             cfg.agent.num_codes = codebook.num_codes
-        model = create_policy(cfg, dataset)
+        model = create_policy(cfg)
         model.hand_codebook = codebook
         return initialize_policy(model, cfg, dataset, field_dims, hand_affine=hand_affine)
 

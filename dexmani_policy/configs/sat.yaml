@@ -7,10 +7,6 @@ policy_name: sat
 initialization:
   rgb: data/pretrained/dinov2-small
 
-horizon: 16
-n_obs_steps: 2
-n_action_steps: 8
-
 normalization:
   point_cloud: identity
   joint_state: limits
@@ -73,7 +69,6 @@ agent:
   time_sample_mode: uniform
   action_repeat: 1
   inference_init: zeros
-  training_shuffle: true
 
 optimizer:
   lr: 1.0e-4

@@ -20,7 +20,6 @@ class ObservationPretrainDataset(Dataset):
         self.sampler = self.build_sampler(self.train_mask)
         if not len(self.sampler):
             raise ValueError(f"No {type(self).__name__} training windows")
-        episode_store.validate_fields(consumed_fields, self.val_mask)
 
     def __len__(self):
         return len(self.sampler)
@@ -50,9 +49,6 @@ class ObservationPretrainDataset(Dataset):
         yield from self.episode_store.iter_validated_chunks(
             key, columns=self.consumed_fields[key], episode_mask=self.train_mask,
         )
-
-    def validate_training_data(self):
-        self.episode_store.validate_fields(self.consumed_fields, self.train_mask)
 
     def get_validation_dataset(self):
         if not self.val_mask.any():

@@ -50,6 +50,7 @@ def open_run(method, argv=None):
     parser = argparse.ArgumentParser(description=f"Pretrain the {method} observation encoder")
     parser.add_argument("--config", help="Config name or relative path under dexmani_policy/configs")
     parser.add_argument("--resume-from", metavar="RUN_DIR", help="Resume the run's checkpoints/latest.pt")
+    parser.add_argument("--zarr-path", help="Relocate the same training dataset on resume")
     parser.add_argument("--device")
     parser.add_argument("--num-workers", type=int)
     parser.add_argument("--log-interval", type=int)
@@ -59,7 +60,9 @@ def open_run(method, argv=None):
     args = parser.parse_intermixed_args(argv)
     resuming = args.resume_from is not None
     if resuming and (args.config is not None or args.overrides):
-        parser.error("Resume uses the saved recipe and Zarr. Data and recipe options are fresh-only")
+        parser.error("Resume uses the saved recipe. Use --zarr-path to relocate the dataset")
+    if not resuming and args.zarr_path is not None:
+        parser.error("For fresh runs use a zarr_path=... override")
 
     directory = args.resume_from
     if not resuming:
@@ -70,6 +73,8 @@ def open_run(method, argv=None):
         if resuming:
             checkpoint = load_checkpoint(directory / "checkpoints/latest.pt")
             cfg = OmegaConf.create(checkpoint.effective_config)
+            if args.zarr_path is not None:
+                cfg.zarr_path = args.zarr_path
         cfg.workspace.output_dir = str(directory)
         if args.no_wandb:
             with open_dict(cfg):
@@ -155,16 +160,15 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
         cfg.training.loop.gradient_accumulation_steps, "training.loop.gradient_accumulation_steps",
     )
 
-    set_seed(cfg.training.seed)
+    if not resuming:
+        set_seed(cfg.training.seed)
     torch.backends.cudnn.deterministic = False
     torch.backends.cudnn.benchmark = True
-    dataset = hydra.utils.instantiate(cfg.dataset, _convert_="all")
-    record_training_data(
-        cfg, dataset.episode_store, dataset.train_mask, dataset.val_mask,
-        saved=checkpoint.effective_config if resuming else None,
-    )
-    if not resuming:
-        record_data_processing(cfg, dataset)
+    dataset = hydra.utils.instantiate(cfg.dataset, zarr_path=cfg.zarr_path, _convert_="all")
+    record_training_data(cfg, dataset.episode_store, dataset.train_mask, dataset.val_mask)
+    record_data_processing(cfg, dataset)
+    if resuming and cfg.data_processing != checkpoint.effective_config["data_processing"]:
+        raise ValueError("Dataset observation processing differs from the saved configuration")
     print(f"[Dataset] {dataset.training_summary()}")
     validation = dataset.get_validation_dataset()
     if validation is not None:
@@ -175,12 +179,13 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
     model = build_model(dataset)
     updates_per_epoch = (batches_per_epoch + accumulation - 1) // accumulation
     if resuming:
-        dataset.validate_training_data()
         model.load_state_dict(checkpoint.model_state, strict=True)
         model.normalizer.validate()
     else:
         with open_dict(cfg.training.loop):
             cfg.training.loop.total_train_steps = num_epochs * updates_per_epoch
+        if validation is not None:
+            dataset.episode_store.validate_fields(dataset.consumed_fields, dataset.val_mask)
         fit_observation_normalizer(dataset, model.normalizer, cfg.normalization, fields=dataset.consumed_fields)
     model.to(device=device, dtype=torch.float32)
     names, parameters = zip(*((name, p) for name, p in model.named_parameters() if p.requires_grad))

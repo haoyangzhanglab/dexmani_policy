@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Upload a source snapshot into a new directory.
+# Update source files in the remote project directory.
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -10,19 +10,13 @@ DEST="${DEST%/}"
     echo "Usage: sync_code.sh HOST ABSOLUTE_DIRECTORY" >&2; exit 1;
 }
 printf -v destination_q '%q' "$DEST"
-ssh "$HOST" "bash -s -- $destination_q" <<'BASH'
+ssh -- "$HOST" "bash -s -- $destination_q" <<'BASH'
 set -euo pipefail
-mkdir -p -- "$(dirname -- "$1")"
-mkdir -- "$1"
+mkdir -p -- "$1"
 BASH
-rsync -azs --progress \
-    --exclude='.git' --exclude='__pycache__/' --exclude='*.py[cod]' --exclude='*.so' \
-    --exclude='build/' --exclude='dist/' --exclude='*.egg-info/' --exclude='*.egg' \
-    --exclude='.cache/' --exclude='.ruff_cache/' --exclude='.mypy_cache/' --exclude='.pytest_cache/' \
-    --exclude='.ipynb_checkpoints/' --exclude='.DS_Store' \
-    --exclude='/.agents/' --exclude='/.codex/' --exclude='/.claude/' --exclude='/.vscode/' \
-    --exclude='/.aws/' --exclude='/.env*' \
-    --exclude='/data' --exclude='/robot_data' --exclude='/experiments' \
-    --exclude='/wandb' --exclude='/_wandb' \
-    --exclude='/outputs' --exclude='/logs' --exclude='/results' --exclude='/bin' \
-    -- "$PROJECT_ROOT/" "$HOST:$DEST/"
+cd "$PROJECT_ROOT"
+rsync -azs --no-links --prune-empty-dirs --progress \
+    --exclude='.*' --exclude='*.zarr/' --exclude='checkpoints/' \
+    --include='*/' --include='*.py' --include='*.yaml' --include='*.sh' \
+    --include='pyproject.toml' --include='requirements.txt' --include='README.md' --exclude='*' \
+    -- dexmani_policy scripts tests pyproject.toml requirements.txt README.md "$HOST:$DEST/"

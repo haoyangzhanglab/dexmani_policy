@@ -5,7 +5,9 @@ from torch import nn
 
 from dexmani_policy.agents.action_decoders.backbones.unet1d import ConditionalUNet1D
 from dexmani_policy.agents.action_decoders.diffusion import Diffusion
-from dexmani_policy.agents.obs_encoder.interaction.correspondence import ContactCoordinationEncoder
+from dexmani_policy.agents.obs_encoder.interaction.correspondence import (
+    ContactCoordinationEncoder,
+)
 from dexmani_policy.agents.policies.base import module_parameter_group
 from dexmani_policy.agents.policies.diffusion import DiffusionPolicy
 
@@ -33,18 +35,22 @@ class CordViP(DiffusionPolicy):
     supported_action_keys = ("action",)
 
     @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims, *, checkpoint=None):
-        from dexmani_policy.training.initialization import create_policy, initialize_policy, load_encoder_prior
+    def build_for_training(cls, cfg, dataset, field_dims):
+        from dexmani_policy.training.initialization import (
+            create_policy,
+            initialize_policy,
+            load_encoder_prior,
+        )
 
-        model = create_policy(cfg, dataset, checkpoint=checkpoint)
+        model = create_policy(cfg)
         state, fields = None, ()
-        if checkpoint is None and cfg.initialization.encoder is not None:
+        if cfg.initialization.encoder is not None:
             state, fields = load_encoder_prior(
                 cfg, model.obs_encoder.interaction_encoder,
                 ("hand_pointcloud", "object_pointcloud", "joint_state"),
             )
         return initialize_policy(
-            model, cfg, dataset, field_dims, checkpoint=checkpoint, pretrained_state=state, inherited_fields=fields,
+            model, cfg, dataset, field_dims, pretrained_state=state, inherited_fields=fields,
         )
 
     def __init__(
