@@ -30,7 +30,9 @@ python -m dexmani_policy.train --config-name=hand_query hydra.run.dir="$RUN"
 
 实验默认写入 `experiments/<policy>/<task>/<run>/`，`config.yaml` 和 `metrics.jsonl` 记录生效配置与指标。默认每 20,000 次 optimizer update 保存 checkpoint，可用 `training.save_interval_steps` 调整。正常结束或收到 SIGINT/SIGTERM 时也会保存，`checkpoints/latest.pt` 指向最新 checkpoint。同一实验目录一次只运行一个训练进程。
 
-Warm Start 在新目录加载 checkpoint 的原始模型权重和 Normalizer，以当前 seed 和新建的 Optimizer、Scheduler 从第 0 步训练。换用新示教时，模型结构须兼容，动作语义、归一化维度、观测处理和控制周期须与 checkpoint 匹配。RGB 策略还须沿用 checkpoint 的 resize 和 crop 尺寸，训练用颜色增强可单独调整。
+在 PyTorch 2.4.1 和 RTX 4090 D 上，小规模 ManiFlow 训练使用 `reduce-overhead` 编译、每次累积两个 microbatch 时复现了非有限梯度。同一实验显式设置 `training.compile_mode=default` 可完成训练更新和断点续训。
+
+Warm Start 在新目录加载 checkpoint 的原始模型权重和 Normalizer，以当前 seed 和新建的 Optimizer、Scheduler 从第 0 步训练。换用新示教时，模型结构须兼容，动作语义、归一化维度、观测处理和控制周期须与 checkpoint 匹配。RGB 策略还会核对数据集的 resize 和 crop 尺寸，以及编码器的输入尺寸、插值方式、通道均值和标准差。训练用颜色增强可单独调整。
 
 ```bash
 python -m dexmani_policy.train --config-name=hand_query \
@@ -93,4 +95,4 @@ Replay 重建场景并执行记录的动作，报告实际终止和成功结果�
 | [dqrise](dexmani_policy/configs/dqrise.yaml) | 预测 7 维手臂动作和一个连续的手姿排序值，推理时将排序值量化为码本中的手姿。 | [Learning Dexterous Manipulation with Quantized Hand State](https://arxiv.org/abs/2509.17450) | [rise-policy/DQ-RISE](https://github.com/rise-policy/DQ-RISE) |
 | [cordvip](dexmani_policy/configs/cordvip.yaml) | 通过手与物体的接触和协调关系预训练观测编码器。 | [CordViP](https://arxiv.org/abs/2502.08449) | [xuanxuanzzzii/cordvip](https://github.com/xuanxuanzzzii/cordvip) |
 | [hand_query](dexmani_policy/configs/hand_query.yaml) | 本仓库方法，用腕部位姿、指尖位置和触觉力查询场景点云。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |
-| [hand_query_foresight](dexmani_policy/configs/hand_query_foresight.yaml) | 本仓库的 Hand Query 扩展，训练时用专家动作预测未来特征，与 EMA 编码器的目标对齐。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |
+| [hand_query_foresight](dexmani_policy/configs/hand_query_foresight.yaml) | 用专家动作预测未来手部 query。训练可使用 EMA 编码器的 query 目标、示教中的未来指尖力，或同时使用两者。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |

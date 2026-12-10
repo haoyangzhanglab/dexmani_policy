@@ -34,6 +34,9 @@ def resolve_rgb_config(name: str, config: dict | None = None) -> dict:
     for key, default in preset.items():
         if config.get(key) is None:
             config[key] = default
+    size = config["image_size"]
+    config["image_size"] = (size, size) if isinstance(size, int) else tuple(size)
+    config["interpolation"] = config["interpolation"].lower()
     return config
 
 

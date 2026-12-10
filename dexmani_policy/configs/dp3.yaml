@@ -15,6 +15,7 @@ dataloader:
   drop_last: true
 
 dataset:
+  pc_dim: ${agent.pc_dim}
   _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
   sensor_modalities: ["${agent.state_key}", "point_cloud"]
   augmentation_cfg: null
@@ -30,6 +31,7 @@ agent:
   pc_out_dim: 64
   state_key: joint_state
   state_dim: 19
+  state_out_dim: 64
   num_points: 1024
 
   fps_random_config:

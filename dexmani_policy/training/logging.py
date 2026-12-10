@@ -50,32 +50,24 @@ class ExperimentLogger:
         self._resources.close()
 
 
-def scalar_metrics(metrics):
-    for key, value in metrics.items():
-        if torch.is_tensor(value):
-            yield key, value.detach().reshape(()).to(dtype=torch.float64)
-        else:
-            yield key, float(value)
-
-
 def accumulate_metrics(totals, metrics, *, weight: int) -> None:
     """Accumulate detached scalars without synchronizing the device."""
-    for key, value in scalar_metrics(metrics):
+    for key, value in metrics.items():
+        if isinstance(value, torch.Tensor):
+            value = value.float()
         totals[key] = totals.get(key, 0.0) + value * weight
 
 
 def to_log_scalars(metrics: dict[str, Any]) -> dict[str, float]:
     scalars = {}
-    tensors: dict[torch.device, tuple[list[str], list[torch.Tensor]]] = {}
-    for key, value in scalar_metrics(metrics):
-        if torch.is_tensor(value):
-            keys, values = tensors.setdefault(value.device, ([], []))
-            keys.append(key)
-            values.append(value)
+    tensors = {}
+    for key, value in metrics.items():
+        if isinstance(value, torch.Tensor):
+            tensors[key] = value
         else:
-            scalars[key] = value
-    for keys, values in tensors.values():
-        scalars.update(zip(keys, torch.stack(values).cpu().tolist()))
+            scalars[key] = float(value)
+    if tensors:
+        scalars.update(zip(tensors, torch.stack(list(tensors.values())).cpu().tolist()))
     return scalars
 
 

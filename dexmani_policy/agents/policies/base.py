@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, cast
+from typing import Any
 
 import torch
 from torch import nn
@@ -57,6 +57,10 @@ class Policy(nn.Module):
     required_identity_fields: frozenset[str] = frozenset()
     supported_action_keys: tuple[str, ...] = ("action", "action_ee")
     supports_rtc: bool = False
+
+    @classmethod
+    def prepare_warm_start_config(cls, cfg, saved_agent) -> None:
+        """Restore policy-specific construction parameters derived during fresh training."""
 
     @classmethod
     def build_for_training(cls, cfg, dataset, field_dims):
@@ -129,11 +133,6 @@ class Policy(nn.Module):
     def requires_ema_for_loss(self) -> bool:
         return bool(getattr(self.action_decoder, "requires_ema_for_loss", False))
 
-    def training_microbatches(self, batches, ema_agent):
-        options = {"ema_decoder": ema_agent.action_decoder} if self.requires_ema_for_loss else {}
-        for batch in batches:
-            yield batch, options
-
     def _preprocess_obs(self, obs_dict: dict) -> dict:
         if not obs_dict:
             return {}
@@ -166,18 +165,15 @@ class Policy(nn.Module):
         return rebase_eef_rotvec(actions) if self.center_rotvec else actions
 
     def forward(
-        self, batch: dict, *, log_metrics: bool = True, **kwargs
-    ) -> tuple[torch.Tensor, dict]:
-        return self.compute_loss(batch, log_metrics=log_metrics, **kwargs)
-
-    def compute_loss(
-        self, batch: dict, *, log_metrics: bool = True, **kwargs
+        self, batch: dict, *, log_metrics: bool = True, ema_agent: Policy | None = None,
     ) -> tuple[torch.Tensor, dict]:
         condition = self._encode_obs(batch["obs"])
         target = self._encode_actions(batch["action"])
-        return self.action_decoder.compute_loss(
-            condition, target, log_metrics=log_metrics, **kwargs
-        )
+        if ema_agent is not None and self.requires_ema_for_loss:
+            return self.action_decoder.compute_loss(
+                condition, target, log_metrics=log_metrics, ema_decoder=ema_agent.action_decoder,
+            )
+        return self.action_decoder.compute_loss(condition, target, log_metrics=log_metrics)
 
     @torch.no_grad()
     def predict_action(
@@ -243,9 +239,7 @@ class Policy(nn.Module):
         return {"future_actions": actions[:, self.action_start_index :]}
 
     def compile_backbone(self, **compile_kwargs: Any) -> None:
-        self.action_decoder.model = cast(
-            nn.Module, torch.compile(self.action_decoder.model, **compile_kwargs)
-        )
+        self.action_decoder.model.compile(**compile_kwargs)
 
     def optimizer_groups(
         self, lr: float, obs_lr: float, weight_decay: float, obs_weight_decay: float

@@ -99,6 +99,8 @@
 
 当前可用 `python -m dexmani_policy.train --config-name=hand_query_foresight task_name=pour agent.foresight_enabled=false` 启动关闭 Foresight 的消融。两组都使用 `hand_query_foresight` 配方共享同一采样窗口约束。[训练入口](README.md#训练)
 
+启用 Foresight 时，至少一个辅助损失权重须大于零。`agent.foresight_loss_weight` 控制未来 query 的余弦损失，正值需要 EMA 观测编码器。`agent.foresight_force_loss_weight` 为正时，同一个预测器通过指尖力预测头接受监督。只训练力目标时，将 query 权重设为零即可，`training.use_ema` 可独立控制权重平滑。
+
 [fresh-verify]: experiments/train/hand_query/pour/seed42_100demos_50k_current_default_20261206/verification.json
 [analysis]: experiments/train/hand_query_foresight/pour/ablation_seed42_100demos_50k_20261207/analysis.json
 [base-config]: experiments/train/hand_query/pour/seed42_100demos_50k_current_default_20261206/config.yaml

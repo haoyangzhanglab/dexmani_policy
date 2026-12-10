@@ -235,7 +235,7 @@ class DiTX(nn.Module):
             x = block(x, modulation, kv)
         if self.action_io is None:
             return self.final_layer(x)
-        return self.action_io.decode_velocity(x, time)
+        return self.action_io.decode_velocity(x)
 
 
 class ConsistencyDiTX(nn.Module):

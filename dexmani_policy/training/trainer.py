@@ -1,6 +1,5 @@
 import copy
 from contextlib import closing
-from itertools import islice
 from typing import TYPE_CHECKING, cast
 
 import hydra
@@ -9,11 +8,7 @@ import torch
 from omegaconf import OmegaConf, open_dict
 from tqdm import tqdm
 
-from dexmani_policy.common.checkpoint import (
-    Checkpoint,
-    policy_state_dict,
-    save_checkpoint,
-)
+from dexmani_policy.common.checkpoint import Checkpoint, save_checkpoint
 from dexmani_policy.common.config import instantiate_policy, positive_int
 from dexmani_policy.common.pytorch_util import (
     dict_apply,
@@ -67,7 +62,7 @@ def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTraine
     if checkpoint is None:
         check_fresh_output(output_dir)
         if cfg.initialization.policy is not None:
-            model_checkpoint = initialization.prepare_warm_start(cfg)
+            model_checkpoint = initialization.prepare_warm_start(cfg, policy_class)
         set_seed(cfg.training.seed)
     torch.backends.cudnn.deterministic = False
     torch.backends.cudnn.benchmark = cfg.training.cudnn_benchmark
@@ -193,8 +188,7 @@ class PolicyTrainer:
         self.global_step += 1
         return grad_norm
 
-    def _forward_microbatch(self, microbatch, *, log_metrics: bool):
-        batch, loss_options = microbatch
+    def _forward_microbatch(self, batch, *, log_metrics: bool):
         count = batch["action"].shape[0]
         batch = dict_apply(batch, lambda x: x.to(self.device, non_blocking=True))
         with torch.amp.autocast(
@@ -202,24 +196,15 @@ class PolicyTrainer:
             dtype=torch.bfloat16,
             enabled=self.use_bfloat16,
         ):
-            loss, metrics = self.model(batch, log_metrics=log_metrics, **loss_options)
+            loss, metrics = self.model(batch, log_metrics=log_metrics, ema_agent=self.ema_model)
         return loss, metrics, count
-
-    def _backward_group(self, iterator, group_size, *, log_metrics):
-        batches = self.model.training_microbatches(islice(iterator, group_size), self.ema_model)
-        return backward_microbatches(
-            batches, group_size, self.trainable_parameters, self._forward_microbatch,
-            device=self.device, log_metrics=log_metrics,
-        )
 
     def save_checkpoint(self):
         global_step = self.global_step
         checkpoint = Checkpoint(
             global_step=global_step,
-            model_state=policy_state_dict(self.model),
-            ema_model_state=(
-                policy_state_dict(self.ema_model) if self.ema_model is not None else None
-            ),
+            model_state=self.model.state_dict(),
+            ema_model_state=self.ema_model.state_dict() if self.ema_model is not None else None,
             optimizer_state=self.optimizer.state_dict(),
             scheduler_state=self.scheduler.state_dict(),
             effective_config=cast(dict, OmegaConf.to_container(self.cfg, resolve=True)),
@@ -298,7 +283,10 @@ class PolicyTrainer:
                             or (self.global_step + 1) % self.log_interval_steps == 0
                             or self.global_step + 1 == stop_step
                         )
-                        finite_loss, group_metrics = self._backward_group(iterator, group_size, log_metrics=record_group)
+                        finite_loss, group_metrics = backward_microbatches(
+                            iterator, group_size, self.trainable_parameters, self._forward_microbatch,
+                            device=self.device, log_metrics=record_group,
+                        )
                         lr = action_group["lr"]
                         grad_norm = self.optimizer_step(finite_loss)
                         pbar.update(1)

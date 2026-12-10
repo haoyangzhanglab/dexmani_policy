@@ -15,6 +15,7 @@ dataloader:
   drop_last: true
 
 dataset:
+  pc_dim: ${agent.pc_dim}
   _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
   sensor_modalities: [point_cloud, eef_pose, fingertip_xyz, finger_tactile_force]
 

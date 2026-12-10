@@ -6,20 +6,22 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from dexmani_policy.agents.policies.dp3 import DP3
-from dexmani_policy.common.config import InvalidObservationError
+from dexmani_policy.agents.policies.base import Policy
+from dexmani_policy.common.config import InvalidObservationError, instantiate_policy
 from dexmani_policy.deployment import PolicyRuntime
 from dexmani_policy.env_runner.sim_runner import SimRunner
+from dexmani_policy.training.config import load_config
 
 
 class RTCPrefixTest(unittest.TestCase):
     def setUp(self):
-        self.policy = DP3(
-            horizon=4, n_obs_steps=2, n_action_steps=2, action_dim=4,
-            encoder_type="dp3", pc_dim=3, pc_out_dim=8, state_dim=3,
-            state_key="proprio", num_points=8, diffusion_step_embed_dim=16,
-            down_dims=(16, 32), n_groups=4, num_training_steps=8, num_inference_steps=2,
-        ).eval()
+        cfg = load_config("dp3", [
+            "horizon=4", "n_obs_steps=2", "n_action_steps=2", "agent.action_dim=4", "agent.pc_out_dim=8",
+            "agent.state_dim=3", "agent.state_key=proprio", "agent.num_points=8",
+            "agent.diffusion_step_embed_dim=16", "agent.down_dims=[16,32]", "agent.n_groups=4",
+            "agent.num_training_steps=8", "agent.num_inference_steps=2",
+        ])
+        self.policy = instantiate_policy(cfg).eval()
         self.policy.configure_normalizer(
             {"action": 4, "proprio": 3, "point_cloud": 3},
             {"action": "limits", "proprio": "identity", "point_cloud": "identity"},
@@ -66,7 +68,7 @@ class RTCPrefixTest(unittest.TestCase):
                 )
                 torch.testing.assert_close(result["future_actions"], expected["future_actions"], rtol=0, atol=0)
 
-    @patch.object(DP3, "_encode_obs", side_effect=AssertionError("Invalid RTC request reached the encoder"))
+    @patch.object(Policy, "_encode_obs", side_effect=AssertionError("Invalid RTC request reached the encoder"))
     def test_rejects_invalid_physical_prefix_even_with_guidance_off(self, condition):
         for prefix in (
             torch.ones(1, 1, 1), torch.ones(1, 4), torch.ones(2, 1, 4), torch.ones(1, 4, 4),

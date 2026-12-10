@@ -1,7 +1,7 @@
 import torch
 from torch.nn.modules.batchnorm import _BatchNorm
 
-from dexmani_policy.training.logging import accumulate_metrics, scalar_metrics
+from dexmani_policy.training.logging import accumulate_metrics
 
 
 def restore_optimizer(optimizer, state):
@@ -16,7 +16,7 @@ def backward_microbatches(iterator, group_size, parameters, forward, *, device, 
         loss, metrics, _ = forward(next(iterator), log_metrics=log_metrics)
         finite_loss = torch.isfinite(loss.detach())
         loss.backward()
-        return finite_loss, dict(scalar_metrics(metrics)) if log_metrics else {}
+        return finite_loss, metrics
 
     finite_loss = torch.ones((), dtype=torch.bool, device=device)
     totals: dict[str, torch.Tensor | float] = {}

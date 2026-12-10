@@ -22,7 +22,7 @@ from dexmani_policy.agents.policies.base import (
 class SATObservationEncoder(nn.Module):
     """Adapt frame-major RGB-3D tokens to SAT's observation context."""
 
-    def __init__(self, encoder: RGBPointObservationEncoder, out_dim: int, global_scene_token: bool = False) -> None:
+    def __init__(self, encoder: RGBPointObservationEncoder, out_dim: int, global_scene_token: bool) -> None:
         super().__init__()
         self.encoder = encoder
         self.projection = nn.Linear(encoder.out_dim, out_dim)
@@ -49,34 +49,31 @@ class SAT(Policy):
 
     def __init__(
         self,
-        horizon: int = 16,
-        n_obs_steps: int = 2,
-        n_action_steps: int = 8,
-        action_dim: int = 19,
-        pc_dim: int = 3,
-        state_dim: int = 19,
-        num_points: int = 1024,
-        pc_encoder_config: dict | None = None,
-        fps_random_config: dict | None = None,
-        rgb_backbone_config: dict | None = None,
-        rgb_backbone_name: Literal["dino", "dinov3", "siglip"] = "dino",
-        hidden_dim: int = 256,
-        depth: int = 8,
-        num_heads: int = 8,
-        dim_head: int = 64,
-        mlp_ratio: float = 4.0,
-        softclamp_value: float = 50.0,
-        fm_sigma: float = 0.0,
-        num_inference_steps: int = 10,
-        time_sample_mode: str = "uniform",
-        action_repeat: int = 1,
-        inference_init: str = "zeros",
-        global_scene_token: bool = False,
+        horizon: int,
+        n_obs_steps: int,
+        n_action_steps: int,
+        action_dim: int,
+        pc_dim: int,
+        state_dim: int,
+        num_points: int,
+        pc_encoder_config: dict | None,
+        fps_random_config: dict | None,
+        rgb_backbone_config: dict | None,
+        rgb_backbone_name: Literal["dino", "dinov3", "siglip"],
+        hidden_dim: int,
+        depth: int,
+        num_heads: int,
+        dim_head: int,
+        mlp_ratio: float,
+        softclamp_value: float,
+        num_inference_steps: int,
+        time_sample_mode: str,
+        action_repeat: int,
+        inference_init: str,
+        global_scene_token: bool,
     ) -> None:
         if (horizon, action_dim) != (16, len(XARM7_XHAND_JOINTS)):
             raise ValueError("SAT requires horizon=16 and xArm7 + XHand12 actions")
-        if fm_sigma != 0.0:
-            raise ValueError("SAT uses RectifiedFlow with fm_sigma=0.0")
 
         rgb_point = RGBPointObservationEncoder(
             pc_dim=pc_dim,

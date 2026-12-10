@@ -41,8 +41,3 @@ def load_checkpoint(path: str | Path) -> Checkpoint:
     import torch
 
     return Checkpoint(**torch.load(path, map_location="cpu", weights_only=True, mmap=True))
-
-
-def policy_state_dict(model) -> dict:
-    # Compiled backbones add _orig_mod to parameter names.
-    return {name.replace("_orig_mod.", ""): value for name, value in model.state_dict().items()}

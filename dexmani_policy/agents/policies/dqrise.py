@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Literal
 
 import torch
+from omegaconf import open_dict
 
 from dexmani_policy.agents.action_decoders.ditx_flow import build_ditx_flow
 from dexmani_policy.agents.hand_prior.codebook import HandStateCodebook, load_codebook
@@ -19,9 +20,14 @@ class DQRISE(Policy):
     decoder_action_dim = arm_dim + 1
 
     @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims):
-        from omegaconf import open_dict
+    def prepare_warm_start_config(cls, cfg, saved_agent) -> None:
+        if cfg.initialization.codebook is not None:
+            raise ValueError("Omit initialization.codebook when loading the table from initialization.policy")
+        with open_dict(cfg.agent):
+            cfg.agent.num_codes = saved_agent["num_codes"]
 
+    @classmethod
+    def build_for_training(cls, cfg, dataset, field_dims):
         from dexmani_policy.training.data import fit_observation_normalizer
         from dexmani_policy.training.initialization import create_policy
 
@@ -57,29 +63,29 @@ class DQRISE(Policy):
         self,
         *,
         num_codes: int,
-        horizon: int = 16,
-        n_obs_steps: int = 2,
-        n_action_steps: int = 8,
-        action_dim: int = 19,
-        pc_dim: int = 3,
-        state_dim: int = 19,
-        num_points: int = 1024,
-        pc_encoder_config: dict | None = None,
-        fps_random_config: dict | None = None,
-        rgb_backbone_config: dict | None = None,
-        rgb_backbone_name: Literal["dino", "dinov3", "siglip"] = "dino",
-        n_layers: int = 8,
-        hidden_dim: int = 256,
-        n_head: int = 8,
-        mlp_ratio: float = 4.0,
-        qkv_bias: bool = True,
-        qk_norm: bool = True,
-        p_drop_attn: float = 0.0,
-        timestep_embed_dim: int = 128,
-        num_inference_steps: int = 10,
-        time_sample_mode: str = "beta",
-        time_shift_alpha: float = 3.0,
-        action_repeat: int = 4,
+        horizon: int,
+        n_obs_steps: int,
+        n_action_steps: int,
+        action_dim: int,
+        pc_dim: int,
+        state_dim: int,
+        num_points: int,
+        pc_encoder_config: dict | None,
+        fps_random_config: dict | None,
+        rgb_backbone_config: dict | None,
+        rgb_backbone_name: Literal["dino", "dinov3", "siglip"],
+        n_layers: int,
+        hidden_dim: int,
+        n_head: int,
+        mlp_ratio: float,
+        qkv_bias: bool,
+        qk_norm: bool,
+        p_drop_attn: float,
+        timestep_embed_dim: int,
+        num_inference_steps: int,
+        time_sample_mode: str,
+        time_shift_alpha: float,
+        action_repeat: int,
     ) -> None:
         if action_dim != self.arm_dim + self.hand_dim:
             raise ValueError("DQ-RISE requires 7 arm joints and 12 hand joints")

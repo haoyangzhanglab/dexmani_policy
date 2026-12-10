@@ -19,6 +19,7 @@ dataloader:
   drop_last: true
 
 dataset:
+  pc_dim: ${agent.pc_dim}
   _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
   sensor_modalities: ["joint_state", "point_cloud", "rgb", "camera_intrinsic", "camera_extrinsic"]
 
@@ -63,7 +64,6 @@ agent:
   mlp_ratio: 4.0
   softclamp_value: 50.0
 
-  fm_sigma: 0.0
   num_inference_steps: 10
   time_sample_mode: uniform
   action_repeat: 1

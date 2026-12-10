@@ -49,15 +49,10 @@ def fit_action_normalizer(dataset, normalizer: LinearNormalizer, *, center_rotve
 
 
 def build_dataset(cfg):
-    options = {}
-    if "pc_dim" in cfg.agent:
-        options["pc_dim"] = cfg.agent.pc_dim
-    if "foresight_enabled" in cfg.agent:
-        options.update(future_horizon=cfg.n_action_steps, foresight_enabled=cfg.agent.foresight_enabled)
     dataset = hydra.utils.instantiate(
         cfg.dataset, zarr_path=cfg.zarr_path, action_key=cfg.action_key, horizon=cfg.horizon,
         obs_horizon=cfg.n_obs_steps, pad_before=cfg.n_obs_steps - 1,
-        pad_after=cfg.n_action_steps - 1, _convert_="all", **options,
+        pad_after=cfg.n_action_steps - 1, _convert_="all",
     )
     buffer = dataset.episode_store
     action_space = "eef_rotvec" if dataset.action_key == "action_rotvec" else "joint"

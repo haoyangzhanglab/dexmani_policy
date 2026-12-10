@@ -13,7 +13,6 @@ from dexmani_policy.agents.obs_encoder.hand_query import (
     GeometryAwareHandQueryObservationEncoder,
 )
 from dexmani_policy.agents.policies.base import Policy, parameter_groups
-from dexmani_policy.common.config import positive_int
 
 
 class FutureQueryPredictor(nn.Module):
@@ -39,40 +38,40 @@ class HandQueryFlowMatch(Policy):
 
     def __init__(
         self,
-        horizon: int = 16,
-        n_obs_steps: int = 2,
-        n_action_steps: int = 8,
-        action_dim: int = 19,
-        pc_dim: int = 3,
-        num_points: int = 1024,
-        pc_encoder_config: dict | None = None,
-        fps_random_config: dict | None = None,
-        hand_position_num_bands: int = 4,
-        hand_position_scale: float = 0.10,
-        tactile_hidden_dim: int = 64,
-        tactile_force_scale: Sequence[float] = (1.0, 1.0, 1.0),
-        tactile_residual_scale: float = 0.1,
-        geometry_num_heads: int = 8,
-        geometry_num_bands: int = 4,
-        geometry_scale: float = 0.10,
-        geometry_hidden_dim: int = 64,
-        n_layers: int = 6,
-        hidden_dim: int = 768,
-        n_head: int = 8,
-        mlp_ratio: float = 4.0,
-        p_drop_attn: float = 0.1,
-        timestep_embed_dim: int = 128,
-        num_inference_steps: int = 10,
-        qkv_bias: bool = False,
-        qk_norm: bool = True,
-        time_sample_mode: str = "beta",
-        time_shift_alpha: float = 3.0,
-        factorized: bool = False,
-        action_repeat: int = 4,
+        horizon: int,
+        n_obs_steps: int,
+        n_action_steps: int,
+        action_dim: int,
+        pc_dim: int,
+        num_points: int,
+        pc_encoder_config: dict | None,
+        fps_random_config: dict | None,
+        hand_position_num_bands: int,
+        hand_position_scale: float,
+        tactile_hidden_dim: int,
+        tactile_force_scale: Sequence[float],
+        tactile_residual_scale: float,
+        geometry_num_heads: int,
+        geometry_num_bands: int,
+        geometry_scale: float,
+        geometry_hidden_dim: int,
+        n_layers: int,
+        hidden_dim: int,
+        n_head: int,
+        mlp_ratio: float,
+        p_drop_attn: float,
+        timestep_embed_dim: int,
+        num_inference_steps: int,
+        qkv_bias: bool,
+        qk_norm: bool,
+        time_sample_mode: str,
+        time_shift_alpha: float,
+        factorized: bool,
+        action_repeat: int,
         foresight_enabled: bool = False,
-        foresight_action_embed_dim: int = 128,
-        foresight_hidden_dim: int = 256,
-        foresight_loss_weight: float = 0.05,
+        foresight_action_embed_dim: int | None = None,
+        foresight_hidden_dim: int | None = None,
+        foresight_loss_weight: float = 0.0,
         foresight_force_loss_weight: float | None = None,
     ) -> None:
         if action_dim != 19:
@@ -111,52 +110,52 @@ class HandQueryFlowMatch(Policy):
             action_dim=action_dim,
         )
         self.foresight_loss_weight = foresight_loss_weight
-        self.foresight_force_loss_weight = foresight_force_loss_weight
+        self.foresight_force_loss_weight = foresight_force_loss_weight or 0.0
         self.future_query_predictor = None
         self.future_force_head = None
         if foresight_enabled:
             if n_obs_steps < 2:
                 raise ValueError("Future query prediction requires at least two observation frames")
-            if not math.isfinite(foresight_loss_weight) or foresight_loss_weight < 0:
-                raise ValueError("foresight_loss_weight must be finite and nonnegative")
+            weights = (foresight_loss_weight, self.foresight_force_loss_weight)
+            if any(not math.isfinite(w) or w < 0 for w in weights):
+                raise ValueError("Foresight loss weights must be finite and nonnegative")
+            if not any(weights):
+                raise ValueError("Set foresight_enabled=false when both foresight loss weights are zero")
+            if not foresight_action_embed_dim or not foresight_hidden_dim:
+                raise ValueError("Foresight requires positive action embedding and hidden dimensions")
             self.future_query_predictor = FutureQueryPredictor(
-                n_action_steps * action_dim, obs_encoder.out_dim,
-                positive_int(foresight_action_embed_dim, "foresight_action_embed_dim"),
-                positive_int(foresight_hidden_dim, "foresight_hidden_dim"),
+                n_action_steps * action_dim, obs_encoder.out_dim, foresight_action_embed_dim, foresight_hidden_dim,
             )
-        if foresight_force_loss_weight is not None:
-            if not foresight_enabled or not math.isfinite(foresight_force_loss_weight) or foresight_force_loss_weight < 0:
-                raise ValueError("Future force supervision requires foresight and a finite nonnegative weight")
-            self.future_force_head = nn.Linear(obs_encoder.out_dim, 3)
-            nn.init.zeros_(self.future_force_head.weight)
-            nn.init.zeros_(self.future_force_head.bias)
+            if self.foresight_force_loss_weight > 0:
+                self.future_force_head = nn.Linear(obs_encoder.out_dim, 3)
+                nn.init.zeros_(self.future_force_head.weight)
+                nn.init.zeros_(self.future_force_head.bias)
 
     @property
     def requires_ema_for_loss(self) -> bool:
-        return self.future_query_predictor is not None
+        return self.future_query_predictor is not None and self.foresight_loss_weight > 0
 
-    def training_microbatches(self, batches, ema_agent):
-        options = {"ema_obs_encoder": ema_agent.obs_encoder} if self.requires_ema_for_loss else {}
-        for batch in batches:
-            yield batch, options
-
-    def compute_loss(self, batch, *, log_metrics=True, ema_obs_encoder=None):
+    def forward(self, batch, *, log_metrics=True, ema_agent=None):
         condition = self._encode_obs(batch["obs"])
         target = self._encode_actions(batch["action"])
         loss_fm, metrics = self.action_decoder.compute_loss(condition, target, log_metrics=log_metrics)
         if self.future_query_predictor is None:
             return loss_fm, metrics
 
-        if ema_obs_encoder is None or ema_obs_encoder.training:
-            raise ValueError("Future query prediction requires an EMA observation encoder in eval mode")
         history = condition.unflatten(1, (self.n_obs_steps, self.obs_encoder.hand_encoder.num_queries))
         start = self.action_start_index
         chunk = target[:, start:start + self.n_action_steps]
         prediction = self.future_query_predictor(history[:, -2], history[:, -1], chunk)
-        with torch.no_grad():
-            future = ema_obs_encoder.encode_frames(batch["future_obs"])
-        loss_fq = (1 - F.cosine_similarity(prediction.float(), future.float(), dim=-1)).mean()
-        loss = torch.add(loss_fm, loss_fq, alpha=self.foresight_loss_weight)
+        loss = loss_fm
+        if self.foresight_loss_weight > 0:
+            if ema_agent is None or ema_agent.obs_encoder.training:
+                raise ValueError("Future query supervision requires an EMA observation encoder in eval mode")
+            with torch.no_grad():
+                future = ema_agent.obs_encoder.encode_frames(batch["future_obs"])
+            loss_fq = (1 - F.cosine_similarity(prediction.float(), future.float(), dim=-1)).mean()
+            loss = torch.add(loss, loss_fq, alpha=self.foresight_loss_weight)
+            if log_metrics:
+                metrics["loss_fq"] = loss_fq.detach()
         if self.future_force_head is not None:
             # Query zero belongs to the wrist. The remaining five share a readout in each pad's local frame.
             force = self.future_force_head(prediction[:, 1:]).float()
@@ -166,7 +165,7 @@ class HandQueryFlowMatch(Policy):
             if log_metrics:
                 metrics.update(loss_force=loss_force.detach(), force_mae=(force.detach() - target_force).abs().mean())
         if log_metrics:
-            metrics.update(loss=loss.detach(), loss_fm=loss_fm.detach(), loss_fq=loss_fq.detach())
+            metrics.update(loss_fm=metrics["loss"], loss=loss.detach())
         return loss, metrics
 
     def optimizer_groups(self, lr, obs_lr, weight_decay, obs_weight_decay):

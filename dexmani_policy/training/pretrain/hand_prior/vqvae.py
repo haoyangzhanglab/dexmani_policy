@@ -30,6 +30,7 @@ from dexmani_policy.training.config import (
     save_run_config,
 )
 from dexmani_policy.training.data import record_dataset_path
+from dexmani_policy.training.logging import to_log_scalars
 from dexmani_policy.training.optimization import build_scheduler, clip_gradients
 from dexmani_policy.training.pretrain.hand_prior.codebook import (
     XHAND_EXPORT,
@@ -74,18 +75,18 @@ def load_hand_splits(cfg) -> tuple[Tensor, Tensor | None]:
 def evaluate_vq(vqvae: HandVQVAE, targets: Tensor, hand_bounds: Tensor, batch_size: int) -> dict[str, float]:
     """Measure reconstruction and the official equal-weight table in normalized units."""
     prototypes = build_hand_prototypes(vqvae, hand_bounds)
-    lookup_sum = prototypes.new_zeros((), dtype=torch.float64)
+    lookup_sum = prototypes.new_zeros((), dtype=torch.float32)
     recon_sum = torch.zeros_like(lookup_sum)
     for batch in targets.split(min(batch_size, codebook_chunk_size(len(prototypes)))):
         batch = batch.to(prototypes.device)
         _, _, recon_mse = vqvae(batch)
-        recon_sum += recon_mse.double() * batch.shape[0]
+        recon_sum += recon_mse * batch.shape[0]
         distances = codebook_distances(batch, prototypes)
-        lookup_sum += distances.amin(-1).double().square().sum()
-    return {
-        "val_recon_mse": float(recon_sum / len(targets)),
-        "val_lookup_mse": float(lookup_sum / targets.numel()),
-    }
+        lookup_sum += distances.amin(-1).square().sum()
+    return to_log_scalars({
+        "val_recon_mse": recon_sum / len(targets),
+        "val_lookup_mse": lookup_sum / targets.numel(),
+    })
 
 
 def score_xhand_table(poses: Tensor, targets: Tensor) -> dict[str, float]:
@@ -160,7 +161,7 @@ def train(cfg):
     best_mae = float("inf")
     for epoch in range(1, recipe.num_epochs + 1):
         vqvae.train()
-        sums = torch.zeros(3, device=device, dtype=torch.float64)
+        sums = torch.zeros(3, device=device, dtype=torch.float32)
         train_count = 0
         for batch in train_loader:
             batch = batch.to(device, non_blocking=True)
@@ -177,7 +178,7 @@ def train(cfg):
             scheduler.step()
 
             with torch.no_grad():
-                sums += torch.stack((recon_loss, commitment_loss, recon_mse)).double() * batch.shape[0]
+                sums.add_(torch.stack((recon_loss, commitment_loss, recon_mse)), alpha=batch.shape[0])
             train_count += batch.shape[0]
 
         layer_metrics = vqvae.quantizer.pop_epoch_metrics()

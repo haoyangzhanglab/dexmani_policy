@@ -2,7 +2,10 @@ from pathlib import Path
 
 from omegaconf import open_dict
 
-from dexmani_policy.agents.obs_encoder.rgb.build import resolve_rgb_config
+from dexmani_policy.agents.obs_encoder.rgb.build import (
+    IMAGE_DEFAULTS,
+    resolve_rgb_config,
+)
 from dexmani_policy.common.checkpoint import load_checkpoint
 from dexmani_policy.common.config import instantiate_policy
 from dexmani_policy.common.image_util import rgb_preprocessing_kwargs
@@ -31,9 +34,17 @@ def prepare_rgb_config(agent, *, source=None, saved_agent=None):
             rgb["architecture"] = config_class.from_pretrained(source).to_dict()
     with open_dict(agent):
         agent.rgb_backbone_config = resolve_rgb_config(name, rgb)
+    if saved_agent is not None:
+        saved_rgb = resolve_rgb_config(name, saved_agent["rgb_backbone_config"])
+        for key in IMAGE_DEFAULTS:
+            if agent.rgb_backbone_config[key] != saved_rgb[key]:
+                raise ValueError(
+                    f"RGB preprocessing mismatch for encoder {key}: "
+                    f"checkpoint={saved_rgb[key]}, current={agent.rgb_backbone_config[key]}"
+                )
 
 
-def prepare_warm_start(cfg):
+def prepare_warm_start(cfg, policy_class):
     path = Path(cfg.initialization.policy).expanduser().resolve()
     checkpoint = load_checkpoint(path)
     saved = checkpoint.effective_config
@@ -47,11 +58,7 @@ def prepare_warm_start(cfg):
         actual = rgb_preprocessing_kwargs(cfg.dataset)
         if actual != expected:
             raise ValueError(f"RGB preprocessing mismatch: checkpoint={expected}, dataset={actual}")
-    if "num_codes" in saved_agent:
-        if cfg.initialization.codebook is not None:
-            raise ValueError("Omit initialization.codebook when loading the table from initialization.policy")
-        with open_dict(cfg.agent):
-            cfg.agent.num_codes = saved_agent["num_codes"]
+    policy_class.prepare_warm_start_config(cfg, saved_agent)
     cfg.normalization = saved["normalization"]
     cfg.initialization.policy = str(path)
     prepare_rgb_config(cfg.agent, saved_agent=saved_agent)
