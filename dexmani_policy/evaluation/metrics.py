@@ -14,7 +14,7 @@ def summarize_episodes(episodes):
 
 
 def summarize_seed_results(seed_results):
-    stats = [group["statistics"] for group in seed_results]
+    stats = [seed_result["statistics"] for seed_result in seed_results]
     rates = [row["success_rate"] for row in stats]
     successes = sum(row["n_success"] for row in stats)
     episodes = sum(row["n_episodes"] for row in stats)

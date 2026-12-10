@@ -16,8 +16,8 @@ from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
 from dexmani_policy.env_runner.sim_runner import SimRunner
 from dexmani_policy.evaluation.metrics import summarize_episodes, summarize_seed_results
 from dexmani_policy.evaluation.seeds import (
-    EVAL_GROUP_SIZE,
-    group_episode_seeds,
+    DEFAULT_EPISODES_PER_SEED,
+    DEFAULT_EVAL_SEEDS,
     validate_seeds,
 )
 
@@ -66,7 +66,7 @@ def create_run_directory(root: Path, directory: str | Path | None = None) -> Pat
 
 def evaluate_policy(
     run_dir: str | Path, *, checkpoint: str | Path = "checkpoints/latest.pt", weights: str | None = None,
-    eval_seeds: Sequence[int] = (0, 1, 2), episodes_per_seed: int = EVAL_GROUP_SIZE,
+    eval_seeds: Sequence[int] = DEFAULT_EVAL_SEEDS, episodes_per_seed: int = DEFAULT_EPISODES_PER_SEED,
     inference_steps: int | None = None, action_steps: int | None = None, device: str | torch.device = "cuda:0",
     video: bool = False, save_replay: bool = False, output_dir: str | Path | None = None,
     skip_intermediate_observations: bool | None = None, env_rebuild_interval: int | None = None,
@@ -102,7 +102,6 @@ def evaluate_policy(
         "seed_results": [],
     }
     if isinstance(runner, SimRunner):
-        groups = group_episode_seeds(runner.load_seed_pool(runner.task_name), eval_seeds, episodes_per_seed)
         if runner.env_kwargs["render_mode"] == "human" and not os.environ.get("DISPLAY"):
             raise RuntimeError("Viewer requires an X11/XWayland DISPLAY")
         protocol.update(env_rebuild_interval=runner.env_rebuild_interval,
@@ -113,22 +112,18 @@ def evaluate_policy(
     directory = create_run_directory(run_dir / "eval", output_dir)
     path = directory / "result_details.json"
     for eval_seed in eval_seeds:
-        if isinstance(runner, DexJoCoRunner):
-            results = runner.run(eval_seed=eval_seed, episodes_per_seed=episodes_per_seed,
-                                 video=video, save_replay=save_replay, eval_dir=directory)
-        else:
-            results = runner.run(eval_seed=eval_seed, episode_seeds=groups[eval_seed],
-                                 video=video, save_replay=save_replay, eval_dir=directory)
+        results = runner.run(eval_seed=eval_seed, episodes_per_seed=episodes_per_seed,
+                             video=video, save_replay=save_replay, eval_dir=directory)
         episodes: list[dict[str, Any]] = []
-        group = {"eval_seed": eval_seed, "episodes": episodes}
-        record["seed_results"].append(group)
+        seed_result = {"eval_seed": eval_seed, "episodes": episodes}
+        record["seed_results"].append(seed_result)
         try:
             with closing(results):
                 episodes.extend(results)
             count = len(episodes)
             if count != episodes_per_seed:
                 raise RuntimeError(f"Eval seed {eval_seed} produced {count} episodes, expected {episodes_per_seed}")
-            stats = group["statistics"] = summarize_episodes(episodes)
+            stats = seed_result["statistics"] = summarize_episodes(episodes)
             if eval_seed == eval_seeds[-1]:
                 record["statistics"] = summarize_seed_results(record["seed_results"])
         finally:

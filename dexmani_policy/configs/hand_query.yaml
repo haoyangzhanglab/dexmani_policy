@@ -15,7 +15,6 @@ dataloader:
   drop_last: true
 
 dataset:
-  _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
   sensor_modalities: [point_cloud, eef_pose, fingertip_xyz, finger_tactile_force]
 
   augmentation_cfg:
@@ -83,9 +82,6 @@ agent:
     num_inference_steps: 10
     time_sample_mode: beta
     time_shift_alpha: 3.0
-
-  foresight:
-    enabled: false
 
 optimizer:
   lr: 1.0e-4

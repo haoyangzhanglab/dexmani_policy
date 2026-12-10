@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Generator
 from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -12,6 +13,7 @@ from dexmani_policy.common.config import positive_int
 from dexmani_policy.common.pytorch_util import set_seed
 from dexmani_policy.deployment import predict_actions
 from dexmani_policy.evaluation.artifact import save_artifact
+from dexmani_policy.evaluation.seeds import sample_episode_seeds
 
 if TYPE_CHECKING:
     from dexmani_policy.agents.policies.base import Policy
@@ -143,19 +145,16 @@ class SimRunner(EpisodeRunner):
         self.env_rebuild_interval = env_rebuild_interval
         self.env_kwargs = {"render_mode": "rgb_array", **self.env_kwargs}
 
-    @staticmethod
-    def load_seed_pool(task_name: str) -> list[int]:
-        from dexmani_sim import DATA_DIR
-
-        return [int(value) for value in (DATA_DIR / "eval_seeds" / f"{task_name}.txt").read_text().split()]
-
-    def run(self, *, eval_dir: Path, eval_seed: int, episode_seeds: list[int],
-            video: bool = False, save_replay: bool = False):
+    def run(self, *, eval_dir: Path, eval_seed: int, episodes_per_seed: int,
+            video: bool = False, save_replay: bool = False) -> Generator[dict[str, Any], None, None]:
         if self.skip_intermediate_observations and video:
             raise ValueError("--skip-intermediate-observations requires video=False")
-        from dexmani_sim import EpisodeRejected, resolve_env_class
+        from dexmani_sim import DATA_DIR, EpisodeRejected, resolve_env_class
         from dexmani_sim.envs.lifecycle import open_env
 
+        pool_path = DATA_DIR / "eval_seeds" / f"{self.task_name}.txt"
+        pool = [int(value) for value in pool_path.read_text().split()]
+        episode_seeds = sample_episode_seeds(pool, eval_seed, episodes_per_seed)
         set_seed(eval_seed)
         env_class = resolve_env_class(self.task_name)
         env_kwargs = {**self.env_kwargs, "record_video": video, "observation_keys": tuple(self.observation_dims)}

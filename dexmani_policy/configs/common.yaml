@@ -19,6 +19,7 @@ dataloader:
   prefetch_factor: 2
 
 dataset:
+  _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
   seed: 42  # 数据划分与训练 seed 独立。
   val_episodes: 0
   max_train_episodes: null

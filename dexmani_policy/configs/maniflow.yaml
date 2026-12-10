@@ -16,7 +16,6 @@ dataloader:
   drop_last: true
 
 dataset:
-  _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
   sensor_modalities: ["joint_state", "point_cloud"]
 
   # 不使用点 dropout，避免重复 token 改变交叉注意力权重。

@@ -21,7 +21,6 @@ dataloader:
   drop_last: true
 
 dataset:
-  _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
   sensor_modalities: ["${agent.encoder.state_key}", "point_cloud", "rgb", "camera_intrinsic", "camera_extrinsic"]
 
   # Optional RGB color augmentation (currently disabled).

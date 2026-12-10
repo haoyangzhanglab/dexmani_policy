@@ -2,6 +2,43 @@
 
 从本地仓库根目录使用 `scripts/remote.sh` 上传示教、启动训练和取回结果。训练在服务器的 tmux 会话中运行，断开 SSH 后仍会继续。
 
+## Conda 环境
+
+| 执行位置 | 环境名称 | 用途 |
+| --- | --- | --- |
+| 本地工作站 | `policy` | 开发、评测和回放 |
+| 远程训练机 `dexserver`（账户 `zjuri`） | `dex_policy` | 安装上传的项目、训练和续训 |
+
+## 远程项目目录
+
+项目根目录为 `/home/zjuri/zhy/dexmani_policy/`。源码与 Hydra 配方放在家目录，示教、外部权重和实验产物放在 `/data_ssd/zhy/dexmani_policy/`。项目根目录通过三个软链接保留训练配置使用的相对路径。
+
+```text
+/home/zjuri/zhy/dexmani_policy/
+├── dexmani_policy/                # Python 包，含 configs/
+├── pyproject.toml
+├── requirements.txt
+├── robot_data   -> /data_ssd/zhy/dexmani_policy/robot_data
+├── data/
+│   └── pretrained -> /data_ssd/zhy/dexmani_policy/pretrained
+└── experiments  -> /data_ssd/zhy/dexmani_policy/experiments
+
+/data_ssd/zhy/dexmani_policy/
+├── robot_data/
+│   ├── dexmani_sim/<task>.zarr/
+│   └── dexjoco/<task>.zarr/
+├── pretrained/
+│   └── dinov2-small/
+└── experiments/
+    ├── pretrain/<method>/<task>/<run>/   # 如 encoder.pt、codebook.npz
+    └── <policy>/<task>/<run>/
+        ├── config.yaml
+        ├── metrics.jsonl
+        ├── train.log
+        ├── checkpoints/
+        └── eval/<eval_run>/              # 在执行评测的机器上生成
+```
+
 ## 首次准备
 
 在本地 `~/.ssh/config` 中配置跳板机和训练机。以下为实验室服务器的配置。
@@ -19,14 +56,39 @@ Host dexserver
     ProxyJump dexjump
 ```
 
-确认本地能执行 `ssh dexserver`。两端需有 Bash 和 rsync 3.1.3 或更新版本，服务器还需 tmux。首次部署时，在本地上传安装文件。
+确认本地能执行 `ssh dexserver`。两端需有 Bash 和 rsync 3.1.3 或更新版本，服务器还需 tmux。数据盘上的 `/data_ssd/zhy/` 已归训练账户 `zjuri` 所有。首次上传前，从本地仓库根目录执行以下命令，以该账户建立目录和软链接。
 
 ```bash
-ssh dexserver 'mkdir -p /home/zjuri/dexmani_policy'
-rsync -azs --exclude=__pycache__/ dexmani_policy pyproject.toml requirements.txt dexserver:/home/zjuri/dexmani_policy/
+ssh dexserver 'bash -se' <<'REMOTE'
+repo=/home/zjuri/zhy/dexmani_policy
+storage=/data_ssd/zhy/dexmani_policy
+mkdir -p "$repo/data"
+for entry in robot_data data/pretrained experiments; do
+    target="$storage/${entry##*/}"
+    mkdir -p "$target"
+    if [[ ! "$repo/$entry" -ef "$target" ]]; then
+        ln -sT "$target" "$repo/$entry"
+    fi
+done
+REMOTE
 ```
 
-随后在服务器的项目目录中，按安装指南将依赖和项目装入 `policy` 环境。脚本默认使用 `/home/zjuri/miniconda3/envs/policy/bin/python`。更换服务器时，修改脚本开头的 `HOST`、`REPO`、`PYTHON`。[安装与数据准备](README.md#安装与数据准备) · [远程脚本](scripts/remote.sh)
+随后从本地上传源码和安装文件。
+
+```bash
+rsync -azs --exclude=__pycache__/ dexmani_policy pyproject.toml requirements.txt dexserver:/home/zjuri/zhy/dexmani_policy/
+```
+
+训练账户 `zjuri` 使用 Conda 环境 `dex_policy`，其中已安装训练依赖。上传源码后，在服务器上从项目根目录执行 editable 安装，使训练入口加载该目录中的代码。
+
+```bash
+source /opt/conda/etc/profile.d/conda.sh
+conda activate dex_policy
+cd /home/zjuri/zhy/dexmani_policy
+python -m pip install -e .
+```
+
+本地 `scripts/remote.sh` 已指向上述项目根目录，使用 `/home/zjuri/.conda/envs/dex_policy/bin/python` 启动训练和续训。脚本通过 SSH 别名 `dexserver` 连接，上传和回传均使用项目相对路径。[远程脚本](scripts/remote.sh)
 
 ## 上传数据并启动训练
 
@@ -72,5 +134,6 @@ GPU="$GPU" ./scripts/remote.sh resume "$RUN"
 
 ```bash
 ./scripts/remote.sh pull "$RUN"
+conda activate policy
 python -m dexmani_policy.evaluate "$RUN"
 ```

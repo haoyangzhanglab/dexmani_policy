@@ -14,9 +14,6 @@ from dexmani_policy.common.config import (
 from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
 from dexmani_policy.datasets.demonstration import DemonstrationDataset
-from dexmani_policy.datasets.variants.hand_query_foresight import (
-    HandQueryForesightDataset,
-)
 
 
 def record_dataset_path(cfg, store):
@@ -52,25 +49,12 @@ def fit_action_normalizer(dataset, normalizer: LinearNormalizer, *, center_rotve
 
 
 def build_dataset(cfg):
-    sampling = {}
     encoder = cfg.agent.get("encoder", {})
-    if "pc_dim" in encoder:
-        sampling["pc_dim"] = encoder.pc_dim
-    foresight = cfg.agent.get("foresight", {})
-    if issubclass(hydra.utils.get_class(cfg.dataset._target_), HandQueryForesightDataset):
-        future_fields = []
-        if foresight.get("enabled"):
-            if foresight.get("loss_weight", 0) > 0:
-                future_fields = list(cfg.dataset.sensor_modalities)
-            else:
-                future_fields = ["finger_tactile_force"]
-        sampling.update(n_action_steps=cfg.n_action_steps, future_fields=future_fields)
-    elif foresight.get("enabled"):
-        raise ValueError("Foresight supervision requires HandQueryForesightDataset")
+    dataset_kwargs = {"pc_dim": encoder.pc_dim} if "pc_dim" in encoder else {}
     dataset = hydra.utils.instantiate(
         cfg.dataset, zarr_path=cfg.zarr_path, action_key=cfg.action_key, horizon=cfg.horizon,
-        obs_horizon=cfg.n_obs_steps, pad_before=cfg.n_obs_steps - 1,
-        pad_after=cfg.n_action_steps - 1, _convert_="all", **sampling,
+        obs_horizon=cfg.n_obs_steps, pad_before=cfg.n_obs_steps - 1, pad_after=cfg.n_action_steps - 1,
+        _convert_="all", **dataset_kwargs,
     )
     buffer = dataset.episode_store
     action_space = "eef_rotvec" if dataset.action_key == "action_rotvec" else "joint"

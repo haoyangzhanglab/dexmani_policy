@@ -2,8 +2,8 @@
 set -eu
 
 HOST=dexserver
-REPO=/home/zjuri/dexmani_policy
-PYTHON=/home/zjuri/miniconda3/envs/policy/bin/python
+REPO=/home/zjuri/zhy/dexmani_policy
+PYTHON=/home/zjuri/.conda/envs/dex_policy/bin/python
 GPU=${GPU:-0}
 
 CDPATH= cd -- "$(dirname -- "$0")/.."

@@ -20,9 +20,9 @@ EXPORT_MODALITIES = (*CAMERA_MODALITIES, "model_point_cloud")
 
 
 def select_episode(result: dict, eval_seed: int, episode_index: int) -> dict:
-    for group in result["seed_results"]:
-        if group["eval_seed"] == eval_seed:
-            for episode in group["episodes"]:
+    for seed_result in result["seed_results"]:
+        if seed_result["eval_seed"] == eval_seed:
+            for episode in seed_result["episodes"]:
                 if episode["episode_index"] == episode_index:
                     return episode
     raise ValueError(f"No evaluation episode with seed {eval_seed}, index {episode_index}")
@@ -286,8 +286,8 @@ def replay_episode(
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
     parser.add_argument("--eval-dir", required=True, type=Path)
-    parser.add_argument("--eval-seed", required=True, type=int)
-    parser.add_argument("--episode-index", required=True, type=int)
+    parser.add_argument("--eval-seed", required=True, type=int, help="Evaluation seed in result_details.json")
+    parser.add_argument("--episode-index", required=True, type=int, help="Zero-based episode index within that seed")
     parser.add_argument("--width", type=int, help="Render width (default: 640)")
     parser.add_argument("--height", type=int, help="Render height (default: 480)")
     parser.add_argument("--cameras", nargs="+", help="Camera names (default: all task views)")

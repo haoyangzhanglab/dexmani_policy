@@ -1,8 +1,8 @@
 import random
 from collections.abc import Sequence
 
-EVAL_POOL_SHUFFLE_SEED = 0
-EVAL_GROUP_SIZE = 50
+DEFAULT_EVAL_SEEDS = (0, 1, 2)
+DEFAULT_EPISODES_PER_SEED = 50
 
 
 def validate_seeds(seeds: Sequence[int], name: str) -> None:
@@ -14,20 +14,10 @@ def validate_seeds(seeds: Sequence[int], name: str) -> None:
         raise ValueError(f"{name} contains duplicate seeds")
 
 
-def group_episode_seeds(pool: Sequence[int], eval_seeds: Sequence[int], episodes_per_seed: int) -> dict[int, list[int]]:
+def sample_episode_seeds(pool: Sequence[int], eval_seed: int, episodes_per_seed: int) -> list[int]:
     validate_seeds(pool, "Episode seed pool")
-    if not 1 <= episodes_per_seed <= EVAL_GROUP_SIZE:
-        raise ValueError(f"DexManiSim episodes_per_seed must be in [1, {EVAL_GROUP_SIZE}]")
-    shuffled_pool = sorted(pool)
-    random.Random(EVAL_POOL_SHUFFLE_SEED).shuffle(shuffled_pool)
-    groups = {}
-    group_count = len(shuffled_pool) // EVAL_GROUP_SIZE
-    for group_id in eval_seeds:
-        if not 0 <= group_id < group_count:
-            raise ValueError(
-                f"Invalid group ID {group_id}: pool of {len(pool)} seeds supports {group_count} "
-                f"complete groups of {EVAL_GROUP_SIZE} (IDs start at 0)"
-            )
-        start = group_id * EVAL_GROUP_SIZE
-        groups[group_id] = shuffled_pool[start:start + episodes_per_seed]
-    return groups
+    if not 1 <= episodes_per_seed <= len(pool):
+        raise ValueError(f"DexManiSim episodes_per_seed must be in [1, {len(pool)}], got {episodes_per_seed}")
+    seeds = sorted(pool)
+    random.Random(eval_seed).shuffle(seeds)
+    return seeds[:episodes_per_seed]

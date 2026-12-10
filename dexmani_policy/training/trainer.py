@@ -174,7 +174,7 @@ class PolicyTrainer:
         if self.cfg.training.use_compile:
             mode = self.cfg.training.compile_mode
             self.model.compile_backbone(mode=mode)
-            if self.ema_model is not None and getattr(self.model.action_decoder, "requires_ema_for_loss", False):
+            if self.ema_model is not None and self.model.requires_ema_for_loss:
                 self.ema_model.compile_backbone(mode=mode)
 
     def close(self):

@@ -3,7 +3,10 @@
 import argparse
 
 from dexmani_policy.evaluation.rollout import evaluate_policy
-from dexmani_policy.evaluation.seeds import EVAL_GROUP_SIZE
+from dexmani_policy.evaluation.seeds import (
+    DEFAULT_EPISODES_PER_SEED,
+    DEFAULT_EVAL_SEEDS,
+)
 
 
 def main(argv=None):
@@ -12,10 +15,10 @@ def main(argv=None):
     parser.add_argument("--checkpoint", help="Absolute path or path relative to run_dir (default: checkpoints/latest.pt)")
     parser.add_argument("--weights", choices=("ema", "raw"), help="Inference weights (default from checkpoint)")
     parser.add_argument("--eval-seeds", nargs="+", type=int,
-                        help="DexManiSim group IDs or DexJoCo environment seeds, in run order (default: 0 1 2)")
+                        help=f"Distinct evaluation seeds in run order (default: {DEFAULT_EVAL_SEEDS})")
     parser.add_argument("--episodes-per-seed", type=int,
-                        help=f"Episodes per group (default: {EVAL_GROUP_SIZE}). "
-                             f"DexManiSim uses the first N of {EVAL_GROUP_SIZE}.")
+                        help=f"Episodes per evaluation seed (default: {DEFAULT_EPISODES_PER_SEED}). "
+                             "DexManiSim samples without replacement from the task's official scene pool.")
     parser.add_argument("--device", help="Inference device (default: cuda:0)")
     parser.add_argument("--inference-steps", type=int)
     parser.add_argument("--action-steps", type=int)
@@ -28,7 +31,7 @@ def main(argv=None):
     parser.add_argument("--skip-intermediate-observations", action=argparse.BooleanOptionalAction,
                         help="Only read frames used for inference (DexManiSim, without video)")
     parser.add_argument("--env-rebuild-interval", type=int,
-                        help="Build a fresh DexManiSim environment every N episodes (0 reuses it within the group)")
+                        help="Build a fresh DexManiSim environment every N episodes (0 disables periodic rebuilds)")
     evaluate_policy(**vars(parser.parse_args(argv)))
 
 

@@ -15,7 +15,6 @@ dataloader:
   drop_last: false
 dataset:
   pc_dim: 3
-  _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
   sensor_modalities: [hand_pointcloud, object_pointcloud, joint_state]
   augmentation_cfg: null
 agent:

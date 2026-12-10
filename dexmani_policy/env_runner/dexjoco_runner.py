@@ -1,5 +1,7 @@
+from collections.abc import Generator
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 from dexmani_policy.common.config import dexjoco_observation_processing
 from dexmani_policy.common.pytorch_util import set_seed
@@ -19,7 +21,7 @@ class DexJoCoRunner(EpisodeRunner):
         self.data_processing = data_processing
 
     def run(self, *, eval_dir: Path, eval_seed: int, episodes_per_seed: int,
-            video: bool = False, save_replay: bool = False):
+            video: bool = False, save_replay: bool = False) -> Generator[dict[str, Any], None, None]:
         from dexjoco.policy_env import DexJoCoEnv
 
         set_seed(eval_seed)

@@ -13,7 +13,6 @@ from dexmani_policy.common.config import (
     POINT_CLOUD_FIELDS,
 )
 from dexmani_policy.common.image_util import preprocess_rgb
-from dexmani_policy.common.pytorch_util import dict_apply
 from dexmani_policy.datasets.episode_store import EpisodeStore
 from dexmani_policy.datasets.sampler import SequenceSampler
 from dexmani_policy.datasets.split import format_split_summary, split_episodes
@@ -51,8 +50,7 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         if pc_dim is not None and (type(pc_dim) is not int or pc_dim not in (3, 6)):
             raise ValueError("pc_dim must be 3 (XYZ), 6 (XYZRGB), or None (all stored channels)")
         self.pc_dim = pc_dim
-        self.obs_horizon = obs_horizon
-        if not 1 <= self.obs_horizon <= horizon:
+        if not 1 <= obs_horizon <= horizon:
             raise ValueError("obs_horizon must satisfy 1 <= N <= horizon")
         self.rgb_preprocess_size = rgb_preprocess_size
         self.rgb_random_crop_size = rgb_random_crop_size
@@ -60,9 +58,6 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         self.random_rgb = "rgb" in sensor_modalities and (
             rgb_random_crop_size is not None or self.rgb_color_aug is not None
         )
-        self.horizon = horizon
-        self.pad_before = pad_before
-        self.pad_after = pad_after
 
         self.sensor_modalities = sensor_modalities
         self.consumed_fields = {
@@ -78,17 +73,16 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         )
         if len(self.episode_store[action_key].shape) != 2:
             raise ValueError("Stored actions must have shape [T,D]")
-        self.sampler = self.build_sampler(self.train_mask)
+        self.sampler = SequenceSampler(
+            self.episode_store, horizon, pad_before, pad_after, episode_mask=self.train_mask,
+            fields=self.consumed_fields, field_horizons={key: obs_horizon for key in sensor_modalities},
+        )
         if not len(self.sampler):
             raise ValueError("No training sequence windows: selected episodes are too short")
 
     @property
     def has_random_augmentation(self):
         return bool(self.augmentors) or self.random_rgb
-
-    @property
-    def action_start_index(self):
-        return self.obs_horizon - 1
 
     def training_summary(self):
         store = self.episode_store
@@ -99,20 +93,8 @@ class DemonstrationDataset(torch.utils.data.Dataset):
             f"fields={', '.join(self.consumed_fields)}"
         )
 
-    def build_sampler(self, episode_mask):
-        return SequenceSampler(
-            self.episode_store, self.horizon, self.pad_before, self.pad_after, episode_mask=episode_mask,
-            fields=self.consumed_fields, field_horizons={key: self.obs_horizon for key in self.sensor_modalities},
-        )
-
     def __len__(self):
         return len(self.sampler)
-
-    def sample_to_data(self, sample):
-        return {
-            "obs": {key: sample[key] for key in self.sensor_modalities},
-            "action": sample[self.action_key],
-        }
 
     def __getitem__(self, idx):
         return self.__getitems__([idx])[0]
@@ -123,8 +105,6 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         return [self.prepare_sample(sample, seed) for sample, (_, seed) in zip(samples, keys)]
 
     def prepare_sample(self, sample, seed=None):
-        data = self.sample_to_data(sample)
-        obs = data["obs"]
         # Each sample has a separate writable row range for in-place augmentation.
         if self.augmentors:
             rng: ModuleType | np.random.RandomState = (
@@ -132,18 +112,18 @@ class DemonstrationDataset(torch.utils.data.Dataset):
             )
             for modality, augmentor in self.augmentors:
                 if rng.random() < augmentor.prob:
-                    augmentor.augment(obs[modality], rng)
-        data = dict_apply(data, torch.as_tensor)
+                    augmentor.augment(sample[modality], rng)
+        obs = {key: torch.as_tensor(sample[key]) for key in self.sensor_modalities}
         if "rgb" in obs:
             seed_rgb = self.random_rgb and seed is not None
             with torch.random.fork_rng(devices=[]) if seed_rgb else nullcontext():
                 if seed_rgb:
                     torch.default_generator.manual_seed(seed)
                 preprocess_rgb(
-                    data["obs"], resize_hw=self.rgb_preprocess_size, crop_hw=self.rgb_random_crop_size,
+                    obs, resize_hw=self.rgb_preprocess_size, crop_hw=self.rgb_random_crop_size,
                     training=True, color_augmentation=self.rgb_color_aug,
                 )
-        return data
+        return {"obs": obs, "action": torch.as_tensor(sample[self.action_key])}
 
     def build_augmentors(self, augmentation_cfg) -> None:
         self.augmentors: list[tuple[str, Augmentation]] = []

@@ -44,21 +44,42 @@ ManiFlow 在 PyTorch 2.4.1、RTX 4090 D 上使用 `reduce-overhead` 并累积两
 python -m dexmani_policy.evaluate "$RUN"
 ```
 
-评测默认加载 `checkpoints/latest.pt`，按训练配置选择 EMA 或原始权重。默认评测 3 组、每组 50 个回合，在 `eval/<eval_run>/result_details.json` 中记录各组成功率、均值和样本标准差。可用 `--weights raw` 或 `--weights ema` 切换权重，用 `--inference-steps` 调整推理步数。
+默认使用评测种子 `[0, 1, 2]`，每个种子运行 50 个回合。`eval/<eval_run>/result_details.json` 记录逐回合结果、各评测种子的成功率，以及这些成功率的均值和样本标准差。只有一个评测种子时，样本标准差为 `null`。
 
-如需回放，评测时加 `--save-replay` 并指定新目录或空目录。下面的示例回放种子组 0 的第一个回合。
+DexManiSim 对任务的官方场景种子池排序，用每个 `eval_seed` 独立打乱顺序，再取前 `episodes_per_seed` 个场景。回合数超过池容量会报错。同一评测种子下，快速评测的场景是完整序列的前缀，且场景互不重复。不同评测种子可以抽到同一场景。每回合记录实际使用的 `episode_seed`，可用于逐场景比较和回放。
+
+DexJoCo 用每个 `eval_seed` 初始化一个环境，连续调用 `reset()` 生成该种子的各个回合。
+
+```bash
+# 自定义评测种子
+python -m dexmani_policy.evaluate "$RUN" \
+    --eval-seeds 42 43 44 \
+    --episodes-per-seed 50
+
+# 快速评测
+python -m dexmani_policy.evaluate "$RUN" \
+    --eval-seeds 42 \
+    --episodes-per-seed 10
+
+# DexManiSim 完整官方场景池（当前每个池有 200 个场景）
+python -m dexmani_policy.evaluate "$RUN" \
+    --eval-seeds 42 \
+    --episodes-per-seed 200
+```
+
+评测默认加载 `checkpoints/latest.pt`，按训练配置选择 EMA 或原始权重。可用 `--weights raw` 或 `--weights ema` 切换权重，用 `--inference-steps` 调整推理步数。
+
+如需回放，评测时加 `--save-replay`。用 `eval_seed` 和从 0 开始的 `episode_index` 定位回合。下面的示例只录制并回放一个回合，`--output-dir` 指向新目录或空目录。
 
 ```bash
 EVAL_DIR="$RUN/eval/replay_example"
-python -m dexmani_policy.evaluate "$RUN" --save-replay --output-dir "$EVAL_DIR"
+python -m dexmani_policy.evaluate "$RUN" --eval-seeds 0 --episodes-per-seed 1 --save-replay --output-dir "$EVAL_DIR"
 python -m dexmani_policy.replay_eval --eval-dir "$EVAL_DIR" --eval-seed 0 --episode-index 0
 ```
 
 ## 策略配方
 
 下表中的配置文件通过 `agent._target_` 指向策略实现。网络和采样参数按 `agent.encoder`、`agent.backbone`、`agent.decoder` 分组，动作维度和所需状态维度在训练初始化时从数据确定。`horizon` 控制样本窗口长度，`n_obs_steps` 控制观测帧数，`n_action_steps` 控制每次预测后执行的步数。部署时用 `load_policy()` 加载 checkpoint，调用 `predict()` 获取物理单位的动作序列。[部署入口](dexmani_policy/deployment.py)
-
-比较 Hand Query 的前瞻辅助损失时，两组都用 `hand_query_foresight` 配方，对照组设 `agent.foresight.enabled=false`，以保持采样窗口一致。设 `K=n_action_steps`，观测历史截至 `t`，预测器以 `a[t:t+K]` 为条件，监督目标取自 `o[t+K]`。仅启用力损失时，未来标签只读取指尖力。[Hand Query 消融实验](HandQuery消融实验.md)
 
 | 配方 | 方法 | 论文 | 参考实现 |
 | --- | --- | --- | --- |
@@ -69,5 +90,4 @@ python -m dexmani_policy.replay_eval --eval-dir "$EVAL_DIR" --eval-seed 0 --epis
 | [sat](dexmani_policy/configs/sat.yaml) | 融合 RGB、点云和关节状态，用 Rectified Flow 预测 xArm7 与 XHand 的关节动作。 | [Structural Action Transformer](https://arxiv.org/abs/2603.03960) | [XiaohanLei/SAT](https://github.com/XiaohanLei/SAT) |
 | [dqrise](dexmani_policy/configs/dqrise.yaml) | 预测 7 维手臂动作和一个连续的手姿排序值，推理时将排序值量化为码本中的手姿。 | [Learning Dexterous Manipulation with Quantized Hand State](https://arxiv.org/abs/2509.17450) | [rise-policy/DQ-RISE](https://github.com/rise-policy/DQ-RISE) |
 | [cordvip](dexmani_policy/configs/cordvip.yaml) | 通过手与物体的接触和协调关系预训练观测编码器。 | [CordViP](https://arxiv.org/abs/2502.08449) | [xuanxuanzzzii/cordvip](https://github.com/xuanxuanzzzii/cordvip) |
-| [hand_query](dexmani_policy/configs/hand_query.yaml) | 本仓库方法，用腕部位姿、指尖位置和触觉力查询场景点云。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |
-| [hand_query_foresight](dexmani_policy/configs/hand_query_foresight.yaml) | 用专家动作预测未来手部 query。可用 EMA 编码器的 query 或示教指尖力作为监督，也可联合使用。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |
+| [hand_query](dexmani_policy/configs/hand_query.yaml) | 用腕部和五个指尖查询场景点云，各指尖查询由对应的触觉力调制。DiT-X 以提取的特征为条件，通过 Rectified Flow 预测 19 维关节动作序列。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |

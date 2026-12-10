@@ -15,7 +15,6 @@ dataloader:
   drop_last: true
 
 dataset:
-  _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
   sensor_modalities: ["${agent.encoder.state_key}", "point_cloud"]
   augmentation_cfg: null
 
