@@ -76,7 +76,7 @@ Replay 重建场景并执行记录的动作，报告实际终止和成功结果�
 | --- | --- |
 | [configs](dexmani_policy/configs) | 选择观测字段、动作表示、时间窗口、模型与评测环境。 |
 | [datasets](dexmani_policy/datasets) | 读取 Zarr 示教、按回合划分数据并采样观测和动作窗口。 |
-| [agents](dexmani_policy/agents) | `policies/` 定义策略和训练目标，`obs_encoder/`、`action_decoders/` 和 `hand_prior/` 分别实现观测表征、动作生成和手姿先验。 |
+| [agents](dexmani_policy/agents) | `policies/` 定义策略和训练目标，`obs_encoder/`、`action_decoders/` 和 `hand_prior/` 分别实现观测表征、动作生成和手姿量化。 |
 | [training](dexmani_policy/training) | 拟合归一化参数、训练并保存 checkpoint，`pretrain/` 负责独立预训练。 |
 | [evaluation](dexmani_policy/evaluation) 与 [env_runner](dexmani_policy/env_runner) | 组织评测分组和成功率统计，连接模拟器并记录回放。 |
 | [deployment.py](dexmani_policy/deployment.py) | 用 `load_policy()` 恢复策略，通过 `predict()` 输出物理单位的动作序列。 |
@@ -92,7 +92,6 @@ Replay 重建场景并执行记录的动作，报告实际终止和成功结果�
 | [r3d](dexmani_policy/configs/r3d.yaml) | 用预训练的 Uni3D 编码场景点云。`agent.use_aux_ee=true` 启用末端姿态辅助预测。 | [R3D](https://arxiv.org/abs/2604.15281) | [Wushr-Lance/R3D-Policy](https://github.com/Wushr-Lance/R3D-Policy) |
 | [sat](dexmani_policy/configs/sat.yaml) | 融合 RGB、点云和关节状态，用 Rectified Flow 预测 xArm7 与 XHand 的关节动作。 | [Structural Action Transformer](https://arxiv.org/abs/2603.03960) | [XiaohanLei/SAT](https://github.com/XiaohanLei/SAT) |
 | [dqrise](dexmani_policy/configs/dqrise.yaml) | 预测 7 维手臂动作和一个连续的手姿排序值，推理时将排序值量化为码本中的手姿。 | [Learning Dexterous Manipulation with Quantized Hand State](https://arxiv.org/abs/2509.17450) | [rise-policy/DQ-RISE](https://github.com/rise-policy/DQ-RISE) |
-| [dexlatent](dexmani_policy/configs/dexlatent.yaml) | 采用 XL-VLA 的 DexLatent 手姿表示，在连续潜空间预测手部动作，同时预测手臂动作。 | [XL-VLA](https://arxiv.org/abs/2603.10158) | [EmptyBlueBox/DexLatent（手姿模型）](https://github.com/EmptyBlueBox/DexLatent) |
 | [cordvip](dexmani_policy/configs/cordvip.yaml) | 通过手与物体的接触和协调关系预训练观测编码器。 | [CordViP](https://arxiv.org/abs/2502.08449) | [xuanxuanzzzii/cordvip](https://github.com/xuanxuanzzzii/cordvip) |
 | [hand_query](dexmani_policy/configs/hand_query.yaml) | 本仓库方法，用腕部位姿、指尖位置和触觉力查询场景点云。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |
 | [hand_query_foresight](dexmani_policy/configs/hand_query_foresight.yaml) | 本仓库的 Hand Query 扩展，训练时用专家动作预测未来特征，与 EMA 编码器的目标对齐。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |

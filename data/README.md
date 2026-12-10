@@ -26,9 +26,10 @@ bash scripts/utils/download_pretrained.sh
 
 | 模型 | 用途与对应配方 |
 | --- | --- |
-| DINOv2-small | 初始化 FlowMatch、SAT、DQ-RISE 和 DexLatent 的 RGB 编码器。 |
+| DINOv2-small | 初始化 FlowMatch、SAT 和 DQ-RISE 的 RGB 编码器。 |
 | Uni3D | 初始化 R3D 的点云编码器。 |
-| DexLatent 手姿先验 | 为 DexLatent 提供 XHand 连续手姿表示。 |
+
+默认下载 DINOv2-small 和 Uni3D。可用 `dinov2`（也可用 `sat` 或 `dqrise`）或 `r3d` 单独下载其中一种权重，用 `dinov3` 或 `siglip` 下载可选 RGB 权重。
 
 ## 从示教预训练
 
@@ -53,4 +54,4 @@ python -m dexmani_policy.training.pretrain.obs.cordvip \
   --export-encoder RUN_DIR/checkpoints/latest.pt encoder.pt
 ```
 
-划分由数据中的同源回合分组以及 `dataset.seed`、`dataset.val_episodes` 和 `dataset.max_train_episodes` 确定。VQ-VAE 导出的码本保存训练和验证的来源回合 ID，DQ-RISE 从头训练时核对码本来源是否超出策略划分。
+划分由数据中的同源回合分组以及 `dataset.seed`、`dataset.val_episodes` 和 `dataset.max_train_episodes` 确定。VQ-VAE 导出的码本保存手姿、手部归一化参数及训练和验证的来源回合 ID。DQ-RISE 拟合手臂的归一化参数，并直接使用码本中的手部参数。使用其他任务的码本或码本来源超出策略划分时，从头训练会记录警告。

@@ -11,15 +11,6 @@ from torch import Tensor, nn
 
 from dexmani_policy.common.config import positive_int
 
-DQ_RISE_EXPORT = "equal_weight_pc1_radians"
-XHAND_EXPORT = "xhand_learned_rvq_pc1"
-
-
-def validate_codebook_export(name: str) -> str:
-    if name not in (DQ_RISE_EXPORT, XHAND_EXPORT):
-        raise ValueError(f"Unsupported DQ-RISE codebook export {name!r}")
-    return name
-
 
 def codebook_distances(values: Tensor, prototypes: Tensor) -> Tensor:
     """Direct FP32 distances preserve nearest indices for nearly coincident poses."""
@@ -59,15 +50,12 @@ class HandStateCodebook(nn.Module):
 
 
 def load_codebook(
-    path: str | Path, *, task_name: str, train_sources, val_sources,
-) -> tuple[HandStateCodebook, dict[str, Tensor]]:
+    path: str | Path, *, hand_dim: int, task_name: str, train_sources, val_sources,
+) -> tuple[Tensor, Tensor, Tensor]:
     with np.load(Path(path).expanduser(), allow_pickle=False) as data:
-        validate_codebook_export(data["codebook_export"].item())
         poses = torch.from_numpy(data["hand_prototypes"])
-        affine = {
-            key: torch.from_numpy(data[f"hand_normalizer_{key}"])
-            for key in ("scale", "offset")
-        }
+        scale = torch.from_numpy(data["hand_normalizer_scale"])
+        offset = torch.from_numpy(data["hand_normalizer_offset"])
         logger = logging.getLogger(__name__)
         prior_task = data["task_name"].item()
         if prior_task != task_name:
@@ -81,17 +69,13 @@ def load_codebook(
                     "VQ validation used %d outside policy training/validation",
                     len(extra_fit), len(extra_val),
                 )
-    if poses.ndim != 2 or poses.shape[1] != 12:
-        raise ValueError("Hand codebook requires hand_prototypes shape [K,12]")
-    if any(value.is_complex() or value.dtype == torch.bool for value in (poses, *affine.values())):
+    if poses.ndim != 2 or poses.shape[1] != hand_dim or len(poses) == 0:
+        raise ValueError(f"Hand codebook requires hand_prototypes shape [K>0,{hand_dim}]")
+    if scale.shape != (hand_dim,) or offset.shape != (hand_dim,):
+        raise ValueError(f"Hand normalizer requires {hand_dim} scales and offsets")
+    if any(value.is_complex() or value.dtype == torch.bool for value in (poses, scale, offset)):
         raise ValueError("Hand codebook requires real numeric values")
-    poses = poses.float()
-    for key, values in affine.items():
-        if values.shape != (poses.shape[1],):
-            raise ValueError(f"Hand normalizer {key} requires {poses.shape[1]} values")
-        affine[key] = values.float()
-    if not all(torch.isfinite(value).all() for value in (poses, *affine.values())) or (affine["scale"] == 0).any():
+    poses, scale, offset = poses.float(), scale.float(), offset.float()
+    if not all(torch.isfinite(value).all() for value in (poses, scale, offset)) or (scale == 0).any():
         raise ValueError("Hand poses and affine parameters must be finite with nonzero joint scales")
-    codebook = HandStateCodebook(hand_dim=poses.shape[1], num_codes=poses.shape[0])
-    codebook.hand_prototypes.copy_(poses)
-    return codebook, affine
+    return poses, scale, offset

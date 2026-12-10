@@ -11,7 +11,7 @@ from dexmani_policy.common.config import (
     POINT_CLOUD_FIELDS,
     dexjoco_observation_processing,
 )
-from dexmani_policy.common.normalizer import FieldNormalizer, LinearNormalizer
+from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
 from dexmani_policy.datasets.demonstration import DemonstrationDataset
 
@@ -43,39 +43,13 @@ def fit_observation_normalizer(
                 pass
 
 
-def fit_action_normalizer(
-    dataset, normalizer: LinearNormalizer, *, hand_affine=None, encode_hand=None, center_rotvec=False,
-) -> None:
+def fit_action_normalizer(dataset, normalizer: LinearNormalizer, *, center_rotvec: bool = False) -> None:
     chunks = dataset.iter_normalization_data("action")
-    if hand_affine is None:
-        if center_rotvec:
-            chunks = (rebase_eef_rotvec(torch.as_tensor(values)) for values in chunks)
-        normalizer.fit_field("action", chunks)
-    else:
-        # The hand representation must retain the coordinate system of its prior.
-        arm_dim = normalizer["action"].scale.numel() - hand_affine["scale"].numel()
-        hand = FieldNormalizer(hand_affine["scale"], hand_affine["offset"])
-
-        def fit_values():
-            for chunk in chunks:
-                values = torch.as_tensor(chunk)
-                arm = values[..., :arm_dim]
-                if encode_hand is None:
-                    yield arm
-                else:
-                    latent = encode_hand(hand.normalize(values[..., arm_dim:]))
-                    yield torch.cat((arm, latent), dim=-1)
-
-        normalizer.fit_field("action", fit_values())
-        fitted = normalizer["action"]
-        if encode_hand is not None:
-            normalizer.fields["hand_latent"] = FieldNormalizer(fitted.scale[arm_dim:], fitted.offset[arm_dim:])
-        normalizer.fields["action"] = FieldNormalizer(
-            torch.cat((fitted.scale[:arm_dim], hand.scale)),
-            torch.cat((fitted.offset[:arm_dim], hand.offset)),
-        )
-    field = normalizer["action"]
+    if center_rotvec:
+        chunks = (rebase_eef_rotvec(torch.as_tensor(values)) for values in chunks)
+    normalizer.fit_field("action", chunks)
     if dataset.action_key == "action_ee":
+        field = normalizer["action"]
         field.scale[3:9] = 1
         field.offset[3:9] = 0
 

@@ -1,1 +1,1 @@
-"""Hand state codebooks and continuous latent priors."""
+"""Hand state codebooks and VQ-VAE models."""

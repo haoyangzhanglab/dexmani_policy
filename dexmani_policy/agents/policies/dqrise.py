@@ -4,11 +4,11 @@ from typing import Literal
 
 import torch
 
-from dexmani_policy.agents.action_decoders.backbones.ditx import DiTX
-from dexmani_policy.agents.action_decoders.flow import RectifiedFlow
-from dexmani_policy.agents.hand_prior.codebook import HandStateCodebook
+from dexmani_policy.agents.action_decoders.ditx_flow import build_ditx_flow
+from dexmani_policy.agents.hand_prior.codebook import HandStateCodebook, load_codebook
 from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
 from dexmani_policy.agents.policies.base import Policy
+from dexmani_policy.common.normalizer import FieldNormalizer
 
 
 class DQRISE(Policy):
@@ -22,26 +22,37 @@ class DQRISE(Policy):
     def build_for_training(cls, cfg, dataset, field_dims):
         from omegaconf import open_dict
 
-        from dexmani_policy.agents.hand_prior.codebook import load_codebook
+        from dexmani_policy.training.data import fit_observation_normalizer
         from dexmani_policy.training.initialization import (
+            configure_normalizer,
             create_policy,
-            initialize_policy,
         )
 
         source = cfg.initialization.codebook
         if source is None:
             raise ValueError("Fresh DQ-RISE training requires initialization.codebook")
         store = dataset.episode_store
-        codebook, hand_affine = load_codebook(
-            source, task_name=cfg.task_name,
+        poses, hand_scale, hand_offset = load_codebook(
+            source, hand_dim=cls.hand_dim, task_name=cfg.task_name,
             train_sources=store.source_groups(dataset.train_mask),
             val_sources=store.source_groups(dataset.val_mask),
         )
         with open_dict(cfg.agent):
-            cfg.agent.num_codes = codebook.num_codes
+            cfg.agent.num_codes = poses.shape[0]
         model = create_policy(cfg)
-        model.hand_codebook = codebook
-        return initialize_policy(model, cfg, dataset, field_dims, hand_affine=hand_affine)
+        model.hand_codebook.hand_prototypes.copy_(poses)
+        configure_normalizer(model, cfg, dataset, field_dims)
+        normalizer = model.normalizer
+        fit_observation_normalizer(dataset, normalizer, cfg.normalization)
+        chunks = dataset.iter_normalization_data("action")
+        normalizer.fit_field("action", (torch.as_tensor(chunk)[..., :cls.arm_dim] for chunk in chunks))
+        arm = normalizer["action"]
+        # Hand joints stay in the coordinate system of the pretrained codebook.
+        normalizer.fields["action"] = FieldNormalizer(
+            torch.cat((arm.scale, hand_scale)),
+            torch.cat((arm.offset, hand_offset)),
+        )
+        return model
 
     def __init__(
         self,
@@ -87,28 +98,12 @@ class DQRISE(Policy):
             rgb_semantic_sampling=rgb_semantic_sampling,
         )
 
-        backbone = DiTX(
-            horizon=horizon,
-            action_dim=self.decoder_action_dim,
-            n_obs_steps=n_obs_steps,
-            obs_token_dim=obs_encoder.out_dim,
-            timestep_embed_dim=timestep_embed_dim,
-            hidden_dim=hidden_dim,
-            n_layers=n_layers,
-            n_head=n_head,
-            mlp_ratio=mlp_ratio,
-            qkv_bias=qkv_bias,
-            qk_norm=qk_norm,
-            p_drop_attn=p_drop_attn,
-        )
-
-        action_decoder = RectifiedFlow(
-            model=backbone,
-            num_inference_steps=num_inference_steps,
-            action_repeat=action_repeat,
-            share_context_kv=True,
-            time_sample_mode=time_sample_mode,
-            time_shift_alpha=time_shift_alpha,
+        action_decoder = build_ditx_flow(
+            horizon=horizon, action_dim=self.decoder_action_dim, n_obs_steps=n_obs_steps,
+            obs_token_dim=obs_encoder.out_dim, hidden_dim=hidden_dim, n_layers=n_layers, n_head=n_head, mlp_ratio=mlp_ratio,
+            p_drop_attn=p_drop_attn, timestep_embed_dim=timestep_embed_dim, qkv_bias=qkv_bias, qk_norm=qk_norm,
+            factorized=False, num_inference_steps=num_inference_steps, action_repeat=action_repeat,
+            time_sample_mode=time_sample_mode, time_shift_alpha=time_shift_alpha,
         )
 
         super().__init__(

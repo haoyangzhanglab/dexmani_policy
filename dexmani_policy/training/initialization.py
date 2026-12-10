@@ -76,11 +76,8 @@ def configure_normalizer(model, cfg, dataset, field_dims):
     model.configure_normalizer(field_dims, cfg.normalization)
 
 
-def initialize_policy(model, cfg, dataset, field_dims, *,
-                      hand_affine=None, encode_hand=None, inherited_affines=None):
+def initialize_policy(model, cfg, dataset, field_dims, *, inherited_affines=None):
     configure_normalizer(model, cfg, dataset, field_dims)
     fit_observation_normalizer(dataset, model.normalizer, cfg.normalization, inherited_affines=inherited_affines)
-    fit_action_normalizer(
-        dataset, model.normalizer, hand_affine=hand_affine, encode_hand=encode_hand, center_rotvec=model.center_rotvec,
-    )
+    fit_action_normalizer(dataset, model.normalizer, center_rotvec=model.center_rotvec)
     return model

@@ -14,11 +14,7 @@ from omegaconf import OmegaConf, open_dict
 from torch import Tensor
 from torch.utils.data import BatchSampler, DataLoader, Dataset, RandomSampler
 
-from dexmani_policy.agents.hand_prior.codebook import (
-    XHAND_EXPORT,
-    codebook_distances,
-    validate_codebook_export,
-)
+from dexmani_policy.agents.hand_prior.codebook import codebook_distances
 from dexmani_policy.agents.hand_prior.vqvae import HandVQVAE
 from dexmani_policy.common.config import positive_int
 from dexmani_policy.common.io_util import atomic_path
@@ -36,9 +32,11 @@ from dexmani_policy.training.config import (
 from dexmani_policy.training.data import record_dataset_path
 from dexmani_policy.training.optimization import build_scheduler, clip_gradients
 from dexmani_policy.training.pretrain.hand_prior.codebook import (
+    XHAND_EXPORT,
     build_hand_prototypes,
     export_codebook,
     ordered_hand_poses,
+    validate_codebook_export,
 )
 
 logger = logging.getLogger(__name__)
