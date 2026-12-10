@@ -35,8 +35,8 @@ class EpisodeStore:
             )
         for key, values in self.data.items():
             shape = values.shape
-            if values.dtype.kind not in "buif":
-                raise ValueError(f"Data field {key!r} must be real numeric, got {values.dtype}")
+            if values.dtype.kind not in "uif":
+                raise ValueError(f"{self.path}: data/{key} requires a real numeric dtype, got {values.dtype}")
             if not shape or shape[0] != ends[-1]:
                 raise ValueError(
                     f"Data field {key!r}: shape={shape}, expected time dimension {ends[-1]}"

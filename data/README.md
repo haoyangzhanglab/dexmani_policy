@@ -4,7 +4,7 @@
 
 ## 任务示教
 
-每个任务保存为一个 Zarr 2 目录。`data/` 下的观测与动作按时间步对齐，`meta/episode_ends` 记录每个回合的结束位置，根属性记录 `task_name`、`action_space` 和控制周期 `dt`。训练读取 `dataset.sensor_modalities` 中的观测和 `action_key` 指定的动作字段。
+每个任务保存为一个 Zarr 2 目录。`data/` 下的观测与动作按时间步对齐，`meta/episode_ends` 记录每个回合的结束位置，根属性记录 `task_name`、`action_space` 和控制周期 `dt`。训练读取 `dataset.sensor_modalities` 中的观测和 `action_key` 指定的动作字段。点云需要有限的 XYZ 坐标，每帧至少一个点偏离原点。布尔掩码不能用作物理观测或动作。
 
 | 数据来源 | 示教位置 | 配方与动作 |
 | --- | --- | --- |

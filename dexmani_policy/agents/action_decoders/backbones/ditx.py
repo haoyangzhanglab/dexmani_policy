@@ -152,6 +152,8 @@ class DiTX(nn.Module):
     ) -> None:
         super().__init__()
 
+        if factorized and action_dim != 19:
+            raise ValueError("Factorized DiTX requires 7 arm and 12 hand action dimensions")
         self.action_io = FactorizedActionIO(horizon, hidden_dim) if factorized else None
         if self.action_io is None:
             self.input_embedder = nn.Linear(action_dim, hidden_dim)

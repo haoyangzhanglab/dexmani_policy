@@ -57,7 +57,7 @@ def build_dataset(cfg):
     if "pc_dim" in encoder:
         sampling["pc_dim"] = encoder.pc_dim
     foresight = cfg.agent.get("foresight", {})
-    if hydra.utils.get_class(cfg.dataset._target_) is HandQueryForesightDataset:
+    if issubclass(hydra.utils.get_class(cfg.dataset._target_), HandQueryForesightDataset):
         future_fields = []
         if foresight.get("enabled"):
             if foresight.get("loss_weight", 0) > 0:

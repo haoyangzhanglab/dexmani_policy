@@ -146,8 +146,10 @@ def prepare_observations(observation, *, observation_dims, n_obs_steps, rgb_prep
     tensors = {}
     for name, width in observation_dims.items():
         value = np.asarray(observation[name])
-        if value.ndim < 2 or value.dtype.kind not in "buif":
-            raise InvalidObservationError(f"Policy history {name} requires numeric (T, ...) input")
+        if value.ndim < 2 or value.dtype.kind not in "uif":
+            raise InvalidObservationError(
+                f"Policy history {name} requires real numeric (T, ...) input, got {value.shape}, {value.dtype}"
+            )
         if len(value) < n_obs_steps:
             raise InvalidObservationError(f"Policy history {name} requires at least {n_obs_steps} frames")
         value = value[-n_obs_steps:]

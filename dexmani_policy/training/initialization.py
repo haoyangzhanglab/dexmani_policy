@@ -148,14 +148,15 @@ def load_cordvip_encoder(model, cfg, dataset):
 
 def initialize_fresh_policy(cfg, dataset, field_dims):
     codebook = None
-    if get_class(cfg.agent._target_) is DQRISE:
+    policy_class = get_class(cfg.agent._target_)
+    if issubclass(policy_class, DQRISE):
         from dexmani_policy.training.pretrain.hand_prior.codebook import load_codebook
 
         if cfg.initialization.codebook is None:
             raise ValueError("Fresh DQ-RISE training requires initialization.codebook")
         store = dataset.episode_store
         codebook = load_codebook(
-            cfg.initialization.codebook, hand_dim=DQRISE.hand_dim, task_name=cfg.task_name,
+            cfg.initialization.codebook, hand_dim=policy_class.hand_dim, task_name=cfg.task_name,
             train_sources=store.source_groups(dataset.train_mask), val_sources=store.source_groups(dataset.val_mask),
         )
         with open_dict(cfg.agent):
@@ -172,7 +173,7 @@ def initialize_fresh_policy(cfg, dataset, field_dims):
     else:
         poses, hand_scale, hand_offset = codebook
         model.hand_codebook.hand_prototypes.copy_(poses)
-        arms = (chunk[..., :DQRISE.arm_dim] for chunk in dataset.iter_normalization_data("action"))
+        arms = (chunk[..., :model.arm_dim] for chunk in dataset.iter_normalization_data("action"))
         arm_scale, arm_offset = fit_limits(feature_chunks("action", arms))
         model.normalizer.fields["action"] = FieldNormalizer(
             torch.cat((arm_scale, hand_scale)), torch.cat((arm_offset, hand_offset)), key="action",
