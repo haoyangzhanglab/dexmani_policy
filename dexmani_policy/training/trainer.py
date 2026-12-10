@@ -101,7 +101,7 @@ def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTraine
                 f"checkpoint control_dt_s={saved['control_dt_s']} s"
             )
         model = instantiate_policy(cfg)
-        initialization.configure_normalizer(model, cfg, dataset, field_dims)
+        model.configure_normalizer(field_dims, cfg.normalization)
         if checkpoint is None:
             dataset.validate_training_data()
         model.load_weights(model_checkpoint.model_state, cfg.training.device)

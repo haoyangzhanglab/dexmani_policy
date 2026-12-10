@@ -70,14 +70,8 @@ def create_policy(cfg):
     return model
 
 
-def configure_normalizer(model, cfg, dataset, field_dims):
-    if dataset.episode_store[dataset.action_key].shape[-1] != model.control_action_dim:
-        raise ValueError("Dataset primary action width must match policy control output")
-    model.configure_normalizer(field_dims, cfg.normalization)
-
-
 def initialize_policy(model, cfg, dataset, field_dims, *, inherited_affines=None):
-    configure_normalizer(model, cfg, dataset, field_dims)
+    model.configure_normalizer(field_dims, cfg.normalization)
     fit_observation_normalizer(dataset, model.normalizer, cfg.normalization, inherited_affines=inherited_affines)
     fit_action_normalizer(dataset, model.normalizer, center_rotvec=model.center_rotvec)
     return model

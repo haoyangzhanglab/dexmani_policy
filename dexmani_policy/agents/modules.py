@@ -1,4 +1,6 @@
-import torch.nn as nn
+from itertools import pairwise
+
+from torch import nn
 
 
 def build_mlp(
@@ -10,7 +12,7 @@ def build_mlp(
 ) -> nn.Sequential:
     """Linear layers with optional LayerNorm and activation after hidden layers."""
     layers: list[nn.Module] = []
-    for index, (in_dim, out_dim) in enumerate(zip(channels, channels[1:])):
+    for index, (in_dim, out_dim) in enumerate(pairwise(channels)):
         layers.append(nn.Linear(in_dim, out_dim))
         if index < len(channels) - 2 or activate_last:
             if normalize:

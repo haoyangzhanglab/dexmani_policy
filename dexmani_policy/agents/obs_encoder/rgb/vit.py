@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Literal
 
 import torch
-import torch.nn as nn
+from torch import nn
 from transformers import AutoConfig, AutoModel, SiglipVisionConfig, SiglipVisionModel
 
 

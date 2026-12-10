@@ -18,7 +18,7 @@ from .rope import RotaryPositionEmbedding3D
 
 
 class LocalGeometryEmbedding(nn.Module):
-    """R3D-style PointNet patch context fusion with lightweight point-wise MLPs."""
+    """Fuse point-wise features with max-pooled context within each patch."""
 
     def __init__(
         self, input_channels: int, channels: int, geometry_scale: float,

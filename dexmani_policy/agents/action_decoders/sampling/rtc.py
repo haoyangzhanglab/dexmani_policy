@@ -20,7 +20,7 @@ def denoised_estimate(output, sample, alpha, sigma, prediction_type):
 
 
 def prefix_correction(denoised, sample, prefix, weights, offset, clip_range=None):
-    denoised = denoised[:, offset : offset + prefix.shape[1], : prefix.shape[2]]
+    denoised = denoised[:, offset : offset + prefix.shape[1]]
     prediction = denoised.detach()
     if clip_range is not None:
         # Match DDIM's residual while retaining the raw prediction's VJP outside the clip range.

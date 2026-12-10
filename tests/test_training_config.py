@@ -58,6 +58,7 @@ class TrainingConfigTest(unittest.TestCase):
             dataset, dims, _ = build_dataset(cfg)
             policy = DQRISE.build_for_training(cfg, dataset, dims)
             self.assertEqual(cfg.agent.num_codes, len(hand_poses))
+            self.assertEqual((policy.action_dim, policy.decoder_action_dim), (19, 8))
             torch.testing.assert_close(policy.normalizer["action"].scale[7:], hand_scale)
             torch.testing.assert_close(policy.normalizer["action"].offset[7:], hand_offset)
             encoded = policy._encode_actions(actions)
@@ -97,25 +98,6 @@ class TrainingConfigTest(unittest.TestCase):
                             self.assertEqual(item["future_obs"]["finger_tactile_force"][0, 0].item(), future_frame)
                         else:
                             self.assertNotIn("future_obs", item)
-
-    def test_r3d_auxiliary_targets_use_agent_config(self):
-        with TemporaryDirectory() as directory:
-            store = zarr.open_group(directory, mode="w")
-            store.attrs.update(task_name="pick_apple_messy", action_space="joint", dt=0.05)
-            store["meta/episode_ends"] = [16]
-            store["data/action"] = np.ones((16, 19), dtype=np.float32)
-            store["data/action_ee"] = np.full((16, 10), 2, dtype=np.float32)
-            store["data/joint_state"] = np.ones((16, 19), dtype=np.float32)
-            store["data/point_cloud"] = np.ones((16, 32, 6), dtype=np.float32)
-            for enabled in (False, True):
-                with self.subTest(enabled=enabled):
-                    cfg = load_config("r3d", [f"zarr_path={directory}", f"agent.use_aux_ee={str(enabled).lower()}"])
-                    self.assertNotIn("use_aux_ee", cfg)
-                    dataset, dims, _ = build_dataset(cfg)
-                    expected = [1] * 19 + ([2] * 9 if enabled else [])
-                    self.assertEqual((cfg.agent.action_dim, dims["action"]), (len(expected), len(expected)))
-                    np.testing.assert_array_equal(dataset[0]["action"][0], expected)
-                    np.testing.assert_array_equal(next(dataset.iter_normalization_data("action"))[0], expected)
 
     def test_patch_sampling_distinguishes_configuration_and_observation_errors(self):
         with self.assertRaisesRegex(ValueError, r"num_points \(3\) must be at least 4"):
@@ -157,6 +139,7 @@ class TrainingConfigTest(unittest.TestCase):
                 runtime = load_policy(run, device="cpu", seed=42)
                 self.assertEqual((runtime.info.n_obs_steps, runtime.info.n_action_steps), (3, 2))
                 self.assertEqual((runtime.info.weights, runtime.info.inference_steps), ("raw", 2))
+                self.assertEqual(runtime.info.control_action_dim, 19)
                 torch.testing.assert_close(trainer.model.state_dict(), runtime.agent.state_dict(), rtol=0, atol=0)
                 obs = {key: value.unsqueeze(0) for key, value in dataset[0]["obs"].items()}
                 outputs = [

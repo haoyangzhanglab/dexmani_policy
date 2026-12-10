@@ -60,8 +60,6 @@ def build_dataset(cfg):
         options["pc_dim"] = cfg.agent.pc_dim
     if "foresight_enabled" in cfg.agent:
         options.update(future_horizon=cfg.n_action_steps, foresight_enabled=cfg.agent.foresight_enabled)
-    if "use_aux_ee" in cfg.agent:
-        options["use_aux_ee"] = cfg.agent.use_aux_ee
     dataset = hydra.utils.instantiate(
         cfg.dataset, zarr_path=cfg.zarr_path, action_key=cfg.action_key, horizon=cfg.horizon,
         obs_horizon=cfg.n_obs_steps, pad_before=cfg.n_obs_steps - 1,
@@ -82,7 +80,7 @@ def build_dataset(cfg):
             dims[key] = dataset.pc_dim
         else:
             dims[key] = buffer[key].shape[-1]
-    dims["action"] = dataset.action_dim
+    dims["action"] = buffer[dataset.action_key].shape[-1]
     width_fields = {"action_dim": "action"}
     if "state_dim" in cfg.agent:
         width_fields["state_dim"] = cfg.agent.get("state_key", "joint_state")

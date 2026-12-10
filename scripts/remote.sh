@@ -9,11 +9,11 @@ GPU=${GPU:-0}
 CDPATH= cd -- "$(dirname -- "$0")/.."
 
 usage() {
-    echo 'Usage: bash scripts/remote.sh train POLICY TASK [OVERRIDES...]
-       bash scripts/remote.sh resume RUN [ARGS...]
-       bash scripts/remote.sh data PATH
-       bash scripts/remote.sh pull RUN [--all]
-       bash scripts/remote.sh log RUN' >&2
+    echo 'Usage: ./scripts/remote.sh train POLICY TASK [OVERRIDES...]
+       ./scripts/remote.sh resume RUN [ARGS...]
+       ./scripts/remote.sh data PATH
+       ./scripts/remote.sh pull RUN [--all]
+       ./scripts/remote.sh log RUN' >&2
     exit 2
 }
 
@@ -35,12 +35,16 @@ launch() {
     printf -v logfile '%q' "$run/train.log"
     remote "$run" tmux -L dexmani_policy new-session -d -s "$session" -c "$REPO" \
         bash -c "exec $command $redirect $logfile 2>&1"
-    printf 'Host: %s\nGPU: %s\nRun: %s\nSession: %s\n' "$HOST" "$GPU" "$run" "$session"
+    printf 'HOST=%q\nGPU=%q\nRUN=%q\nSESSION=%q\n' "$HOST" "$GPU" "$run" "$session"
 }
 
 train() {
     [[ $# -ge 2 && -n $2 ]] || usage
     local policy=$1 task=$2
+    if [[ ! -f dexmani_policy/configs/${policy%.yaml}.yaml ]]; then
+        printf 'Policy config not found: %s\n' "$policy" >&2
+        exit 2
+    fi
     local name=${NAME:-$(date +%Y-%m-%d_%H-%M-%S)_gpu$GPU}
     local run="experiments/$policy/$task/$name"
     [[ /$run/ != */../* ]] || usage
@@ -68,7 +72,7 @@ case "$cmd" in
     data)
         [[ $# == 0 && -d $path ]] || usage
         remote . mkdir -p -- "$path"
-        rsync -as --modify-window=-1 --info=progress2 -- "./$path/" "$HOST:$REPO/$path/"
+        rsync -as --modify-window=-1 --partial-dir=.rsync-partial --info=progress2 -- "./$path/" "$HOST:$REPO/$path/"
         ;;
     pull)
         if (( $# == 0 )); then
@@ -80,7 +84,7 @@ case "$cmd" in
             usage
         fi
         mkdir -p -- "$path"
-        rsync -as --modify-window=-1 --info=progress2 "${filters[@]}" -- "$HOST:$REPO/$path/" "./$path/"
+        rsync -as --modify-window=-1 --partial-dir=.rsync-partial --info=progress2 "${filters[@]}" -- "$HOST:$REPO/$path/" "./$path/"
         ;;
     log)
         (( $# == 0 )) || usage

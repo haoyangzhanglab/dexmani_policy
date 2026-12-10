@@ -43,11 +43,11 @@ Resume 恢复中断实验的生效配置、模型、EMA、Normalizer、Optimizer
 python -m dexmani_policy.training.resume --run "$RUN"
 ```
 
-使用远程 GPU 时，先按需上传示教和权重。此后每次 `train` 都会同步本地源码并启动后台训练。[SSH 部署、续训与结果回传](SSH服务器训练部署.md)
+使用远程 GPU 时，先按需上传示教和权重。`train` 同步本地源码并启动后台训练。将启动输出的变量赋值粘贴到 Bash，即可用 `"$RUN"` 查看日志或回传结果。[SSH 部署、续训与结果回传](SSH服务器训练部署.md)
 
 ```bash
-bash scripts/remote.sh data robot_data/dexmani_sim/pick_apple_messy.zarr
-GPU=2 bash scripts/remote.sh train hand_query pick_apple_messy
+./scripts/remote.sh data robot_data/dexmani_sim/pick_apple_messy.zarr
+GPU=2 ./scripts/remote.sh train hand_query pick_apple_messy
 ```
 
 ### 闭环评测与回放
@@ -89,7 +89,6 @@ Replay 重建场景并执行记录的动作，报告实际终止和成功结果�
 | [dp3](dexmani_policy/configs/dp3.yaml) | 用 XYZ 点云和机器人状态作为条件，通过扩散模型生成动作序列。 | [3D Diffusion Policy](https://arxiv.org/abs/2403.03954) | [YanjieZe/3D-Diffusion-Policy](https://github.com/YanjieZe/3D-Diffusion-Policy) |
 | [flowmatch](dexmani_policy/configs/flowmatch.yaml) | 本仓库的流匹配基线，融合 RGB 与点云特征。`agent.factorized=true` 时采用 DeCAL 的手臂与手部动作分解。 | [Flow Matching（基础方法）](https://arxiv.org/abs/2210.02747) · [DeCAL（动作分解）](https://arxiv.org/abs/2609.09119) | [flow_matching（方法库）](https://github.com/facebookresearch/flow_matching) · [DeCAL（动作分解）](https://github.com/AureleoPKU/DeCAL) |
 | [maniflow](dexmani_policy/configs/maniflow.yaml) | 结合流匹配与一致性训练生成动作。 | [ManiFlow](https://arxiv.org/abs/2509.01819) | [geyan21/ManiFlow_Policy](https://github.com/geyan21/ManiFlow_Policy) |
-| [r3d](dexmani_policy/configs/r3d.yaml) | 用预训练的 Uni3D 编码场景点云。`agent.use_aux_ee=true` 启用末端姿态辅助预测。 | [R3D](https://arxiv.org/abs/2604.15281) | [Wushr-Lance/R3D-Policy](https://github.com/Wushr-Lance/R3D-Policy) |
 | [sat](dexmani_policy/configs/sat.yaml) | 融合 RGB、点云和关节状态，用 Rectified Flow 预测 xArm7 与 XHand 的关节动作。 | [Structural Action Transformer](https://arxiv.org/abs/2603.03960) | [XiaohanLei/SAT](https://github.com/XiaohanLei/SAT) |
 | [dqrise](dexmani_policy/configs/dqrise.yaml) | 预测 7 维手臂动作和一个连续的手姿排序值，推理时将排序值量化为码本中的手姿。 | [Learning Dexterous Manipulation with Quantized Hand State](https://arxiv.org/abs/2509.17450) | [rise-policy/DQ-RISE](https://github.com/rise-policy/DQ-RISE) |
 | [cordvip](dexmani_policy/configs/cordvip.yaml) | 通过手与物体的接触和协调关系预训练观测编码器。 | [CordViP](https://arxiv.org/abs/2502.08449) | [xuanxuanzzzii/cordvip](https://github.com/xuanxuanzzzii/cordvip) |

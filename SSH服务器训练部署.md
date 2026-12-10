@@ -54,58 +54,56 @@ rsync -azs --exclude=__pycache__/ dexmani_policy pyproject.toml requirements.txt
 
 ## 日常使用
 
-以下命令在**本地仓库根目录**运行。
+以下命令在**本地仓库根目录**运行。上传数据或回传 checkpoint 中断后，重新执行相同的 `data` 或 `pull` 命令即可复用已传输的部分文件内容。
 
 ### 上传示教和预训练权重
 
 `data` 将指定目录的内容增量上传到服务器相同的项目相对路径。按实验需要选择单个 Zarr、整个数据目录或权重目录。远端独有的文件会保留，重新生成的 Zarr 如有结构变化，先手动清理对应的远端旧数据。[数据与预训练权重](data/README.md)
 
 ```bash
-bash scripts/remote.sh data robot_data/dexmani_sim/pick_apple_messy.zarr
-bash scripts/remote.sh data robot_data/dexjoco
-bash scripts/remote.sh data data/pretrained
+./scripts/remote.sh data robot_data/dexmani_sim/pick_apple_messy.zarr
+./scripts/remote.sh data robot_data/dexjoco
+./scripts/remote.sh data data/pretrained
 ```
 
 ### 新训练
 
-`train POLICY TASK` 先增量镜像本地 `dexmani_policy/`（含未提交修改），再从远端项目根目录启动后台 tmux 会话。常规实验共用这份源码。默认使用物理 GPU 0，可通过 `GPU` 切换，训练进程内始终使用 `cuda:0`。
+`train POLICY TASK` 确认本地策略配置存在后，增量镜像 `dexmani_policy/`（含未提交修改），再从远端项目根目录启动后台 tmux 会话。常规实验共用这份源码。默认使用物理 GPU 0，可通过 `GPU` 切换，训练进程内始终使用 `cuda:0`。
 
 ```bash
-GPU=2 bash scripts/remote.sh train hand_query pick_apple_messy
+GPU=2 ./scripts/remote.sh train hand_query pick_apple_messy
 ```
 
-策略、数据与优化参数逐项传给 Hydra。任务由位置参数 `TASK` 指定，GPU 由 `GPU` 选择，日志和 checkpoint 共用启动时打印的 `Run` 目录。默认路径为 `experiments/<policy>/<task>/<时间戳>_gpu<GPU>/`。用 `NAME` 可指定新的实验目录名，重名会在写入日志前报错。
+策略、数据与优化参数逐项传给 Hydra。任务由位置参数 `TASK` 指定，GPU 由 `GPU` 选择，日志和 checkpoint 共用启动时打印的 `RUN` 目录。默认路径为 `experiments/<policy>/<task>/<时间戳>_gpu<GPU>/`。用 `NAME` 可指定新的实验目录名，重名会在写入日志前报错。
 
 ```bash
-NAME=foresight_weight005_seed42 GPU=2 bash scripts/remote.sh train \
+NAME=foresight_weight005_seed42 GPU=2 ./scripts/remote.sh train \
     hand_query_foresight pick_apple_messy \
     training.seed=42 agent.foresight_loss_weight=0.05 dataloader.batch_size=64
 ```
 
-DexJoCo 实验使用对应的任务名和现有配方，例如 `GPU=1 bash scripts/remote.sh train dp3 water_plant +eval=dexjoco_env`。
+DexJoCo 实验使用对应的任务名和现有配方，例如 `GPU=1 ./scripts/remote.sh train dp3 water_plant +eval=dexjoco_env`。
 
 ### 查看日志、停止和续训
 
-记下启动时打印的 `Run` 和 `Session`。例如上面的命名实验可以这样跟踪日志。按 Ctrl-C 退出查看，关闭 SSH 后训练也会继续。
+将 `train` 或 `resume` 输出的 `HOST`、`GPU`、`RUN`、`SESSION` 四行赋值直接粘贴到 Bash 执行，即可用以下命令跟踪日志。按 Ctrl-C 退出查看，关闭 SSH 后训练也会继续。
 
 ```bash
-RUN=experiments/hand_query_foresight/pick_apple_messy/foresight_weight005_seed42
-SESSION=hand_query_foresight_pick_apple_messy_foresight_weight005_seed42
-bash scripts/remote.sh log "$RUN"
+./scripts/remote.sh log "$RUN"
 ```
 
 查看 GPU、列出会话或请求停止训练，使用原生命令。
 
 ```bash
-ssh dexserver nvidia-smi
-ssh dexserver 'tmux -L dexmani_policy ls'
-ssh dexserver "tmux -L dexmani_policy send-keys -t '=$SESSION:' C-c"
+ssh "$HOST" nvidia-smi
+ssh "$HOST" 'tmux -L dexmani_policy ls'
+ssh "$HOST" "tmux -L dexmani_policy send-keys -t '=$SESSION:' C-c"
 ```
 
 训练循环收到 Ctrl-C 后会在更新边界保存 checkpoint。待日志显示已保存且训练退出后，可在原目录续训。`resume` 使用服务器当前源码和原有 `checkpoints/latest.pt`，输出追加到同一个 `train.log`。如需延长训练，在命令末尾加 `--total-steps 150000`。
 
 ```bash
-GPU=2 bash scripts/remote.sh resume "$RUN"
+GPU="$GPU" ./scripts/remote.sh resume "$RUN"
 ```
 
 ### 回传结果与本地评测
@@ -113,8 +111,8 @@ GPU=2 bash scripts/remote.sh resume "$RUN"
 训练结束或停止后，默认取回 `config.yaml`、`metrics.jsonl`、`train.log` 和可独立加载的 `checkpoints/latest.pt`，随后可直接运行闭环评测。[闭环评测与回放](README.md#闭环评测与回放)
 
 ```bash
-bash scripts/remote.sh pull "$RUN"
+./scripts/remote.sh pull "$RUN"
 python -m dexmani_policy.evaluate "$RUN"
 ```
 
-需要历史 checkpoint、W&B 日志或远端评测产物时，使用 `bash scripts/remote.sh pull "$RUN" --all`。完整回传保留 `latest.pt` 的相对软链接，跳过原子写入临时文件。两种模式都增量写入本地同一路径，保留本地独有的评测结果、视频和回放。
+需要历史 checkpoint、W&B 日志或远端评测产物时，使用 `./scripts/remote.sh pull "$RUN" --all`。完整回传保留 `latest.pt` 的相对软链接，跳过原子写入临时文件。两种模式都增量写入本地同一路径，保留本地独有的评测结果、视频和回放。

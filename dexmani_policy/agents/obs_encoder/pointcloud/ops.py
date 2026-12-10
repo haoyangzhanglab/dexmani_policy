@@ -69,24 +69,15 @@ def sample_point_patches(
     group_size: int,
     fps_random_config: dict | None = None,
     training: bool = True,
-    *,
-    torch_knn: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return FPS centers and kNN member indices."""
     required = max(num_patches, group_size)
     if xyz.shape[1] < required:
         raise InvalidObservationError(f"Point patch sampling requires at least {required} points, got {xyz.shape[1]}")
+    from pytorch3d.ops import knn_points
+
     centers = farthest_point_sample(
         xyz, num_patches, training=training, **(fps_random_config or {}),
     )
-    if torch_knn:
-        distances = torch.cdist(centers, xyz)
-        if group_size == 1:
-            neighbors = distances.min(dim=2, keepdim=True).indices
-        else:
-            neighbors = distances.topk(group_size, dim=2, largest=False, sorted=False).indices
-    else:
-        from pytorch3d.ops import knn_points
-
-        neighbors = knn_points(p1=centers, p2=xyz, K=group_size, return_sorted=False).idx
+    neighbors = knn_points(p1=centers, p2=xyz, K=group_size, return_sorted=False).idx
     return centers, neighbors

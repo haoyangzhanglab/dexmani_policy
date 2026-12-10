@@ -49,7 +49,6 @@ class Diffusion(nn.Module):
         self,
         cond: torch.Tensor,
         actions: torch.Tensor,
-        dim_groups: dict[str, tuple[int, int, float]] | None = None,
         *,
         log_metrics: bool = True,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
@@ -82,22 +81,8 @@ class Diffusion(nn.Module):
         else:
             target = (alpha * noise - sigma * actions).to(actions.dtype)
 
-        loss_dict = {}
-        # Each group retains its own mean before applying its explicit weight.
-        if dim_groups is not None:
-            group_losses = []
-            for name, (start, end, weight) in dim_groups.items():
-                group_loss = F.mse_loss(pred[..., start:end].float(), target[..., start:end].float())
-                if log_metrics:
-                    loss_dict[f"loss_{name}"] = group_loss.detach()
-                group_losses.append(group_loss * weight)
-            loss = torch.stack(group_losses).sum()
-        else:
-            loss = F.mse_loss(pred.float(), target.float())
-
-        if log_metrics:
-            loss_dict["loss"] = loss.detach()
-        return loss, loss_dict
+        loss = F.mse_loss(pred.float(), target.float())
+        return loss, {"loss": loss.detach()} if log_metrics else {}
 
     @torch.no_grad()
     def predict_action(

@@ -23,10 +23,7 @@ class DQRISE(Policy):
         from omegaconf import open_dict
 
         from dexmani_policy.training.data import fit_observation_normalizer
-        from dexmani_policy.training.initialization import (
-            configure_normalizer,
-            create_policy,
-        )
+        from dexmani_policy.training.initialization import create_policy
 
         source = cfg.initialization.codebook
         if source is None:
@@ -41,7 +38,7 @@ class DQRISE(Policy):
             cfg.agent.num_codes = poses.shape[0]
         model = create_policy(cfg)
         model.hand_codebook.hand_prototypes.copy_(poses)
-        configure_normalizer(model, cfg, dataset, field_dims)
+        model.configure_normalizer(field_dims, cfg.normalization)
         normalizer = model.normalizer
         fit_observation_normalizer(dataset, normalizer, cfg.normalization)
         chunks = dataset.iter_normalization_data("action")

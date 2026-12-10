@@ -76,7 +76,10 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         self.pad_after = pad_after
 
         self.sensor_modalities = sensor_modalities
-        self.consumed_fields = self._build_fields()
+        self.consumed_fields = {
+            key: slice(0, pc_dim) if pc_dim is not None and key in POINT_CLOUD_FIELDS else None
+            for key in (*sensor_modalities, action_key)
+        }
         self.episode_store = EpisodeStore(zarr_path, keys=self.consumed_fields, pc_dim=pc_dim)
         self.build_augmentors(augmentation_cfg)
 
@@ -96,16 +99,6 @@ class DemonstrationDataset(torch.utils.data.Dataset):
             "rgb" in self.sensor_modalities
             and (self.rgb_random_crop_size is not None or self.rgb_color_aug is not None)
         )
-
-    def _build_fields(self) -> dict[str, slice | None]:
-        return {
-            key: slice(0, self.pc_dim) if self.pc_dim is not None and key in POINT_CLOUD_FIELDS else None
-            for key in (*self.sensor_modalities, self.action_key)
-        }
-
-    @property
-    def action_dim(self):
-        return self.episode_store[self.action_key].shape[-1]
 
     @property
     def action_start_index(self):

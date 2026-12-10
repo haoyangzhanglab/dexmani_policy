@@ -6,10 +6,7 @@ from torch import nn
 from dexmani_policy.common.config import FIXED_OBSERVATION_SHAPES
 
 
-def normalization_feature_shapes(dims, spec, *, required_identity_fields=(), required_limits_fields=()):
-    for key in required_limits_fields:
-        if spec.get(key) != "limits":
-            raise ValueError(f"normalization.{key} must use limits")
+def normalization_feature_shapes(dims, spec, *, required_identity_fields=()):
     shapes = {}
     identity_fields = {"rgb", *required_identity_fields}
     for key, width in dims.items():

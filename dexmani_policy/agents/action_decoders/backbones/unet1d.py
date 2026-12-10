@@ -1,8 +1,10 @@
 """Conditional temporal UNet with FiLM action denoising."""
 
+from itertools import pairwise
+
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
+from torch import nn
 
 from .modules import TimestepMLP, batch_timesteps
 
@@ -90,15 +92,15 @@ class ConditionalUNet1D(nn.Module):
             pos_emb_dim=diffusion_step_embed_dim, output_dim=diffusion_step_embed_dim
         )
         cond_dim = diffusion_step_embed_dim + context_dim
-        block_kwargs = dict(
-            cond_dim=cond_dim,
-            kernel_size=kernel_size,
-            n_groups=n_groups,
-            cond_predict_scale=cond_predict_scale,
-        )
+        block_kwargs = {
+            "cond_dim": cond_dim,
+            "kernel_size": kernel_size,
+            "n_groups": n_groups,
+            "cond_predict_scale": cond_predict_scale,
+        }
 
         all_dims = [input_dim] + list(down_dims)
-        in_out = list(zip(all_dims[:-1], all_dims[1:]))
+        in_out = list(pairwise(all_dims))
 
         mid_dim = all_dims[-1]
         self.mid_modules = nn.ModuleList(
@@ -138,7 +140,7 @@ class ConditionalUNet1D(nn.Module):
         )
 
     def forward(
-        self, x: torch.Tensor, timestep: torch.Tensor | float | int, context: torch.Tensor
+        self, x: torch.Tensor, timestep: torch.Tensor | float, context: torch.Tensor
     ) -> torch.Tensor:
         x = x.transpose(1, 2)
 

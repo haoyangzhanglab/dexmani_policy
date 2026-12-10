@@ -65,7 +65,7 @@ def load_policy(path, *, weights=None, inference_steps=None, device="cuda:0", se
         n_obs_steps=agent.n_obs_steps,
         n_action_steps=agent.n_action_steps,
         future_steps=agent.future_steps,
-        control_action_dim=agent.control_action_dim,
+        control_action_dim=agent.action_dim,
         action_mode={"action": "joint", "action_ee": "eef", "action_rotvec": "eef_rotvec"}[cfg["action_key"]],
         rgb_preprocessing=rgb_preprocessing_kwargs(cfg["dataset"]) if "rgb" in fields else {},
         supports_rtc=agent.supports_rtc,
@@ -171,7 +171,7 @@ def prepare_observations(observation, *, normalization_dims, n_obs_steps, rgb_pr
 
 
 def predict_actions(agent, observation, *, rgb_preprocessing, generator=None, **kwargs):
-    """返回完整未来物理动作窗口，模型负责辅助维度裁剪及反归一化。"""
+    """返回由策略解码并反归一化的完整未来动作窗口。"""
     import torch
 
     device = next(agent.parameters()).device
@@ -182,7 +182,7 @@ def predict_actions(agent, observation, *, rgb_preprocessing, generator=None, **
     with torch.inference_mode(), torch.autocast(device_type=device.type, enabled=False):
         result = agent.predict_action(observations, generator=generator, **kwargs)
     prediction = result["future_actions"]
-    expected = (1, agent.future_steps, agent.control_action_dim)
+    expected = (1, agent.future_steps, agent.action_dim)
     if tuple(prediction.shape) != expected:
         raise ValueError(f"Physical policy prediction requires shape {expected}, got {tuple(prediction.shape)}")
     actions = prediction[0].to(device="cpu", dtype=torch.float32).contiguous().numpy()
