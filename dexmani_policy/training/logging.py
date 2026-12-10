@@ -1,6 +1,5 @@
 import json
 import os
-import uuid
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -18,8 +17,7 @@ class ExperimentLogger:
         self.output_dir = Path(workspace.output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         with ExitStack() as resources:
-            self.metrics_file = (self.output_dir / "metrics.jsonl").open("a+b")
-            resources.enter_context(cleanup_on_exit(self.metrics_file.close))
+            self.metrics_file = resources.enter_context((self.output_dir / "metrics.jsonl").open("a+b"))
             if resume_step is not None:
                 self.metrics_file.seek(0)
                 while line := self.metrics_file.readline():
@@ -33,9 +31,8 @@ class ExperimentLogger:
                 os.environ.setdefault("WANDB_SILENT", "true")
                 import wandb
 
-                # Continuation creates a new logging run, including repeated sweep names.
                 self.wandb_run = wandb.init(
-                    dir=str(self.output_dir), id=uuid.uuid4().hex, resume="never",
+                    dir=str(self.output_dir),
                     settings=wandb.Settings(disable_git=True), **wandb_cfg,
                 )
                 resources.enter_context(cleanup_on_exit(self.wandb_run.finish))

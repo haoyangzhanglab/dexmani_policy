@@ -19,8 +19,7 @@ from dexmani_policy.agents.obs_encoder.pointcloud.point_transformer import (
     PointTransformerEncoder,
 )
 from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
-from dexmani_policy.agents.policies.base import parameter_groups
-from dexmani_policy.agents.policies.diffusion import DiffusionPolicy
+from dexmani_policy.agents.policies.base import Policy, parameter_groups
 from dexmani_policy.common.config import TACTILE_FEATURE_SHAPES
 
 
@@ -52,13 +51,6 @@ class AdapTacEncoder(nn.Module):
         )
         self.state_encoder = StateEncoder(19, state_out_dim)
 
-    @property
-    def effective_config(self) -> dict:
-        return {
-            "pc_encoder_config": self.pc_encoder.effective_config,
-            "fps_random_config": self.pc_encoder.fps_random_config,
-        }
-
     def forward(self, obs: dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         pc = preprocess_point_cloud(
             obs["point_cloud"],
@@ -75,7 +67,7 @@ class AdapTacEncoder(nn.Module):
         return visual, tactile, state
 
 
-class AdapTac(DiffusionPolicy):
+class AdapTac(Policy):
     required_identity_fields = frozenset({"point_cloud"})
     supports_rtc = True
     supported_action_keys = ("action",)
@@ -166,15 +158,11 @@ class AdapTac(DiffusionPolicy):
         )
         self.force_loss_weight = force_loss_weight
 
-    @property
-    def inference_metadata(self) -> dict:
-        return {"force_inference_steps": self.force_predictor.num_inference_steps}
-
-    def configure_normalizer(self, feature_dims, feature_shapes) -> None:
+    def configure_normalizer(self, feature_dims, modes) -> None:
         fields = TACTILE_FEATURE_SHAPES.keys() & feature_dims.keys()
         if fields != {self.force_key}:
             raise ValueError(f"AdapTac requires tactile input {self.force_key!r}, got {sorted(fields)}")
-        super().configure_normalizer(feature_dims, feature_shapes)
+        super().configure_normalizer(feature_dims, modes)
 
     def _encode_force_inputs(
         self, obs_dict: dict,

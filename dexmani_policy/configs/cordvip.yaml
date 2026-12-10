@@ -40,5 +40,3 @@ optimizer:
 training:
   use_compile: false
   max_grad_norm: 0
-eval:
-  inference_steps: ${agent.num_inference_steps}

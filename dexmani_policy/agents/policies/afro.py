@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from dexmani_policy.agents.action_decoders.backbones.unet1d import ConditionalUNet1D
 from dexmani_policy.agents.action_decoders.diffusion import Diffusion
-from dexmani_policy.agents.policies.diffusion import DiffusionPolicy
+from dexmani_policy.agents.policies.base import Policy
 from dexmani_policy.agents.policies.dp3 import DP3Encoder
 
 
-class AFRO(DiffusionPolicy):
+class AFRO(Policy):
     supports_rtc = True
     supported_action_keys = ("action",)
 

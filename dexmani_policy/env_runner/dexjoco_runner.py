@@ -9,8 +9,6 @@ from dexmani_policy.evaluation.artifact import DEXJOCO_RNG_NAMES
 
 class DexJoCoRunner(EpisodeRunner):
     simulator = "dexjoco"
-    replay_action_space = "rotvec"
-    env_rebuild_interval = 0
 
     def __init__(self, *args, data_processing, env_rebuild_interval=0, **kwargs):
         super().__init__(*args, **kwargs)
@@ -27,7 +25,7 @@ class DexJoCoRunner(EpisodeRunner):
         set_seed(eval_seed)
         env = DexJoCoEnv(
             self.task_name, sensor_modalities=self.sensor_modalities,
-            action_format=self.replay_action_space, seed=eval_seed,
+            action_format="rotvec", seed=eval_seed,
             record_video=video, **self.env_kwargs,
         )
         with cleanup_on_exit(env.close):
@@ -51,4 +49,3 @@ class DexJoCoRunner(EpisodeRunner):
         if processing != self.data_processing:
             raise ValueError(f"DexJoCo observation mismatch: checkpoint={self.data_processing}, environment={processing}")
         super()._validate_env(env)
-        self.camera = env.camera

@@ -38,5 +38,3 @@ optimizer:
   obs_weight_decay: 1.0e-6
 training:
   use_compile: false
-eval:
-  inference_steps: ${agent.num_inference_steps}

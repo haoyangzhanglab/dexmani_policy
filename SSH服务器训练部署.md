@@ -4,7 +4,7 @@
 
 ## 1. 连接服务器，确定路径
 
-本地需要 SSH 和 rsync，并能访问跳板机。训练服务器需要 Bash、rsync、tmux、GPU 和已安装训练依赖的 Python 环境。[训练依赖](README.md#安装与数据准备)
+本地需要 SSH 和 rsync，并能访问跳板机。训练服务器需要 Bash、rsync 3.1.3 或更新版本、tmux、GPU 和已安装训练依赖的 Python 环境。[训练依赖](README.md#安装与数据准备)
 
 当前工作站已配置两跳公钥登录，运行 `ssh dexserver` 即可以 `zjuri` 身份进入训练服务器。SSH、rsync 和远程训练脚本都使用 `dexserver`，由本机通过 `dexjump` 建立连接。
 
@@ -53,9 +53,10 @@ ssh "$HOST" 'id -un && hostname'
 
 ## 2. 同步源码和训练数据
 
-使用 rsync 更新固定项目目录中的源码。训练还在使用该目录时，等训练结束再更新。并行运行不同代码时，可以手动使用不同的项目目录。
+使用 rsync 更新固定项目目录中的源码。脚本只在 `dexmani_policy/`、`scripts/` 和 `tests/` 内删除远端残留源码，并保护数据、实验产物和远端符号链接。先用 `--dry-run` 通过 SSH 只读检查接收端，预览变更和 `*deleting` 条目。等使用该项目目录的训练退出后再同步。
 
 ```bash
+bash scripts/remote/sync_code.sh --dry-run "$HOST" "$REPO"
 bash scripts/remote/sync_code.sh "$HOST" "$REPO"
 ```
 
@@ -70,7 +71,7 @@ bash scripts/remote/sync_data.sh --host "$HOST" --local "$DEMO" --remote "$DATA_
 
 ## 3. 启动训练并查看日志
 
-每次新实验使用新的 `RUN`。脚本在远端项目目录启动 tmux 会话，训练配置、指标和 checkpoint 均写入 `--run` 指定的目录。示例选择远端 GPU 0，`--` 之后是策略配方和 Hydra 参数。
+每次新实验使用新的 `RUN`，同一实验目录同时只运行一个训练进程。脚本在远端项目目录启动 tmux 会话，训练配置、指标和 checkpoint 均写入 `--run` 指定的目录。示例选择远端 GPU 0，`--` 之后是策略配方和 Hydra 参数。
 
 ```bash
 SEED=42
@@ -82,6 +83,8 @@ bash scripts/remote/train_remote.sh "${REMOTE[@]}" -- dp3 \
     task_name="$TASK" zarr_path="$DATA_ROOT/$DEMO" training.seed="$SEED"
 ```
 
+Warm Start 使用新的 `RUN`，在策略配方后加 `initialization.policy=/absolute/path/to/checkpoint.pt`，从已有模型与 Normalizer 开始新的训练。
+
 在 `--` 前加 `--dry-run` 可离线预览启动命令。交互式终端加 `--fg` 可通过 SSH 在前台运行，按 Ctrl-C 请求保存 checkpoint 并退出。后台启动后，记下脚本打印的 `Run` 和 `Session`。按 Ctrl-C 可结束日志查看，训练继续在后台运行。
 
 ```bash
@@ -91,7 +94,7 @@ ssh "$HOST" "tail -F -- '$REPO/logs/$SESSION.log'"
 
 ## 4. 停止、续训与取回结果
 
-需要中断训练时，向训练会话发送一次 Ctrl-C。等日志显示 checkpoint 已保存、训练进程已退出后，再续训或取回结果。
+主策略默认每 20,000 个 optimizer updates 保存一次，可用 `training.save_interval_steps` 调整。正常结束或收到中断信号时也保存，并更新 `checkpoints/latest.pt`。需要中断时，向训练会话发送一次 Ctrl-C，等日志显示 checkpoint 已保存且进程退出后再续训或取回结果。
 
 ```bash
 ssh "$HOST" "tmux -L dexmani_policy send-keys -t '=$SESSION:' C-c"

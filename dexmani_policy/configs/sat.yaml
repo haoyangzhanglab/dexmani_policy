@@ -83,6 +83,3 @@ training:
   lr_warmup_steps: 500
   use_ema: true
   use_compile: true
-
-eval:
-  inference_steps: ${agent.num_inference_steps}

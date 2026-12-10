@@ -9,7 +9,7 @@ from dexmani_policy.agents.action_decoders.backbones.unet1d import ConditionalUN
 from dexmani_policy.agents.action_decoders.diffusion import Diffusion
 from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
 from dexmani_policy.agents.obs_encoder.rgb.build import build_rgb_encoder
-from dexmani_policy.agents.policies.diffusion import DiffusionPolicy
+from dexmani_policy.agents.policies.base import Policy
 
 if TYPE_CHECKING:
     from dexmani_policy.agents.obs_encoder.rgb.resnet import ResNetEncoder
@@ -36,12 +36,6 @@ class DPEncoder(nn.Module):
         self.n_obs_steps = n_obs_steps
         self.out_dim = n_obs_steps * (self.rgb_encoder.out_dim + self.state_encoder.out_dim)
 
-    @property
-    def effective_config(self):
-        return {"rgb_backbone_config": {
-            **self.rgb_encoder.effective_config, **self.image_processor.config,
-        }}
-
     def forward(self, obs: dict) -> torch.Tensor:
         rgb = self.image_processor.process_images(obs["rgb"])
 
@@ -55,7 +49,7 @@ class DPEncoder(nn.Module):
         return features.unflatten(0, (-1, self.n_obs_steps)).flatten(1)
 
 
-class DP(DiffusionPolicy):
+class DP(Policy):
     supports_rtc = True
     supported_action_keys = ("action", "action_ee", "action_rotvec")
 

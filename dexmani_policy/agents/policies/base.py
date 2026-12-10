@@ -13,7 +13,7 @@ from dexmani_policy.common.config import (
     validate_action_window,
     validate_point_cloud,
 )
-from dexmani_policy.common.normalizer import LinearNormalizer
+from dexmani_policy.common.normalizer import LinearNormalizer, normalization_feature_shapes
 from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
 
 
@@ -55,15 +55,6 @@ class Policy(nn.Module):
     supported_action_keys: tuple[str, ...] = ("action", "action_ee")
     supports_rtc: bool = False
 
-    @staticmethod
-    def validate_inference_steps(steps: int, agent_config: dict) -> int:
-        """Validate a checkpoint's sampling budget before constructing the model."""
-        return positive_int(steps, "inference_steps")
-
-    @property
-    def inference_metadata(self) -> dict:
-        return {}
-
     @classmethod
     def build_for_training(cls, cfg, dataset, field_dims):
         """Build and initialize on CPU before the trainer binds optimizer/EMA parameters."""
@@ -103,13 +94,6 @@ class Policy(nn.Module):
         self.normalization_dims: dict[str, int] = {}
 
     @property
-    def effective_config(self) -> dict:
-        return {
-            **getattr(self.obs_encoder, "effective_config", {}),
-            **getattr(self.action_decoder, "effective_config", {}),
-        }
-
-    @property
     def action_start_index(self) -> int:
         return self.n_obs_steps - 1
 
@@ -117,7 +101,11 @@ class Policy(nn.Module):
     def future_steps(self) -> int:
         return self.horizon - self.action_start_index
 
-    def configure_normalizer(self, feature_dims, feature_shapes) -> None:
+    def configure_normalizer(self, feature_dims, modes) -> None:
+        feature_shapes = normalization_feature_shapes(
+            feature_dims, modes, required_identity_fields=self.required_identity_fields,
+            required_limits_fields=self.required_limits_fields,
+        )
         self.normalization_dims = dict(feature_dims)
         self.normalizer = LinearNormalizer(feature_shapes)
 

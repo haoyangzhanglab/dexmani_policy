@@ -98,6 +98,3 @@ training:
   lr_min_ratio: 0.005
   lr_warmup_steps: 5000
   use_compile: true
-
-eval:
-  inference_steps: ${agent.num_inference_steps}

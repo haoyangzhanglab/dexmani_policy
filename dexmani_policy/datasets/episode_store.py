@@ -154,8 +154,5 @@ class EpisodeStore:
             if episode_mask is None or episode_mask[index]
         }
 
-    def keys(self):
-        return self.data.keys()
-
     def __getitem__(self, key):
         return self.data[key]

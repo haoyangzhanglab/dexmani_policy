@@ -4,7 +4,6 @@ from math import isfinite, prod
 import hydra
 import numpy as np
 import torch
-from omegaconf import open_dict
 from torch.utils.data import DataLoader, Sampler
 
 from dexmani_policy.common.config import (
@@ -17,18 +16,10 @@ from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
 from dexmani_policy.datasets.demonstration import DemonstrationDataset
 
 
-def record_training_data(cfg, store, train, val, *, dexjoco=False):
+def record_dataset_path(cfg, store):
     if store.attrs["task_name"] != cfg.task_name:
         raise ValueError(f"Dataset task mismatch: dataset={store.attrs['task_name']}, config={cfg.task_name}")
-    record: dict[str, list | str] = {
-        "train_source_episodes": sorted(store.source_groups(train)),
-        "val_source_episodes": sorted(store.source_groups(val)),
-    }
-    if dexjoco:
-        record["train_group"] = "rand_full" if store.attrs["randomize"] else "rand_obj"
-    with open_dict(cfg):
-        cfg.zarr_path = store.path
-        cfg.training_data = record
+    cfg.zarr_path = store.path
 
 
 def fit_observation_normalizer(
@@ -90,9 +81,17 @@ def fit_action_normalizer(
 
 
 def build_dataset(cfg):
+    options = {}
+    if "pc_dim" in cfg.agent:
+        options["pc_dim"] = cfg.agent.pc_dim
+    if "foresight_enabled" in cfg.agent:
+        options.update(future_horizon=cfg.n_action_steps, foresight_enabled=cfg.agent.foresight_enabled)
+    if "use_aux_ee" in cfg:
+        options["use_aux_ee"] = cfg.use_aux_ee
     dataset = hydra.utils.instantiate(
-        cfg.dataset, zarr_path=cfg.zarr_path, pad_before=cfg.n_obs_steps - 1,
-        pad_after=cfg.n_action_steps - 1, _convert_="all",
+        cfg.dataset, zarr_path=cfg.zarr_path, action_key=cfg.action_key, horizon=cfg.horizon,
+        obs_horizon=cfg.n_obs_steps, pad_before=cfg.n_obs_steps - 1,
+        pad_after=cfg.n_action_steps - 1, _convert_="all", **options,
     )
     buffer = dataset.episode_store
     action_space = "eef_rotvec" if dataset.action_key == "action_rotvec" else "joint"
@@ -187,13 +186,9 @@ def epoch_batch_groups(loader, step, updates_per_epoch, accumulation):
     return epoch, (min(accumulation, remaining - i) for i in range(0, remaining, accumulation))
 
 
-def record_data_processing(cfg, dataset, *, dexjoco=False):
-    """记录实际读取字段的处理参数。"""
+def dataset_observation_processing(dataset, *, dexjoco=False):
+    attrs = dataset.episode_store.attrs
     if dexjoco:
-        metadata = dexjoco_observation_processing(dataset.episode_store.attrs["data_processing"], dataset.sensor_modalities)
-    else:
-        processing = dataset.episode_store.attrs.get("data_processing") or {}
-        fields = dataset.episode_store.keys()
-        metadata = {key: value for key, value in processing.items() if key in fields}
-    with open_dict(cfg):
-        cfg.data_processing = metadata or None
+        return dexjoco_observation_processing(attrs["data_processing"], dataset.sensor_modalities)
+    processing = attrs.get("data_processing") or {}
+    return {key: processing[key] for key in dataset.consumed_fields if key in processing} or None

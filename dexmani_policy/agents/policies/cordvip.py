@@ -8,8 +8,7 @@ from dexmani_policy.agents.action_decoders.diffusion import Diffusion
 from dexmani_policy.agents.obs_encoder.interaction.correspondence import (
     ContactCoordinationEncoder,
 )
-from dexmani_policy.agents.policies.base import module_parameter_group
-from dexmani_policy.agents.policies.diffusion import DiffusionPolicy
+from dexmani_policy.agents.policies.base import Policy, module_parameter_group
 
 
 class CordViPEncoder(nn.Module):
@@ -30,7 +29,7 @@ class CordViPEncoder(nn.Module):
         return torch.cat(self.interaction_encoder(sequence), dim=-1).flatten(1)
 
 
-class CordViP(DiffusionPolicy):
+class CordViP(Policy):
     supports_rtc = True
     supported_action_keys = ("action",)
 

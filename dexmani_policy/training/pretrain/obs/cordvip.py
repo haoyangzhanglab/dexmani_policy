@@ -90,13 +90,13 @@ class CordViP(nn.Module):
 
 
 def main(argv=None):
-    from dexmani_policy.training.pretrain.obs.common import open_run, train
+    from dexmani_policy.training.pretrain.obs.common import load_run, train
 
-    with open_run("cordvip", argv) as (cfg, checkpoint, max_updates):
-        train(
-            cfg, lambda dataset: CordViP(cfg.normalization, n_obs_steps=dataset.obs_horizon, **cfg.model),
-            checkpoint=checkpoint, max_updates=max_updates,
-        )
+    cfg, checkpoint, max_updates = load_run("cordvip", argv)
+    train(
+        cfg, lambda dataset: CordViP(cfg.normalization, n_obs_steps=dataset.obs_horizon, **cfg.model),
+        checkpoint=checkpoint, max_updates=max_updates,
+    )
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ from dexmani_policy.agents.action_decoders.flow import RectifiedFlow
 from dexmani_policy.agents.hand_prior.dexlatent import DexLatentHandPrior
 from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
 from dexmani_policy.agents.policies.base import Policy
+from dexmani_policy.common.normalizer import FieldNormalizer
 
 
 class DexLatent(Policy):
@@ -106,10 +107,10 @@ class DexLatent(Policy):
         )
         self.hand_prior = DexLatentHandPrior()
 
-    def configure_normalizer(self, feature_dims, feature_shapes) -> None:
-        super().configure_normalizer(
-            feature_dims, {**feature_shapes, "hand_latent": (self.hand_prior.hand_mean_head.out_features,)},
-        )
+    def configure_normalizer(self, feature_dims, modes) -> None:
+        super().configure_normalizer(feature_dims, modes)
+        width = self.hand_prior.hand_mean_head.out_features
+        self.normalizer.fields["hand_latent"] = FieldNormalizer(torch.ones(width), torch.zeros(width))
 
     @torch.no_grad()
     def _encode_action_parts(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

@@ -59,7 +59,7 @@ class HandStateCodebook(nn.Module):
 
 
 def load_codebook(
-    path: str | Path, *, task_name: str | None = None, training_data=None,
+    path: str | Path, *, task_name: str, train_sources, val_sources,
 ) -> tuple[HandStateCodebook, dict[str, Tensor]]:
     with np.load(Path(path).expanduser(), allow_pickle=False) as data:
         validate_codebook_export(data["codebook_export"].item())
@@ -68,22 +68,19 @@ def load_codebook(
             key: torch.from_numpy(data[f"hand_normalizer_{key}"])
             for key in ("scale", "offset")
         }
-        if task_name is not None:
-            logger = logging.getLogger(__name__)
-            prior_task = data["task_name"].item()
-            if prior_task != task_name:
-                logger.warning("Using %s VQ codebook for policy task %s", prior_task, task_name)
-            elif training_data is not None:
-                train = set(training_data["train_source_episodes"])
-                val = set(training_data["val_source_episodes"])
-                extra_fit = set(data["train_source_episodes"].tolist()) - train
-                extra_val = set(data["val_source_episodes"].tolist()) - (train | val)
-                if extra_fit or extra_val:
-                    logger.warning(
-                        "VQ training used %d sources outside policy training, "
-                        "VQ validation used %d outside policy training/validation",
-                        len(extra_fit), len(extra_val),
-                    )
+        logger = logging.getLogger(__name__)
+        prior_task = data["task_name"].item()
+        if prior_task != task_name:
+            logger.warning("Using %s VQ codebook for policy task %s", prior_task, task_name)
+        else:
+            extra_fit = set(data["train_source_episodes"].tolist()) - train_sources
+            extra_val = set(data["val_source_episodes"].tolist()) - (train_sources | val_sources)
+            if extra_fit or extra_val:
+                logger.warning(
+                    "VQ training used %d sources outside policy training, "
+                    "VQ validation used %d outside policy training/validation",
+                    len(extra_fit), len(extra_val),
+                )
     if poses.ndim != 2 or poses.shape[1] != 12:
         raise ValueError("Hand codebook requires hand_prototypes shape [K,12]")
     if any(value.is_complex() or value.dtype == torch.bool for value in (poses, *affine.values())):

@@ -8,7 +8,7 @@ from dexmani_policy.agents.action_decoders.diffusion import Diffusion
 from dexmani_policy.agents.obs_encoder.pointcloud.ops import preprocess_point_cloud
 from dexmani_policy.agents.obs_encoder.pointcloud.pointnet import MultiStagePointNet, PointNet
 from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
-from dexmani_policy.agents.policies.diffusion import DiffusionPolicy
+from dexmani_policy.agents.policies.base import Policy
 
 
 class DP3Encoder(nn.Module):
@@ -56,7 +56,7 @@ class DP3Encoder(nn.Module):
         return features.unflatten(0, (-1, self.n_obs_steps)).flatten(1)
 
 
-class DP3(DiffusionPolicy):
+class DP3(Policy):
     supports_rtc = True
     supported_action_keys = ("action", "action_ee", "action_rotvec")
 

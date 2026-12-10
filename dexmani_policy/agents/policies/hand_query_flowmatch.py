@@ -110,8 +110,6 @@ class HandQueryFlowMatch(Policy):
             n_action_steps=n_action_steps,
             action_dim=action_dim,
         )
-        self.foresight_action_embed_dim = foresight_action_embed_dim
-        self.foresight_hidden_dim = foresight_hidden_dim
         self.foresight_loss_weight = foresight_loss_weight
         self.foresight_force_loss_weight = foresight_force_loss_weight
         self.future_query_predictor = None
@@ -134,18 +132,11 @@ class HandQueryFlowMatch(Policy):
             nn.init.zeros_(self.future_force_head.bias)
 
     @property
-    def effective_config(self) -> dict:
-        return {
-            **super().effective_config,
-            "foresight_enabled": self.future_query_predictor is not None,
-            "foresight_action_embed_dim": self.foresight_action_embed_dim,
-            "foresight_hidden_dim": self.foresight_hidden_dim,
-            "foresight_loss_weight": self.foresight_loss_weight,
-            "foresight_force_loss_weight": self.foresight_force_loss_weight,
-        }
+    def requires_ema_for_loss(self) -> bool:
+        return self.future_query_predictor is not None
 
     def training_microbatches(self, batches, ema_agent):
-        options = {"ema_obs_encoder": ema_agent.obs_encoder} if self.future_query_predictor is not None else {}
+        options = {"ema_obs_encoder": ema_agent.obs_encoder} if self.requires_ema_for_loss else {}
         for batch in batches:
             yield batch, options
 

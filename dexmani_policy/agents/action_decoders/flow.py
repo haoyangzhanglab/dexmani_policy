@@ -26,10 +26,6 @@ class _FlowDecoder(nn.Module):
         self.num_inference_steps = positive_int(num_inference_steps, "num_inference_steps")
         self.action_repeat = positive_int(action_repeat, "action_repeat")
 
-    @property
-    def effective_config(self) -> dict:
-        return {"action_repeat": self.action_repeat}
-
     def _sampling_velocity(self, cond, timesteps):
         kwargs = {"context": cond}
         prepare_kv = getattr(self.model, "prepare_context_kv", None)

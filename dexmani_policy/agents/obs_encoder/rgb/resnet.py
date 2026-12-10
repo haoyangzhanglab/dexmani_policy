@@ -27,9 +27,6 @@ class ResNetEncoder(nn.Module):
             raise ValueError(
                 f"Unsupported norm_mode: {norm_mode!r}; expected batch_norm, frozen_bn, or group_norm"
             )
-        self.effective_config = {
-            "model_name": model_name, "tune_mode": tune_mode, "norm_mode": norm_mode, "out_dim": out_dim,
-        }
         self.tune_mode = tune_mode
         self.model_name = model_name
         self.norm_mode = norm_mode

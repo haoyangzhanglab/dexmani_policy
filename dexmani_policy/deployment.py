@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -10,6 +10,7 @@ from dexmani_policy.common.checkpoint import load_checkpoint
 from dexmani_policy.common.config import (
     POINT_CLOUD_FIELDS,
     InvalidObservationError,
+    instantiate_policy,
     validate_observation_shape,
 )
 from dexmani_policy.common.image_util import preprocess_rgb, rgb_preprocessing_kwargs
@@ -50,15 +51,15 @@ def load_policy(path, *, weights=None, inference_steps=None, device="cuda:0", se
         path = (path / "checkpoints/latest.pt").resolve()
     checkpoint = load_checkpoint(path)
     cfg = checkpoint.effective_config
-    weights, steps, state = select_inference_weights(checkpoint, weights=weights, inference_steps=inference_steps)
+    weights, state = select_inference_weights(checkpoint, weights=weights)
     del checkpoint
-    agent = restore_policy(cfg, state, device)
+    agent = restore_policy(cfg, state, device, inference_steps=inference_steps)
     del state
     fields = tuple(key for key in agent.normalization_dims if key != "action")
     info = PolicyInfo(
         checkpoint_path=str(path),
         weights=weights,
-        inference_steps=steps,
+        inference_steps=agent.action_decoder.num_inference_steps,
         task_name=cfg["task_name"],
         observation_fields=fields,
         n_obs_steps=agent.n_obs_steps,
@@ -94,7 +95,7 @@ class PolicyRuntime:
                 raise ValueError("Physical RTC prefix must be a real numeric array")
             rtc_prefix = torch.from_numpy(contiguous_numpy(prefix, dtype=np.float32)).unsqueeze(0)
         return predict_actions(
-            self.agent, observation, rgb_preprocessing=self.info.rgb_preprocessing, inference_steps=self.info.inference_steps,
+            self.agent, observation, rgb_preprocessing=self.info.rgb_preprocessing,
             generator=self.generator, rtc_prefix=rtc_prefix,
             delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap,
         )
@@ -114,24 +115,16 @@ class PolicyRuntime:
 
 
 def select_inference_weights(
-    checkpoint: "Checkpoint", *, weights: str | None = None, inference_steps: int | None = None,
-) -> tuple[str, int, dict[str, Any]]:
-    from hydra.utils import get_class
-
-    config = checkpoint.effective_config
-    defaults = config["eval"]
+    checkpoint: "Checkpoint", *, weights: str | None = None,
+) -> tuple[str, dict[str, Any]]:
     if weights is None:
-        weights = "ema" if defaults["use_ema"] else "raw"
+        weights = "ema" if checkpoint.effective_config["training"]["use_ema"] else "raw"
     if weights not in {"ema", "raw"}:
         raise ValueError("weights must be ema or raw")
-    steps = defaults["inference_steps"] if inference_steps is None else inference_steps
-    agent_config = config["agent"]
-    policy_class = cast("type[Policy]", get_class(agent_config["_target_"]))
-    steps = policy_class.validate_inference_steps(steps, agent_config)
     state = checkpoint.ema_model_state if weights == "ema" else checkpoint.model_state
     if state is None:
         raise ValueError("Requested EMA weights are absent; select raw explicitly")
-    return weights, steps, state
+    return weights, state
 
 
 def contiguous_numpy(value, dtype=None):
@@ -177,7 +170,7 @@ def prepare_observations(observation, *, normalization_dims, n_obs_steps, rgb_pr
     return {name: tensor.unsqueeze(0) for name, tensor in tensors.items()}
 
 
-def predict_actions(agent, observation, *, rgb_preprocessing, inference_steps=None, generator=None, **kwargs):
+def predict_actions(agent, observation, *, rgb_preprocessing, generator=None, **kwargs):
     """返回完整未来物理动作窗口，模型负责辅助维度裁剪及反归一化。"""
     import torch
 
@@ -187,9 +180,7 @@ def predict_actions(agent, observation, *, rgb_preprocessing, inference_steps=No
         n_obs_steps=agent.n_obs_steps, rgb_preprocessing=rgb_preprocessing,
     )
     with torch.inference_mode(), torch.autocast(device_type=device.type, enabled=False):
-        result = agent.predict_action(
-            observations, inference_steps=inference_steps, generator=generator, **kwargs,
-        )
+        result = agent.predict_action(observations, generator=generator, **kwargs)
     prediction = result["future_actions"]
     expected = (1, agent.future_steps, agent.control_action_dim)
     if tuple(prediction.shape) != expected:
@@ -202,24 +193,21 @@ def predict_actions(agent, observation, *, rgb_preprocessing, inference_steps=No
 
 def restore_policy(
     effective_config: dict[str, Any], state_dict: dict[str, Any],
-    device: "str | torch.device",
+    device: "str | torch.device", *, inference_steps: int | None = None,
 ) -> "Policy":
-    import hydra
-
-    from dexmani_policy.common.normalizer import normalization_feature_shapes
     from dexmani_policy.common.pytorch_util import get_rng_state, set_rng_state
 
-    feature_dims = effective_config["normalization_dims"]
+    if inference_steps is not None:
+        effective_config = {
+            **effective_config,
+            "agent": {**effective_config["agent"], "num_inference_steps": inference_steps},
+        }
     rng_state = get_rng_state()
     try:
-        agent = hydra.utils.instantiate(effective_config["agent"], _convert_="all")
+        agent = instantiate_policy(effective_config)
     finally:
         set_rng_state(rng_state)
 
-    feature_shapes = normalization_feature_shapes(
-        feature_dims, effective_config["normalization"], required_identity_fields=agent.required_identity_fields,
-        required_limits_fields=agent.required_limits_fields,
-    )
-    agent.configure_normalizer(feature_dims, feature_shapes)
+    agent.configure_normalizer(effective_config["normalization_dims"], effective_config["normalization"])
     agent.load_for_inference(state_dict, device)
     return agent

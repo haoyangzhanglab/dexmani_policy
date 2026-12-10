@@ -11,7 +11,7 @@ from dexmani_policy.agents.action_decoders.backbones.one_way_transformer import 
 from dexmani_policy.agents.action_decoders.diffusion import Diffusion
 from dexmani_policy.agents.obs_encoder.pointcloud.uni3d import Uni3DEncoder
 from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
-from dexmani_policy.agents.policies.diffusion import DiffusionPolicy
+from dexmani_policy.agents.policies.base import Policy
 
 
 class R3DEncoder(nn.Module):
@@ -50,7 +50,7 @@ class R3DEncoder(nn.Module):
         return tokens.unflatten(0, (-1, self.n_obs_steps)).flatten(1, 2)
 
 
-class R3D(DiffusionPolicy):
+class R3D(Policy):
     required_limits_fields = frozenset({"point_cloud"})
     supports_rtc = True
     joint_dim = 19

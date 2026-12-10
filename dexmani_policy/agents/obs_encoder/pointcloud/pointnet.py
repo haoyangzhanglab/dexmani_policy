@@ -62,10 +62,6 @@ class PointNetDense(nn.Module):
         point_feature = self.mlp(pointcloud)
         return self.final_proj(point_feature)
 
-    @property
-    def effective_config(self) -> dict:
-        return {"out_channels": self.out_dim}
-
 
 class MultiStagePointNet(nn.Module):
     """Fuse per-point and global features across successive PointNet stages."""

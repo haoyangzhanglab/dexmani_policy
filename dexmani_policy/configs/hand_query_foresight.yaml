@@ -6,8 +6,6 @@ policy_name: hand_query_foresight
 
 dataset:
   _target_: dexmani_policy.datasets.variants.hand_query_foresight.HandQueryForesightDataset
-  future_horizon: ${n_action_steps}
-  foresight_enabled: ${agent.foresight_enabled}
 
 agent:
   foresight_enabled: true

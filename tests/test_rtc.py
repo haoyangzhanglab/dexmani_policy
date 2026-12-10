@@ -17,12 +17,15 @@ class RTCPrefixTest(unittest.TestCase):
             state_key="proprio", num_points=8, diffusion_step_embed_dim=16,
             down_dims=(16, 32), n_groups=4, num_training_steps=8, num_inference_steps=2,
         ).eval()
-        self.policy.configure_normalizer({"action": 4, "proprio": 3, "point_cloud": 3}, {"action": (4,)})
+        self.policy.configure_normalizer(
+            {"action": 4, "proprio": 3, "point_cloud": 3},
+            {"action": "limits", "proprio": "identity", "point_cloud": "identity"},
+        )
         self.observation = {"point_cloud": np.ones((2, 8, 3), np.float32), "proprio": np.zeros((2, 3), np.float32)}
         self.tensors = {key: torch.from_numpy(value)[None] for key, value in self.observation.items()}
 
     def test_runtime_and_tensor_policy_agree(self):
-        runtime = PolicyRuntime(self.policy, SimpleNamespace(rgb_preprocessing={}, inference_steps=2), seed=17)
+        runtime = PolicyRuntime(self.policy, SimpleNamespace(rgb_preprocessing={}), seed=17)
         prefix = np.arange(8, dtype=np.float32).reshape(2, 4)[::-1]
         actions = runtime.predict(self.observation, rtc_prefix=prefix, delay_steps=1, rtc_guidance_cap=2)
         result = self.policy.predict_action(

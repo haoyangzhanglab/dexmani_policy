@@ -1,5 +1,4 @@
 import argparse
-from contextlib import contextmanager
 from math import isfinite
 from pathlib import Path
 from typing import Any, cast
@@ -26,10 +25,10 @@ from dexmani_policy.training.config import check_fresh_output, load_config
 from dexmani_policy.training.data import (
     build_train_loader,
     close_data_loader,
+    dataset_observation_processing,
     epoch_batch_groups,
     fit_observation_normalizer,
-    record_data_processing,
-    record_training_data,
+    record_dataset_path,
 )
 from dexmani_policy.training.logging import (
     ExperimentLogger,
@@ -42,11 +41,10 @@ from dexmani_policy.training.optimization import (
     clip_gradients,
     restore_optimizer,
 )
-from dexmani_policy.training.runtime import lock_run_directory, training_signals
+from dexmani_policy.training.runtime import training_signals
 
 
-@contextmanager
-def open_run(method, argv=None):
+def load_run(method, argv=None):
     parser = argparse.ArgumentParser(description=f"Pretrain the {method} observation encoder")
     parser.add_argument("--config", help="Config name or relative path under dexmani_policy/configs")
     parser.add_argument("--resume-from", metavar="RUN_DIR", help="Resume the run's checkpoints/latest.pt")
@@ -64,28 +62,27 @@ def open_run(method, argv=None):
     if not resuming and args.zarr_path is not None:
         parser.error("For fresh runs use a zarr_path=... override")
 
-    directory = args.resume_from
-    if not resuming:
+    checkpoint = None
+    if resuming:
+        directory = Path(args.resume_from).expanduser().resolve()
+        checkpoint = load_checkpoint(directory / "checkpoints/latest.pt")
+        cfg = OmegaConf.create(checkpoint.effective_config)
+        if args.zarr_path is not None:
+            cfg.zarr_path = args.zarr_path
+    else:
         cfg = load_config(args.config or f"pretrain/obs/{method}", args.overrides)
-        directory = cfg.workspace.output_dir
-    with lock_run_directory(directory, create=not resuming) as directory:
-        checkpoint = None
-        if resuming:
-            checkpoint = load_checkpoint(directory / "checkpoints/latest.pt")
-            cfg = OmegaConf.create(checkpoint.effective_config)
-            if args.zarr_path is not None:
-                cfg.zarr_path = args.zarr_path
-        cfg.workspace.output_dir = str(directory)
-        if args.no_wandb:
-            with open_dict(cfg):
-                cfg.workspace.wandb_enabled = False
-        if args.device is not None:
-            cfg.training.device = args.device
-        if args.num_workers is not None:
-            cfg.dataloader.num_workers = args.num_workers
-        if args.log_interval is not None:
-            cfg.training.loop.log_interval_steps = args.log_interval
-        yield cfg, checkpoint, args.max_updates
+        directory = Path(cfg.workspace.output_dir).expanduser().resolve()
+    cfg.workspace.output_dir = str(directory)
+    if args.no_wandb:
+        with open_dict(cfg):
+            cfg.workspace.wandb_enabled = False
+    if args.device is not None:
+        cfg.training.device = args.device
+    if args.num_workers is not None:
+        cfg.dataloader.num_workers = args.num_workers
+    if args.log_interval is not None:
+        cfg.training.loop.log_interval_steps = args.log_interval
+    return cfg, checkpoint, args.max_updates
 
 
 def export_encoder(checkpoint, output_path):
@@ -165,10 +162,12 @@ def train(cfg, build_model, *, checkpoint=None, max_updates=None, before_optimiz
     torch.backends.cudnn.deterministic = False
     torch.backends.cudnn.benchmark = True
     dataset = hydra.utils.instantiate(cfg.dataset, zarr_path=cfg.zarr_path, _convert_="all")
-    record_training_data(cfg, dataset.episode_store, dataset.train_mask, dataset.val_mask)
-    record_data_processing(cfg, dataset)
-    if resuming and cfg.data_processing != checkpoint.effective_config["data_processing"]:
+    record_dataset_path(cfg, dataset.episode_store)
+    data_processing = dataset_observation_processing(dataset)
+    if resuming and data_processing != checkpoint.effective_config["data_processing"]:
         raise ValueError("Dataset observation processing differs from the saved configuration")
+    with open_dict(cfg):
+        cfg.data_processing = data_processing
     print(f"[Dataset] {dataset.training_summary()}")
     validation = dataset.get_validation_dataset()
     if validation is not None:

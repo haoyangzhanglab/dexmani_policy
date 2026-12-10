@@ -265,22 +265,6 @@ class GeometryAwareHandQueryObservationEncoder(nn.Module):
         )
         self.out_dim = channels
 
-        self.effective_config = {
-            "pc_dim": pc_dim,
-            "num_points": self.num_points,
-            "n_obs_steps": self.n_obs_steps,
-            "pc_encoder_config": self.scene_encoder.effective_config,
-            "fps_random_config": self.scene_encoder.fps_random_config,
-            "hand_position_num_bands": hand_position_num_bands,
-            "hand_position_scale": hand_position_scale,
-            "tactile_hidden_dim": tactile_hidden_dim,
-            "tactile_force_scale": list(tactile_force_scale),
-            "tactile_residual_scale": tactile_residual_scale,
-            "geometry_num_heads": geometry_num_heads,
-            "geometry_num_bands": geometry_num_bands,
-            "geometry_scale": geometry_scale,
-            "geometry_hidden_dim": geometry_hidden_dim,
-        }
 
     def encode_frames(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
         points = preprocess_point_cloud(

@@ -21,7 +21,6 @@ dataloader:
 
 dataset:
   _target_: dexmani_policy.datasets.variants.r3d.R3DDataset
-  use_aux_ee: ${use_aux_ee}
   sensor_modalities: ["joint_state", "point_cloud"]
 
   # 点 dropout 在 Uni3D 内执行。
@@ -37,7 +36,6 @@ agent:
   action_dim: null
   clip_sample: true
   _target_: dexmani_policy.agents.policies.r3d.R3D
-  use_aux_ee: ${use_aux_ee}
   aux_loss_weight: 1.0  # 启用辅助预测时须为有限非负值，0 关闭辅助损失。
 
   state_dim: 19
@@ -76,6 +74,3 @@ optimizer:
 
 training:
   use_compile: true  # 仅编译 OneWayTransformer。
-
-eval:
-  inference_steps: ${agent.num_inference_steps}

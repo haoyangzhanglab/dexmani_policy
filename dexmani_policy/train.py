@@ -6,7 +6,6 @@ import hydra
 from omegaconf import open_dict
 
 from dexmani_policy.training.config import CONFIG_ROOT
-from dexmani_policy.training.runtime import lock_run_directory
 from dexmani_policy.training.trainer import build_trainer, run_trainer
 
 
@@ -14,9 +13,8 @@ from dexmani_policy.training.trainer import build_trainer, run_trainer
 def _train(cfg):
     with open_dict(cfg):
         max_updates = cfg.pop("max_updates", None)
-    with lock_run_directory(cfg.workspace.output_dir, create=True):
-        trainer = build_trainer(cfg)
-        run_trainer(trainer, max_updates=max_updates)
+    trainer = build_trainer(cfg)
+    run_trainer(trainer, max_updates=max_updates)
 
 
 def main():

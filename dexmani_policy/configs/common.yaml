@@ -19,21 +19,9 @@ dataloader:
   prefetch_factor: 2
 
 dataset:
-  action_key: ${action_key}
-  horizon: ${horizon}
-  obs_horizon: ${n_obs_steps}
-  pc_dim: ${oc.select:agent.pc_dim,null}
   seed: 42  # 数据划分与训练 seed 独立。
   val_episodes: 0
   max_train_episodes: null
-
-agent:
-  horizon: ${horizon}
-  n_obs_steps: ${n_obs_steps}
-  n_action_steps: ${n_action_steps}
-
-env_runner:
-  task_name: ${task_name}
 
 initialization:
   policy: null
@@ -42,7 +30,6 @@ normalization:
   action: limits
 
 ema:
-  _target_: dexmani_policy.training.optimization.EMA
   update_after_step: 0
   inv_gamma: 1.0
   power: 0.75
@@ -59,13 +46,11 @@ training:
   use_ema: true
   lr_warmup_steps: 500
   max_grad_norm: 1.0
+  save_interval_steps: 20000
   loop:
     total_train_steps: 100000
     log_interval_steps: 100
     gradient_accumulation_steps: 1
-
-eval:
-  use_ema: ${training.use_ema}
 
 workspace:
   output_dir: ${hydra:runtime.output_dir}

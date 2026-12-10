@@ -62,10 +62,6 @@ class LocalPatchEncoder(nn.Module):
         local_hidden_dim: int = 32,
     ) -> None:
         super().__init__()
-        self.effective_config = {
-            "channels": channels, "num_patches": num_patches, "group_size": group_size,
-            "geometry_scale": geometry_scale, "local_hidden_dim": local_hidden_dim,
-        }
         if input_channels not in (3, 6):
             raise ValueError("input_channels must be 3 (XYZ) or 6 (XYZRGB)")
         self.input_channels = input_channels
@@ -146,10 +142,6 @@ class SpatialContextEncoder(nn.Module):
         mlp_ratio: float = 2.0, rope_scale: float = 0.05, rope_base: float = 100.0,
     ) -> None:
         super().__init__()
-        self.effective_config = {
-            "channels": channels, "depth": depth, "num_heads": num_heads,
-            "mlp_ratio": mlp_ratio, "rope_scale": rope_scale, "rope_base": rope_base,
-        }
         self.out_dim = positive_int(channels, "channels")
         positive_int(depth, "depth")
         positive_int(num_heads, "num_heads")
@@ -207,10 +199,6 @@ class PointTransformerEncoder(nn.Module):
             mlp_ratio=mlp_ratio, rope_scale=rope_scale, rope_base=rope_base,
         )
         self.out_dim = self.spatial_encoder.out_dim
-
-    @property
-    def effective_config(self) -> dict:
-        return {**self.patch_encoder.effective_config, **self.spatial_encoder.effective_config}
 
     @property
     def fps_random_config(self) -> dict:

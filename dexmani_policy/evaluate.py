@@ -14,7 +14,8 @@ def main(argv=None):
     parser.add_argument("--eval-seeds", nargs="+", type=int,
                         help="DexManiSim group IDs or DexJoCo environment seeds, in run order (default: 0 1 2)")
     parser.add_argument("--episodes-per-seed", type=int,
-                        help=f"Episodes per group (default: 50). DexManiSim uses the first N of {EVAL_GROUP_SIZE}.")
+                        help=f"Episodes per group (default: {EVAL_GROUP_SIZE}). "
+                             f"DexManiSim uses the first N of {EVAL_GROUP_SIZE}.")
     parser.add_argument("--device", help="Inference device (default: cuda:0)")
     parser.add_argument("--inference-steps", type=int)
     parser.add_argument("--action-steps", type=int)

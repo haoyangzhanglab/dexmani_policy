@@ -10,7 +10,7 @@ from shutil import copyfile
 from typing import cast
 
 import torch
-from omegaconf import OmegaConf
+from omegaconf import OmegaConf, open_dict
 from torch import Tensor
 from torch.utils.data import BatchSampler, DataLoader, Dataset, RandomSampler
 
@@ -33,14 +33,13 @@ from dexmani_policy.training.config import (
     normalize_output_dir,
     save_run_config,
 )
-from dexmani_policy.training.data import record_training_data
+from dexmani_policy.training.data import record_dataset_path
 from dexmani_policy.training.optimization import build_scheduler, clip_gradients
 from dexmani_policy.training.pretrain.hand_prior.codebook import (
     build_hand_prototypes,
     export_codebook,
     ordered_hand_poses,
 )
-from dexmani_policy.training.runtime import lock_run_directory
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +57,12 @@ def load_hand_splits(cfg) -> tuple[Tensor, Tensor | None]:
         max_train_episodes=cfg.dataset.max_train_episodes,
         val_after_train=True,
     )
-    record_training_data(cfg, buffer, train, val)
+    record_dataset_path(cfg, buffer)
+    with open_dict(cfg):
+        cfg.training_data = {
+            "train_source_episodes": sorted(buffer.source_groups(train)),
+            "val_source_episodes": sorted(buffer.source_groups(val)),
+        }
 
     train_hand = torch.from_numpy(load_hand_array(buffer, train))
     val_hand = torch.from_numpy(load_hand_array(buffer, val)) if val.any() else None
@@ -250,8 +254,7 @@ def main():
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     cfg = load_config(args.config, args.overrides)
-    with lock_run_directory(cfg.workspace.output_dir, create=True):
-        train(cfg)
+    train(cfg)
 
 
 if __name__ == "__main__":

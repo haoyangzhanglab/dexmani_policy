@@ -15,15 +15,19 @@ from dexmani_policy.replay_eval import replay_episode
 
 class ReplayTest(unittest.TestCase):
     def test_export_ends_at_actual_terminal_frame(self):
-        camera = SimpleNamespace(
-            camera=SimpleNamespace(near=0.1, far=10.0),
-            get_data=lambda fields: {
-                "depth": np.full((2, 2), 1000, dtype=np.uint16),
-                "camera_intrinsic": np.eye(3), "camera_extrinsic": np.eye(3, 4),
-            },
-        )
+        camera = SimpleNamespace(camera=SimpleNamespace(near=0.1, far=10.0))
         env = SimpleNamespace(robot=SimpleNamespace(dof=2), camera=camera,
-                              scene=SimpleNamespace(update_render=lambda: None), action_cnt=0)
+                              scene=SimpleNamespace(update_render=Mock()), action_cnt=0)
+
+        def camera_data(fields):
+            extrinsic = np.eye(3, 4)
+            extrinsic[0, 3] = env.action_cnt
+            return {
+                "depth": np.full((2, 2), 1000, dtype=np.uint16),
+                "camera_intrinsic": np.eye(3), "camera_extrinsic": extrinsic,
+            }
+
+        camera.get_data = Mock(side_effect=camera_data)
 
         def step_physics(action, *, collect_tactile):
             env.action_cnt += 1
@@ -41,8 +45,7 @@ class ReplayTest(unittest.TestCase):
             artifact = "replay/seed_0/episode_000.npz"
             save_artifact(directory / artifact, np.zeros((6, 2)), {"scene_info": {}})
             write_json(directory / "result_details.json", {
-                "protocol": {"simulator": "dexmani_sim", "task_name": "pour",
-                             "replay_action_space": "joint", "control_dt_s": 0.1},
+                "protocol": {"simulator": "dexmani_sim", "task_name": "pour", "control_dt_s": 0.1},
                 "seed_results": [{"eval_seed": 0, "episodes": [{
                     "episode_index": 0, "episode_seed": 9, "replay_artifact": artifact,
                     "success": False, "failed": False, "terminated": False, "truncated": True, "total_steps": 6,
@@ -54,13 +57,59 @@ class ReplayTest(unittest.TestCase):
                     output = replay_episode(directory, 0, 0, width=2, height=2, modalities=("depth",), frame_stride=5)
 
             self.assertEqual(env.step_physics.call_count, 2)
+            self.assertEqual(env.scene.update_render.call_count, 2)
+            self.assertEqual(camera.get_data.call_count, 2)
+            self.assertIn("camera_intrinsic", camera.get_data.call_args_list[0].args[0])
+            self.assertNotIn("camera_intrinsic", camera.get_data.call_args_list[1].args[0])
             metadata = json.loads((output / "metadata.json").read_text())
             self.assertTrue(metadata["success"])
             self.assertTrue(metadata["terminated"])
             self.assertEqual(metadata["total_steps"], 2)
-            self.assertEqual(metadata["frame_indices"], [0, 1, 2])
+            self.assertEqual(metadata["frame_count"], 3)
+            self.assertEqual(metadata["keyframe_indices"], [0, 2])
+            self.assertNotIn("timestamps", metadata)
+            self.assertNotIn("frame_indices", metadata)
+            calibration = metadata["calibration"]["single_view_camera"]
+            np.testing.assert_array_equal(calibration["intrinsics"], np.eye(3))
+            np.testing.assert_array_equal(np.array(calibration["extrinsics"])[:, 0, 3], [0, 2])
             with np.load(output / "depth" / "single_view_camera.npz") as depth:
                 np.testing.assert_array_equal(depth["frame_indices"], [0, 2])
+                np.testing.assert_array_equal(depth["timestamps"], [0.0, 0.2])
+                self.assertEqual(depth["near_m"].item(), 0.1)
+                self.assertEqual(depth["far_m"].item(), 10.0)
                 self.assertEqual(depth["depth"].shape, (2, 2, 2))
-                self.assertEqual(depth["intrinsics"].shape, (2, 3, 3))
-                self.assertEqual(depth["extrinsics"].shape, (2, 3, 4))
+                self.assertTrue(depth["valid_mask"].all())
+                self.assertNotIn("intrinsics", depth)
+                self.assertNotIn("extrinsics", depth)
+
+    def test_zero_steps_model_point_cloud_does_not_read_camera(self):
+        env = SimpleNamespace(robot=SimpleNamespace(dof=2), action_cnt=0)
+        env.get_observation = Mock(return_value={f"{role}_pointcloud": np.ones((3, 6))
+                                                 for role in ("hand", "object")})
+
+        @contextmanager
+        def environment(*args, **kwargs):
+            yield env, 0.1, None, {"success": False, "failed": False}
+
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            save_artifact(directory / "episode.npz", np.empty((0, 2)), {"scene_info": {}})
+            write_json(directory / "result_details.json", {
+                "protocol": {"simulator": "dexmani_sim", "task_name": "pour", "control_dt_s": 0.1},
+                "seed_results": [{"eval_seed": 0, "episodes": [{
+                    "episode_index": 0, "episode_seed": 9, "replay_artifact": "episode.npz",
+                    "success": False, "failed": False, "terminated": False, "truncated": False, "total_steps": 0,
+                }]}],
+            })
+
+            with patch("dexmani_policy.replay_eval.replay_environment", environment):
+                output = replay_episode(directory, 0, 0, modalities=("model_point_cloud",))
+
+            env.get_observation.assert_called_once_with(("hand_pointcloud", "object_pointcloud"))
+            metadata = json.loads((output / "metadata.json").read_text())
+            self.assertEqual(metadata["frame_count"], 1)
+            self.assertEqual(metadata["keyframe_indices"], [0])
+            self.assertNotIn("calibration", metadata)
+            with np.load(output / "model_point_cloud" / "hand" / "000000.npz") as cloud:
+                self.assertEqual(cloud["frame_index"], 0)
+                self.assertEqual(cloud["timestamp"], 0.0)

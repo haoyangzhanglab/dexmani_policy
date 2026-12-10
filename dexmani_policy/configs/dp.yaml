@@ -71,9 +71,6 @@ optimizer:
 training:
   use_compile: true
 
-eval:
-  inference_steps: ${agent.num_inference_steps}
-
 # 切换时整体替换 rgb_backbone_config，避免将 ResNet 的 model_name/norm_mode 传给 ViT。
 # 可选 DINOv2：替换上面对应配置块。
 # initialization:

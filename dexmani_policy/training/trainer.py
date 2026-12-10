@@ -1,6 +1,5 @@
 import copy
 from itertools import islice
-from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import hydra
@@ -11,11 +10,10 @@ from tqdm import tqdm
 
 from dexmani_policy.common.checkpoint import (
     Checkpoint,
-    load_checkpoint,
     policy_state_dict,
     save_checkpoint,
 )
-from dexmani_policy.common.config import positive_int
+from dexmani_policy.common.config import instantiate_policy, positive_int
 from dexmani_policy.common.io_util import cleanup_on_exit
 from dexmani_policy.common.pytorch_util import (
     dict_apply,
@@ -34,9 +32,9 @@ from dexmani_policy.training.data import (
     build_dataset,
     build_train_loader,
     close_data_loader,
+    dataset_observation_processing,
     epoch_batch_groups,
-    record_data_processing,
-    record_training_data,
+    record_dataset_path,
 )
 from dexmani_policy.training.logging import (
     ExperimentLogger,
@@ -45,6 +43,7 @@ from dexmani_policy.training.logging import (
     to_log_scalars,
 )
 from dexmani_policy.training.optimization import (
+    EMA,
     backward_microbatches,
     build_optimizer,
     build_scheduler,
@@ -68,31 +67,22 @@ def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTraine
     model_checkpoint = checkpoint
     if checkpoint is None:
         check_fresh_output(output_dir)
-        if cfg.initialization.policy is None:
-            initialization.resolve_rgb_architecture(cfg.agent, cfg.initialization.get("rgb"))
-        else:
-            warm_start = Path(cfg.initialization.policy).expanduser().resolve()
-            model_checkpoint = load_checkpoint(warm_start)
-            warm_config = model_checkpoint.effective_config
-            saved_agent = warm_config["agent"]
-            if cfg.agent._target_ != saved_agent["_target_"] or cfg.action_key != warm_config["action_key"]:
-                raise ValueError("Policy initialization requires the same policy and action semantics")
-            if cfg.agent.get("center_rotvec", False) != saved_agent.get("center_rotvec", False):
-                raise ValueError("Policy initialization requires the same agent.center_rotvec setting")
-            if "codebook" in cfg.initialization:
-                if cfg.initialization.codebook is not None:
-                    raise ValueError("Omit initialization.codebook when loading the table from initialization.policy")
-                with open_dict(cfg.agent):
-                    cfg.agent.num_codes = saved_agent["num_codes"]
-            cfg.normalization = warm_config["normalization"]
-            cfg.initialization.policy = str(warm_start)
-            initialization.inherit_rgb_architecture(cfg.agent, saved_agent)
+        if cfg.initialization.policy is not None:
+            model_checkpoint = initialization.prepare_warm_start(cfg)
         set_seed(cfg.training.seed)
     torch.backends.cudnn.deterministic = False
     torch.backends.cudnn.benchmark = cfg.training.cudnn_benchmark
     dataset, field_dims, data_dt = build_dataset(cfg)
-    record_training_data(cfg, dataset.episode_store, dataset.train_mask, dataset.val_mask, dexjoco=dexjoco)
-    record_data_processing(cfg, dataset, dexjoco=dexjoco)
+    record_dataset_path(cfg, dataset.episode_store)
+    with open_dict(cfg):
+        cfg.data_processing = dataset_observation_processing(dataset, dexjoco=dexjoco)
+        cfg.normalization_dims = field_dims
+        cfg.control_dt_s = data_dt
+        if dexjoco:
+            train_group = "rand_full" if dataset.episode_store.attrs["randomize"] else "rand_obj"
+            if checkpoint is not None and train_group != checkpoint.effective_config["train_group"]:
+                raise ValueError("Resume requires the same DexJoCo training randomization")
+            cfg.train_group = train_group
     if model_checkpoint is None:
         model = policy_class.build_for_training(cfg, dataset, field_dims)
         model.to(device=cfg.training.device, dtype=torch.float32)
@@ -110,17 +100,12 @@ def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTraine
                 f"Control timestep mismatch: dataset dt={data_dt} s, "
                 f"checkpoint control_dt_s={saved['control_dt_s']} s"
             )
-        model = hydra.utils.instantiate(cfg.agent, _convert_="all")
+        model = instantiate_policy(cfg)
         initialization.configure_normalizer(model, cfg, dataset, field_dims)
         if checkpoint is None:
             dataset.validate_training_data()
         model.load_weights(model_checkpoint.model_state, cfg.training.device)
-    with open_dict(cfg):
-        cfg.control_dt_s = data_dt
     if checkpoint is None:
-        with open_dict(cfg):
-            cfg.normalization_dims = model.normalization_dims
-            cfg.agent.update(model.effective_config)
         OmegaConf.resolve(cfg)
     return PolicyTrainer(cfg, model, dataset, checkpoint=checkpoint)
 
@@ -153,7 +138,7 @@ class PolicyTrainer:
                     raise ValueError("Resume checkpoint is missing EMA state")
                 ema_model.load_weights(checkpoint.ema_model_state, device)
             # Bind tensors after checkpoint assignment and device migration.
-            ema_updater = hydra.utils.instantiate(cfg.ema, model=model, ema_model=ema_model)
+            ema_updater = EMA(model=model, ema_model=ema_model, **cfg.ema)
 
         self.device = device
         self.ema_model, self.ema_updater = ema_model, ema_updater
@@ -182,9 +167,7 @@ class PolicyTrainer:
         self.trainable_parameters = [
             param for group in self.optimizer.param_groups for param in group["params"]
         ]
-        self.milestone_steps = {
-            (pct * self.total_train_steps + 99) // 100 for pct in (20, 40, 60, 80, 100)
-        }
+        self.save_interval_steps = cfg.training.save_interval_steps
 
         print_param_count(model)
         print_training_recipe(self.cfg, updates_per_epoch=self.updates_per_epoch)
@@ -200,7 +183,7 @@ class PolicyTrainer:
         if self.cfg.training.use_compile:
             mode = self.cfg.training.compile_mode
             self.model.compile_backbone(mode=mode)
-            if self.ema_model is not None and self.model.requires_ema_for_loss:
+            if self.ema_model is not None and getattr(self.model.action_decoder, "requires_ema_for_loss", False):
                 self.ema_model.compile_backbone(mode=mode)
 
     def close(self):
@@ -330,7 +313,7 @@ class PolicyTrainer:
                             self.log_step(group_metrics, pbar, lr=lr, epoch=epoch, grad_norm=grad_norm)
 
                         should_stop = stop.requested or self.global_step >= stop_step
-                        if self.global_step in self.milestone_steps or should_stop:
+                        if should_stop or self.global_step % self.save_interval_steps == 0:
                             self.save_checkpoint()
                         if should_stop:
                             break

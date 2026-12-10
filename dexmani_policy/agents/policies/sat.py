@@ -33,10 +33,6 @@ class SATObservationEncoder(nn.Module):
     def rgb_encoder(self):
         return self.encoder.rgb_encoder
 
-    @property
-    def effective_config(self) -> dict:
-        return self.encoder.effective_config
-
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
         tokens = self.projection(self.encoder(obs))
         frames = tokens.unflatten(1, (self.encoder.n_obs_steps, -1))

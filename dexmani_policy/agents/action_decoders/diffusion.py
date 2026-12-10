@@ -45,13 +45,6 @@ class Diffusion(nn.Module):
             prediction_type=prediction_type,
         )
 
-    @property
-    def effective_config(self) -> dict:
-        return {
-            "num_training_steps": self.noise_scheduler.config.num_train_timesteps,
-            "action_repeat": self.action_repeat,
-        }
-
     def _training_prediction(
         self, cond: torch.Tensor, samples: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:

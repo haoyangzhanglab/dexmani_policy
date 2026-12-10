@@ -23,14 +23,12 @@ if TYPE_CHECKING:
 
 class EpisodeRunner:
     simulator: str
-    replay_action_space: str
 
     def __init__(
         self,
         task_name: str,
         *,
         agent: Policy,
-        inference_steps: int,
         action_steps: int | None,
         rgb_preprocessing: dict[str, Any],
         control_dt_s: float,
@@ -41,7 +39,6 @@ class EpisodeRunner:
         self.control_dt_s = control_dt_s
         self.env_kwargs = env_kwargs or {}
         self.agent = agent
-        self.inference_steps = inference_steps
         if action_steps is None:
             action_steps = agent.n_action_steps
         elif positive_int(action_steps, "action_steps") > agent.future_steps:
@@ -84,7 +81,7 @@ class EpisodeRunner:
         while True:
             action_chunk = predict_actions(
                 self.agent, self.observation_history(), rgb_preprocessing=self.rgb_preprocessing,
-                inference_steps=self.inference_steps, generator=generator,
+                generator=generator,
             )[:self.action_steps]
             skip_steps = len(action_chunk) - self.n_obs_steps if skip_observations else 0
             for index, action in enumerate(action_chunk):
@@ -93,8 +90,7 @@ class EpisodeRunner:
                 else:
                     obs, _, done, truncated, info = env.step(action)
                 if actions is not None:
-                    executed = info["executed_joint_action"] if self.replay_action_space == "joint" else action
-                    actions.append(executed.copy())
+                    actions.append(info["executed_joint_action"] if self.simulator == "dexmani_sim" else action.copy())
                 if index >= skip_steps and not (done or truncated):
                     self.update_obs(obs)
                 if info["success_condition"] and task_done_step is None:
@@ -137,7 +133,7 @@ class EpisodeRunner:
             if actions:
                 commands = np.stack(actions)
             else:
-                width = env.robot.dof if self.replay_action_space == "joint" else env.action_space.shape[0]
+                width = env.robot.dof if self.simulator == "dexmani_sim" else env.action_space.shape[0]
                 commands = np.empty((0, width), dtype=np.float32)
             save_artifact(eval_dir / path, commands, replay_state)
             result["replay_artifact"] = path.as_posix()
@@ -150,7 +146,6 @@ class EpisodeRunner:
 
 class SimRunner(EpisodeRunner):
     simulator = "dexmani_sim"
-    replay_action_space = "joint"
 
     def __init__(self, *args, env_rebuild_interval=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -160,7 +155,6 @@ class SimRunner(EpisodeRunner):
             raise ValueError("env_rebuild_interval must be a non-negative integer")
         self.env_rebuild_interval = env_rebuild_interval
         self.env_kwargs = {"render_mode": "rgb_array", **self.env_kwargs}
-        self.env_kwargs.pop("observation_keys", None)  # Derived from the policy's sensor modalities.
         unsupported = (TACTILE_FEATURE_SHAPES.keys() & set(self.sensor_modalities)) - {"finger_tactile_force"}
         if unsupported:
             raise ValueError(f"Sim has no dense tactile producer for: {sorted(unsupported)}")

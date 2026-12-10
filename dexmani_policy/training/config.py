@@ -42,6 +42,7 @@ def validate_config(cfg, policy_class):
         raise ValueError("training.max_grad_norm must be finite and nonnegative")
     for name in ("total_train_steps", "log_interval_steps", "gradient_accumulation_steps"):
         positive_int(cfg.training.loop[name], f"training.loop.{name}")
+    positive_int(cfg.training.save_interval_steps, "training.save_interval_steps")
 
     if cfg.optimizer.get("obs_lr") is not None and cfg.optimizer.obs_lr < 0:
         raise ValueError("optimizer.obs_lr must be non-negative (0 freezes obs_encoder in eval mode)")
@@ -50,24 +51,3 @@ def validate_config(cfg, policy_class):
         raise ValueError(f"{policy_class.__name__} does not support {cfg.action_key}")
     if cfg.agent.get("center_rotvec", False) and cfg.action_key != "action_rotvec":
         raise ValueError("agent.center_rotvec requires action_rotvec")
-    foresight = cfg.agent.get("foresight_enabled", False)
-    if foresight and not cfg.training.use_ema:
-        raise ValueError("Hand Query Foresight requires training.use_ema=true")
-    if cfg.eval.use_ema and not cfg.training.use_ema:
-        raise ValueError("eval.use_ema requires training.use_ema=true")
-    # Explicit Hydra overrides can still replace an interpolation.
-    for key in ("horizon", "n_obs_steps", "n_action_steps"):
-        if cfg.agent[key] != cfg[key]:
-            raise ValueError(f"Override {key} at the top level")
-    if (cfg.dataset.horizon, cfg.dataset.obs_horizon) != (cfg.horizon, cfg.n_obs_steps):
-        raise ValueError("Override dataset window length and history via horizon and n_obs_steps")
-    if cfg.dataset.action_key != cfg.action_key:
-        raise ValueError("Override action_key at the top level")
-    if "pc_dim" in cfg.agent and cfg.dataset.get("pc_dim") != cfg.agent.pc_dim:
-        raise ValueError("Override point cloud channels via agent.pc_dim")
-    if cfg.env_runner.task_name != cfg.task_name:
-        raise ValueError("Override task_name at the top level")
-    if cfg.dataset.get("foresight_enabled", False) != foresight:
-        raise ValueError("Dataset and agent foresight_enabled settings must match")
-    if "future_horizon" in cfg.dataset and cfg.dataset.future_horizon != cfg.n_action_steps:
-        raise ValueError("Hand Query Foresight requires dataset.future_horizon == n_action_steps")

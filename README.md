@@ -29,7 +29,9 @@ python -m pip check
 
 ### 训练
 
-训练入口按 Hydra 配方读取示教。每个样本包含 `horizon` 步，策略根据窗口前 `n_obs_steps` 帧观测学习预测动作序列。默认输出为 `experiments/<policy>/<task>/<run>/`，其中 `config.yaml` 和 `metrics.jsonl` 保存运行配置与指标，`checkpoints/` 保存 `latest.pt` 和定期 checkpoint。单个 checkpoint 包含用于加载策略的生效配置。
+训练入口按 Hydra 配方读取示教。通过顶层 `task_name`、`zarr_path`、`action_key`、`horizon`、`n_obs_steps` 和 `n_action_steps` 设置数据和控制窗口。每个样本包含 `horizon` 步，策略根据窗口前 `n_obs_steps` 帧观测预测动作序列。点云通道数在具有 `agent.pc_dim` 的配方中从该键设置。`hand_query_foresight` 通过 `agent.foresight_enabled` 切换辅助损失，两组训练采用相同的窗口，未来监督的间隔由 `n_action_steps` 决定。
+
+默认输出为 `experiments/<policy>/<task>/<run>/`。`config.yaml` 和 `metrics.jsonl` 保存生效配置与指标。训练默认每 20,000 次 optimizer update 保存 checkpoint，可用 `training.save_interval_steps` 修改。正常结束或收到 SIGINT/SIGTERM 时也会保存，`checkpoints/latest.pt` 指向最近一次保存的文件。同一实验目录一次只运行一个训练进程。
 
 ```bash
 RUN=experiments/dp3/pick_apple_messy/example
@@ -43,11 +45,11 @@ python -m dexmani_policy.training.resume --run "$RUN" \
     --zarr-path /new/data/pick_apple_messy.zarr --device cuda:0
 ```
 
-`initialization.policy` 加载模型权重和 Normalizer，以当前 seed 和新的 Optimizer、Scheduler 从第 0 步开始。Resume 恢复模型、EMA、Optimizer、Scheduler、训练步数、采样位置和训练进程 RNG。移动数据目录后可用 `--zarr-path` 指定新位置，继续使用相同的数据内容、回合顺序和划分。更换数据时使用 Warm Start。[本地训练入口](scripts/training/train.sh) · [远程训练与续训](SSH服务器训练部署.md)
+从头训练时按配方加载所需的预训练权重并拟合 Normalizer。`initialization.policy` 用兼容的动作表示和模型结构加载 checkpoint 的模型权重与 Normalizer，以当前 seed 和新的 Optimizer、Scheduler 从第 0 步开始。Resume 使用 checkpoint 中的生效配置，恢复模型、EMA、Optimizer、Scheduler、训练步数、采样位置和训练进程 RNG。Warm Start、Resume 和部署所需的模型参数与归一化状态已包含在 checkpoint 中。移动数据目录后可用 `--zarr-path` 指定新位置，保留原数据内容、回合顺序和划分。DexJoCo 续训也会校验训练数据的随机化分组。更换数据时使用 Warm Start。[本地训练入口](scripts/training/train.sh) · [远程训练与续训](SSH服务器训练部署.md)
 
 ### 闭环评测与回放
 
-评测入口从 checkpoint 恢复策略并选择对应的仿真环境。评测和部署默认按 checkpoint 的 `eval.use_ema` 选择权重，评测时可用 `--weights ema` 或 `--weights raw` 覆盖。策略用最近 `n_obs_steps` 帧观测预测一段动作，环境默认执行其中的 `n_action_steps` 步，再用更新后的观测重新预测。[评测入口](scripts/eval/evaluate.sh)
+评测和部署默认根据 checkpoint 的 `training.use_ema` 选择 EMA 或原始权重，并使用 `agent.num_inference_steps` 设置采样步数。评测可用 `--weights ema`、`--weights raw` 和 `--inference-steps N` 覆盖。策略用最近 `n_obs_steps` 帧观测预测一段动作，环境默认执行其中的 `n_action_steps` 步，再用更新后的观测重新预测。[评测入口](scripts/eval/evaluate.sh)
 
 默认评测 3 组，每组 50 个回合，报告各组成功率的均值与样本标准差。DexManiSim 用固定场景种子池划分评测组，DexJoCo 用各组的种子初始化环境。每完成一组就在 `eval/<eval_run>/result_details.json` 保存结果。进程中断时，当前组可能丢失。`--video` 与 `--save-replay` 分别开启视频和动作回放，可独立使用或同时开启。
 
@@ -60,7 +62,7 @@ python -m dexmani_policy.evaluate "$RUN" --save-replay --output-dir "$RUN/eval/r
 python -m dexmani_policy.replay_eval --eval-dir "$RUN/eval/replay_example" --eval-seed 0 --episode-index 0
 ```
 
-Replay 使用当前模拟器重建场景并执行记录的动作，报告实际终止和成功结果。输出目录中的 `exports/` 保存回放导出及相机标定数据。[回放入口](dexmani_policy/replay_eval.py)
+Replay 使用当前模拟器重建场景并执行记录的动作，报告实际终止和成功结果。每个导出目录的 `metadata.json` 用 `frame_count`、`dt` 和 `keyframe_indices` 描述导出时间，帧 `i` 对应 `i * dt` 秒。相机内外参存于同一文件。连续 RGB 视频的相机外参按视频帧排列，其余外参按关键帧排列。深度 NPZ 保存深度、有效掩码、深度范围和对应帧时间。[回放入口](dexmani_policy/replay_eval.py)
 
 ## 策略配方
 

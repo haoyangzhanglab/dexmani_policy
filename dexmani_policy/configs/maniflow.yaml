@@ -76,6 +76,3 @@ optimizer:
 
 training:
   use_compile: true
-
-eval:
-  inference_steps: ${agent.num_inference_steps}

@@ -12,7 +12,7 @@ class SequenceSampler:
         pad_after: int = 0,
         *,
         episode_mask: np.ndarray,
-        fields: dict[str, slice | None] | None = None,
+        fields: dict[str, slice | None],
         field_horizons: dict[str, int] | None = None,
         frame_stride: int = 1,
     ):
@@ -29,9 +29,8 @@ class SequenceSampler:
         self.episode_store = episode_store
         offsets = range(sequence_length)
         horizons = field_horizons or {}
-        columns_by_key = dict.fromkeys(episode_store.keys()) if fields is None else fields
         self.fields: dict[str, tuple[slice | None, range | tuple[int, ...]]] = {
-            key: (columns, offsets[:horizons.get(key):frame_stride]) for key, columns in columns_by_key.items()
+            key: (columns, offsets[:horizons.get(key):frame_stride]) for key, columns in fields.items()
         }
 
     def __len__(self) -> int:

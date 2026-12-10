@@ -35,7 +35,6 @@ class RGBPointObservationEncoder(nn.Module):
             raise ValueError("rgb_semantic_sampling must be 'center' or 'group_mean'")
         self.rgb_semantic_sampling = rgb_semantic_sampling
         self.num_points = num_points
-        self.rgb_backbone_name = rgb_backbone_name
         self.n_obs_steps = n_obs_steps
         self.state_key = state_key
 
@@ -65,18 +64,6 @@ class RGBPointObservationEncoder(nn.Module):
         self.token_type_embedding = nn.Parameter(torch.empty(1, 2, self.out_dim))
         nn.init.normal_(self.token_type_embedding, std=0.02)
         self.token_norm = nn.LayerNorm(self.out_dim)
-
-    @property
-    def effective_config(self) -> dict:
-        return {
-            "pc_encoder_config": {**self.spatial_encoder.effective_config, **self.patch_encoder.effective_config},
-            "fps_random_config": self.patch_encoder.fps_random_config,
-            "rgb_backbone_name": self.rgb_backbone_name,
-            "rgb_semantic_sampling": self.rgb_semantic_sampling,
-            "rgb_backbone_config": {
-                **self.rgb_encoder.effective_config, **self.image_processor.config,
-            },
-        }
 
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
         points = preprocess_point_cloud(

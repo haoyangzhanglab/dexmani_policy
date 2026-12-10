@@ -31,7 +31,12 @@ class DQRISE(Policy):
         source = cfg.initialization.codebook
         if source is None:
             raise ValueError("Fresh DQ-RISE training requires initialization.codebook")
-        codebook, hand_affine = load_codebook(source, task_name=cfg.task_name, training_data=cfg.training_data)
+        store = dataset.episode_store
+        codebook, hand_affine = load_codebook(
+            source, task_name=cfg.task_name,
+            train_sources=store.source_groups(dataset.train_mask),
+            val_sources=store.source_groups(dataset.val_mask),
+        )
         with open_dict(cfg.agent):
             cfg.agent.num_codes = codebook.num_codes
         model = create_policy(cfg)

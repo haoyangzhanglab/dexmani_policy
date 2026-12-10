@@ -6,45 +6,22 @@ import torch.nn.functional as F
 
 from dexmani_policy.common.image_util import resize_image_transform
 
-IMAGENET_MEAN = (0.485, 0.456, 0.406)
-IMAGENET_STD = (0.229, 0.224, 0.225)
-
-IMAGE_PROCESSOR_PRESETS: dict[str, dict] = {
-    "dino": {
-        "image_size": (224, 224),
-        "image_mean": IMAGENET_MEAN,
-        "image_std": IMAGENET_STD,
-        "interpolation": "bilinear",
-    },
-    "resnet": {
-        "image_size": (224, 224),
-        "image_mean": IMAGENET_MEAN,
-        "image_std": IMAGENET_STD,
-        "interpolation": "bilinear",
-    },
-    "siglip": {
-        "image_size": (224, 224),
-        "image_mean": (0.5, 0.5, 0.5),
-        "image_std": (0.5, 0.5, 0.5),
-        "interpolation": "bilinear",
-    },
-}
-
 
 class ImageProcessor(torch.nn.Module):
     """Convert CHW uint8 or float32 [0,1] RGB batches, then resize and normalize."""
 
     def __init__(
         self,
-        image_size: int | Sequence[int] | None = None,
-        image_mean: Sequence[float] = IMAGENET_MEAN,
-        image_std: Sequence[float] = IMAGENET_STD,
-        interpolation: str = "bilinear",
+        *,
+        image_size: int | Sequence[int],
+        image_mean: Sequence[float],
+        image_std: Sequence[float],
+        interpolation: str,
     ):
         super().__init__()
         if isinstance(image_size, int):
             image_size = (image_size, image_size)
-        self.image_size = tuple(map(int, image_size)) if image_size is not None else None
+        self.image_size = tuple(map(int, image_size))
         self.register_buffer("image_mean", torch.tensor(image_mean, dtype=torch.float32), persistent=False)
         self.register_buffer("image_std", torch.tensor(image_std, dtype=torch.float32), persistent=False)
         for name, value in (
@@ -59,27 +36,6 @@ class ImageProcessor(torch.nn.Module):
         self.interpolation = interpolation.lower()
         if self.interpolation not in ("nearest", "bilinear", "bicubic"):
             raise ValueError(f"Unsupported interpolation: {interpolation}")
-
-    @classmethod
-    def from_preset(cls, name: str, config: dict | None = None) -> "ImageProcessor":
-        """Select preprocessing settings from the combined RGB encoder config."""
-        config = config or {}
-        preset = IMAGE_PROCESSOR_PRESETS["dino" if name == "dinov3" else name]
-        return cls(
-            **{
-                key: config[key] if config.get(key) is not None else default
-                for key, default in preset.items()
-            }
-        )
-
-    @property
-    def config(self) -> dict:
-        return {
-            "image_size": self.image_size,
-            "image_mean": self.image_mean.tolist(),
-            "image_std": self.image_std.tolist(),
-            "interpolation": self.interpolation,
-        }
 
     @overload
     def process_images(
@@ -101,13 +57,12 @@ class ImageProcessor(torch.nn.Module):
         if images.dtype == torch.uint8:
             images = images.to(torch.float32).div_(255.0)
         if return_transform:
-            output_hw = self.image_size or images.shape[-2:]
-            if self.interpolation == "nearest" and tuple(output_hw) != images.shape[-2:]:
+            if self.interpolation == "nearest" and self.image_size != images.shape[-2:]:
                 raise ValueError("tracked nearest resize does not use the half-pixel convention")
-            transform = resize_image_transform(images.shape[-2:], output_hw, device=images.device)
+            transform = resize_image_transform(images.shape[-2:], self.image_size, device=images.device)
             transform = torch.broadcast_to(transform, (images.shape[0], 3, 3))
 
-        if self.image_size is not None and self.image_size != images.shape[-2:]:
+        if self.image_size != images.shape[-2:]:
             images = F.interpolate(
                 images,
                 size=self.image_size,

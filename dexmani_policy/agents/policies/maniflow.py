@@ -33,10 +33,6 @@ class ManiFlowEncoder(nn.Module):
 
         self.out_dim = self.pc_encoder.out_dim + self.state_encoder.out_dim
 
-    @property
-    def effective_config(self):
-        return {"pc_encoder_config": self.pc_encoder.effective_config}
-
     def forward(self, obs: dict) -> torch.Tensor:
         pc = preprocess_point_cloud(
             obs["point_cloud"],

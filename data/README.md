@@ -4,7 +4,7 @@
 
 ## 任务示教
 
-每个任务的示教保存在一个 Zarr 2 目录中。`data/` 保存按时间对齐的观测和动作，`meta/episode_ends` 标记回合边界，Zarr 属性记录任务、动作空间和控制周期。训练按配方的 `dataset.sensor_modalities` 和 `action_key` 读取字段。动作宽度包含配方启用的辅助目标。设为 `null` 的 `agent.action_dim` 或 `agent.state_dim` 从数据推断，显式指定的宽度须与数据一致。[策略配置](../dexmani_policy/configs)
+每个任务的示教保存在一个 Zarr 2 目录中。`data/` 保存按时间对齐的观测和动作，`meta/episode_ends` 标记回合边界，Zarr 属性记录任务、动作空间和控制周期。用顶层 `zarr_path` 选择示教，用 `action_key` 选择动作字段。训练按 `dataset.sensor_modalities` 读取观测。动作宽度包含配方启用的辅助目标。设为 `null` 的 `agent.action_dim` 或 `agent.state_dim` 从数据推断，显式指定的宽度须与数据一致。[策略配置](../dexmani_policy/configs)
 
 | 数据来源 | 示教位置 | 默认动作表示与配置 |
 | --- | --- | --- |
@@ -33,3 +33,5 @@ AdapTac 的 `tactile=force` 读取每指合力 `finger_tactile_force`，`tactile
 | DQ-RISE | 从示教中的 XHand 关节目标学习离散手姿码本。[VQ-VAE 预训练入口](../scripts/pretrain/vqvae.sh) | `codebook.npz` → `initialization.codebook` |
 
 AFRO 和 CordViP 用 `--resume-from RUN_DIR` 续训，移动原有示教后可同时指定 `--zarr-path NEW_PATH`。
+
+划分由数据中的同源回合分组以及 `dataset.seed`、`dataset.val_episodes` 和 `dataset.max_train_episodes` 确定。VQ-VAE 导出的码本保存训练和验证的来源回合 ID，DQ-RISE 从头训练时核对码本来源是否超出策略划分。
