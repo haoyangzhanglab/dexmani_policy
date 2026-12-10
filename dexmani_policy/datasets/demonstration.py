@@ -119,10 +119,10 @@ class DemonstrationDataset(torch.utils.data.Dataset):
 
     def __getitems__(self, indices):
         keys = [index if isinstance(index, tuple) else (index, None) for index in indices]
-        samples = self.sampler.sample_batch([index for index, _ in keys])
-        return [self._prepare_sample(sample, seed) for sample, (_, seed) in zip(samples, keys)]
+        samples, _ = self.sampler.sample_batch([index for index, _ in keys])
+        return [self.prepare_sample(sample, seed) for sample, (_, seed) in zip(samples, keys)]
 
-    def _prepare_sample(self, sample, seed=None):
+    def prepare_sample(self, sample, seed=None):
         data = self.sample_to_data(sample)
         obs = data["obs"]
         # Each sample has a separate writable row range for in-place augmentation.

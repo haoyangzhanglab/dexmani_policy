@@ -11,6 +11,9 @@ from torch import Tensor, nn
 
 from dexmani_policy.common.config import positive_int
 
+DQ_RISE_EXPORT = "equal_weight_pc1_radians"
+XHAND_EXPORT = "xhand_learned_rvq_pc1"
+
 
 def codebook_distances(values: Tensor, prototypes: Tensor) -> Tensor:
     """Direct FP32 distances preserve nearest indices for nearly coincident poses."""
@@ -33,9 +36,10 @@ class HandStateCodebook(nn.Module):
     def encode(self, hand: Tensor) -> Tensor:
         """Choose the nearest full hand pose, then encode its ordered rank."""
         distances = codebook_distances(hand.reshape(-1, self.hand_dim), self.hand_prototypes)
-        indices = distances.argmin(-1).reshape(hand.shape[:-1])
+        nearest, indices = distances.min(-1)
         continuous = indices.float() / max(self.num_codes - 1, 1) * 2.0 - 1.0
-        return continuous.unsqueeze(-1)
+        # Keep invalid poses visible to the trainer's finite-loss check.
+        return continuous.masked_fill_(~nearest.isfinite(), torch.nan).reshape(*hand.shape[:-1], 1)
 
     def decode(self, continuous: Tensor) -> Tensor:
         """Round scalar ranks half-up and return their hand poses."""
@@ -61,8 +65,16 @@ def load_codebook(
         if prior_task != task_name:
             logger.warning("Using %s VQ codebook for policy task %s", prior_task, task_name)
         else:
-            extra_fit = set(data["train_source_episodes"].tolist()) - train_sources
-            extra_val = set(data["val_source_episodes"].tolist()) - (train_sources | val_sources)
+            fit_sources = set(data["train_source_episodes"].tolist())
+            validation_sources = set(data["val_source_episodes"].tolist())
+            held_out = fit_sources & val_sources
+            if data["codebook_export"].item() == XHAND_EXPORT:
+                # XHand selects its exported checkpoint by validation MAE.
+                held_out.update(validation_sources & val_sources)
+            if held_out:
+                raise ValueError(f"VQ fitting or table-selection split overlaps {len(held_out)} held-out policy sources")
+            extra_fit = fit_sources - train_sources
+            extra_val = validation_sources - (train_sources | val_sources)
             if extra_fit or extra_val:
                 logger.warning(
                     "VQ training used %d sources outside policy training, "

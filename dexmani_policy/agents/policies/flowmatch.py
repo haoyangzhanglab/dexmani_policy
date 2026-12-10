@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from dexmani_policy.agents.action_decoders.ditx_flow import build_ditx_flow
+from dexmani_policy.agents.action_decoders.flow import build_ditx_flow
 from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
 from dexmani_policy.agents.policies.base import Policy
 

@@ -9,11 +9,9 @@ import numpy as np
 import torch
 from torch import Tensor
 
+from dexmani_policy.agents.hand_prior.codebook import DQ_RISE_EXPORT, XHAND_EXPORT
 from dexmani_policy.agents.hand_prior.vqvae import HandVQVAE
 from dexmani_policy.common.io_util import atomic_path
-
-DQ_RISE_EXPORT = "equal_weight_pc1_radians"
-XHAND_EXPORT = "xhand_learned_rvq_pc1"
 
 
 def validate_codebook_export(name: str) -> str:

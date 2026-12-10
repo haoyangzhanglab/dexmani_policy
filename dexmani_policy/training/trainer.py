@@ -111,7 +111,7 @@ def run_trainer(trainer: "PolicyTrainer", *, max_updates: int | None = None) -> 
 class PolicyTrainer:
     def __init__(self, cfg, model, dataset, *, checkpoint=None):
         device = torch.device(cfg.training.device)
-        self._resume_rng_state = checkpoint.require_rng_state(device.type) if checkpoint is not None else None
+        self.resume_rng_state = checkpoint.require_rng_state(device.type) if checkpoint is not None else None
         if model.requires_ema_for_loss and not cfg.training.use_ema:
             raise ValueError(f"{type(model).__name__} requires training.use_ema=true")
 
@@ -120,7 +120,7 @@ class PolicyTrainer:
         self.freeze_obs_encoder = (cfg.optimizer.lr if obs_lr is None else obs_lr) == 0
         if self.freeze_obs_encoder:
             model.obs_encoder.requires_grad_(False)
-        self._set_training_mode()
+        self.set_training_mode()
         ema_model = None
         ema_updater = None
         if cfg.training.use_ema:
@@ -161,7 +161,7 @@ class PolicyTrainer:
         self.logger = ExperimentLogger(cfg, resume_step=self.global_step if checkpoint is not None else None)
         self.checkpoint_dir = self.logger.output_dir / "checkpoints"
 
-    def _set_training_mode(self):
+    def set_training_mode(self):
         self.model.train()
         if self.freeze_obs_encoder:
             self.model.obs_encoder.eval()
@@ -188,7 +188,7 @@ class PolicyTrainer:
         self.global_step += 1
         return grad_norm
 
-    def _forward_microbatch(self, batch, *, log_metrics: bool):
+    def forward_microbatch(self, batch, *, log_metrics: bool):
         count = batch["action"].shape[0]
         batch = dict_apply(batch, lambda x: x.to(self.device, non_blocking=True))
         with torch.amp.autocast(
@@ -258,7 +258,7 @@ class PolicyTrainer:
             group for group in self.optimizer.param_groups
             if any(name.startswith("action_decoder.") for name in group["param_names"])
         )
-        self._set_training_mode()
+        self.set_training_mode()
         self.optimizer.zero_grad(set_to_none=True)
         with training_signals() as stop, tqdm(
             initial=self.global_step,
@@ -269,9 +269,9 @@ class PolicyTrainer:
             miniters=1,
         ) as pbar:
             try:
-                if self._resume_rng_state is not None:
-                    set_rng_state(self._resume_rng_state, self.device)
-                    self._resume_rng_state = None
+                if self.resume_rng_state is not None:
+                    set_rng_state(self.resume_rng_state, self.device)
+                    self.resume_rng_state = None
                 while self.global_step < stop_step:
                     epoch, groups = epoch_batch_groups(
                         loader, self.global_step, updates_per_epoch, accumulation,
@@ -284,7 +284,7 @@ class PolicyTrainer:
                             or self.global_step + 1 == stop_step
                         )
                         finite_loss, group_metrics = backward_microbatches(
-                            iterator, group_size, self.trainable_parameters, self._forward_microbatch,
+                            iterator, group_size, self.trainable_parameters, self.forward_microbatch,
                             device=self.device, log_metrics=record_group,
                         )
                         lr = action_group["lr"]

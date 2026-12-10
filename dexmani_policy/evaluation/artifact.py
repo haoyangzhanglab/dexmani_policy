@@ -8,7 +8,7 @@ from dexmani_policy.common.io_util import atomic_path
 DEXJOCO_RNG_NAMES = ("reset_rng", "dynamics_rng", "visual_rng")
 
 
-def _numpy_json(value):
+def numpy_json_value(value):
     if isinstance(value, np.ndarray):
         return value.tolist()
     if isinstance(value, np.generic):
@@ -18,7 +18,7 @@ def _numpy_json(value):
 
 def save_artifact(path: Path, actions: np.ndarray, state: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(state, default=_numpy_json, allow_nan=False)
+    payload = json.dumps(state, default=numpy_json_value, allow_nan=False)
     with atomic_path(path) as temporary, temporary.open("wb") as stream:
         np.savez_compressed(stream, actions=actions, metadata=payload)
 

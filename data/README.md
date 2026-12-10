@@ -1,59 +1,59 @@
 # 示教数据与预训练权重
 
-示教提供策略学习所需的观测与动作。部分配方还用外部权重或从示教预训练的产物初始化观测编码器与手姿表示。[策略配方](../README.md#策略配方)
+所有配方都需要任务示教。FlowMatch、SAT 和 DQ-RISE 默认加载 DINOv2 视觉权重。DQ-RISE 从头训练还需手姿码本，CordViP 可选用预训练观测编码器。以下命令均从仓库根目录运行。[策略配方](../README.md#策略配方)
 
 ## 任务示教
 
-每个任务的示教保存在一个 Zarr 2 目录中。`data/` 保存按时间对齐的观测和动作，`meta/episode_ends` 标记回合边界，Zarr 属性记录任务、动作空间和控制周期。用顶层 `zarr_path` 选择示教，用 `action_key` 选择动作字段。训练按 `dataset.sensor_modalities` 读取观测。设为 `null` 的 `agent.action_dim` 或 `agent.state_dim` 从数据推断，显式指定的宽度须与数据一致。[策略配置](../dexmani_policy/configs)
+每个任务保存为一个 Zarr 2 目录。`data/` 下的观测与动作按时间步对齐，`meta/episode_ends` 记录每个回合的结束位置，根属性记录 `task_name`、`action_space` 和控制周期 `dt`。训练读取 `dataset.sensor_modalities` 中的观测和 `action_key` 指定的动作字段。
 
-| 数据来源 | 示教位置 | 默认动作表示与配置 |
+| 数据来源 | 示教位置 | 配方与动作 |
 | --- | --- | --- |
-| [DexManiSim](https://github.com/haoyangzhanglab/dexmani_sim) | `robot_data/dexmani_sim/<task>.zarr` | 默认使用关节动作 `action`。 |
-| [DexJoCo](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md#1-在-dexjoco-导出示教) | `robot_data/dexjoco/<task>.zarr` | `+eval=dexjoco_env` 同时切换数据路径、机器人状态、动作和评测环境。`dp`、`dp3`、`flowmatch` 支持该配置，读取 `proprio` 和末端动作 `action_rotvec`。 |
-| 真机 | 通过 `zarr_path` 指定 | 使用同一 Zarr 格式，观测和动作按所选配方读取。 |
+| [DexManiSim](https://github.com/haoyangzhanglab/dexmani_sim) | `robot_data/dexmani_sim/<task>.zarr` | 默认读取关节动作 `action`。 |
+| [DexJoCo 示教导出](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md#1-在-dexjoco-导出示教) | `robot_data/dexjoco/<task>.zarr` | `dp`、`dp3`、`flowmatch` 可加 `+eval=dexjoco_env`，同时切换数据路径、状态 `proprio`、末端动作 `action_rotvec` 和评测环境。 |
+| 真机 | 用 `zarr_path` 指定 | 按同一 Zarr 结构保存配方所需的观测和动作。 |
 
-Hand Query 读取形状为 `(5, 3)` 的 `finger_tactile_force`。DexManiSim 已对该字段做传感器归一化，策略使用 `identity` 保留输入值。
+Hand Query 需要机器人基座坐标系下的场景点云、腕部位姿 `eef_pose`、指尖位置 `fingertip_xyz` 和五指触觉力 `finger_tactile_force`。每帧触觉力形状为 `(5, 3)`，DexManiSim 已完成传感器归一化，配方使用 `identity` 保留其数值。FlowMatch、SAT 和 DQ-RISE 用 `camera_intrinsic`、`camera_extrinsic` 对齐点云和 RGB 特征，需提供与图像对应的相机标定。
 
-## 外部权重
-
-外部权重保存在 `data/pretrained/`，策略通过配方的 `initialization` 引用权重。激活已安装依赖的 Python 环境后，在仓库根目录运行以下命令准备默认权重。[下载入口](../scripts/utils/download_pretrained.sh)
+## 外部视觉权重
 
 ```bash
-bash scripts/utils/download_pretrained.sh
+./scripts/download_pretrained.sh
 ```
 
-默认下载 DINOv2-small，用于初始化 FlowMatch、SAT 和 DQ-RISE 的 RGB 编码器。DP 也可通过配方切换到 DINOv2。脚本接受 `dinov2`、`dinov3` 和 `siglip` 三个模型名。
+默认将 DINOv2-small 下载到 `data/pretrained/dinov2-small/`，供 FlowMatch、SAT 和 DQ-RISE 使用。脚本也接受 `dinov3` 和 `siglip` 参数。更换模型时需同步修改配方的 RGB 编码器和 `initialization.rgb`。DP 默认使用 ResNet。[下载脚本](../scripts/download_pretrained.sh)
 
-DP 使用全局图像特征。FlowMatch、SAT 和 DQ-RISE 用相机内外参将点云 patch 中心投影到处理后的图像，在 ViT 特征网格上做双线性采样。处理后的图像高、宽均须是 ViT patch 尺寸的整数倍。相机后方或图像外的中心保留几何特征，RGB 特征置零。
+## CordViP 观测编码器
 
-## 从示教预训练
-
-| 下游配方 | 预训练输入 | 产物与初始化配置 |
-| --- | --- | --- |
-| CordViP | 从手与物体点云、关节状态学习交互表征。启用接触损失时还需 `contact_map` 标签。[接触标签生成](../dexmani_policy/datasets/preprocess/contact_map.py) | `encoder.pt` → `initialization.encoder` |
-| DQ-RISE | 从示教中的 XHand 关节目标学习离散手姿码本。 | `codebook.npz` → `initialization.codebook` |
-
-CordViP 的默认配方使用离线接触标签。安装可选依赖 `python -m pip install -e '.[preprocess]'` 后，从原始示教生成带标签的预训练集。默认输出为原示教旁的 `cordvip/<原文件名>`，保留回合边界、手和物体的 XYZ 及关节状态。
+使用预训练编码器时，先从手与物体点云生成接触标签，再用带标签的示教预训练。生成的数据位于原 Zarr 旁的 `cordvip/<task>.zarr`。下游策略训练读取含动作的原始示教，并加载导出的编码器和观测归一化参数。
 
 ```bash
-python -m dexmani_policy.datasets.preprocess.contact_map \
-  --zarr-path robot_data/dexmani_sim/pick_apple_messy.zarr
+TASK=pick_apple_messy
+CORD_RUN="experiments/pretrain/cordvip/$TASK/example"
+python -m pip install -e '.[preprocess]'
+python -m dexmani_policy.datasets.preprocess.contact_map --zarr-path "robot_data/dexmani_sim/$TASK.zarr"
+python -m dexmani_policy.training.pretrain.obs.cordvip task_name="$TASK" workspace.output_dir="$CORD_RUN"
+python -m dexmani_policy.train --config-name=cordvip task_name="$TASK" initialization.encoder="$CORD_RUN/encoder.pt"
 ```
 
-从仓库根目录运行对应的预训练模块。CordViP 的接触损失设为零时，可用 `zarr_path` 直接指定原始示教。下游策略训练使用含动作的原始示教。
+仅训练协调目标时，跳过标签生成，在编码器预训练命令中加 `model.contact_loss_weight=0` 和 `zarr_path="robot_data/dexmani_sim/$TASK.zarr"`。预训练中断后可用 `python -m dexmani_policy.training.pretrain.obs.cordvip --resume-from "$CORD_RUN"` 继续。策略加载编码器时会核对示教中记录的手与物体点云、关节状态的预处理方式。
+
+## DQ-RISE 手姿码本
+
+先下载上文的视觉权重，再用 VQ-VAE 从示教的 12 维 XHand 关节目标学习码本。策略沿用码本的手部归一化参数，用下游训练示教拟合 7 维手臂动作的归一化参数。
 
 ```bash
-python -m dexmani_policy.training.pretrain.obs.cordvip
-python -m dexmani_policy.training.pretrain.hand_prior.vqvae
+TASK=pick_apple_messy
+VQ_RUN="experiments/pretrain/vqvae/$TASK/example"
+python -m dexmani_policy.training.pretrain.hand_prior.vqvae task_name="$TASK" workspace.output_dir="$VQ_RUN"
+python -m dexmani_policy.train --config-name=dqrise task_name="$TASK" initialization.codebook="$VQ_RUN/codebook.npz"
 ```
 
-CordViP 预训练用 `--resume-from RUN_DIR` 续训，移动原有示教后可同时指定 `--zarr-path NEW_PATH`。训练结束后导出 `encoder.pt`。初始化策略时，编码器及其手点云、物体点云和关节状态的归一化参数一同加载。
+默认从最后一轮导出码本。在 VQ-VAE 命令中加 `--config pretrain/hand_prior/vqvae_xhand` 可使用 XHand 配方，导出验证集手姿重建平均绝对误差最低的码本。
 
-可从任意已保存的 CordViP 预训练 checkpoint 单独导出编码器。
+## 少样本实验与数据划分
 
-```bash
-python -m dexmani_policy.training.pretrain.obs.cordvip \
-  --export-encoder RUN_DIR/checkpoints/latest.pt encoder.pt
-```
+`dataset.seed`、`dataset.val_episodes` 和 `dataset.max_train_episodes` 控制回合划分与示教预算，`training.seed` 用于策略训练。同任务比较应使用相同来源的示教。仿真按 Zarr 的回合顺序识别来源，真机规范格式按 `source_episodes` 将同源片段归为一组。
 
-划分由数据中的同源回合分组以及 `dataset.seed`、`dataset.val_episodes` 和 `dataset.max_train_episodes` 确定。VQ-VAE 导出的码本保存手姿、手部归一化参数及训练和验证的来源回合 ID。DQ-RISE 拟合手臂的归一化参数，并直接使用码本中的手部参数。使用其他任务的码本或码本来源超出策略划分时，从头训练会记录警告。
+同任务实验中，若 CordViP 编码器训练、VQ-VAE 拟合或 XHand 码本选择使用了下游验证回合，策略加载产物时会报错。超出下游训练示教预算会告警。
+
+用完整策略 checkpoint 做 Warm Start 时，编码器或码本随策略一起加载，对应的 `initialization.encoder` 或 `initialization.codebook` 应为 `null`。[训练与续训](../README.md#训练)

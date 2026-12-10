@@ -5,11 +5,11 @@ from typing import Literal
 import torch
 from omegaconf import open_dict
 
-from dexmani_policy.agents.action_decoders.ditx_flow import build_ditx_flow
+from dexmani_policy.agents.action_decoders.flow import build_ditx_flow
 from dexmani_policy.agents.hand_prior.codebook import HandStateCodebook, load_codebook
 from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
 from dexmani_policy.agents.policies.base import Policy
-from dexmani_policy.common.normalizer import FieldNormalizer
+from dexmani_policy.common.normalizer import FieldNormalizer, feature_chunks, fit_limits
 
 
 class DQRISE(Policy):
@@ -21,8 +21,6 @@ class DQRISE(Policy):
 
     @classmethod
     def prepare_warm_start_config(cls, cfg, saved_agent) -> None:
-        if cfg.initialization.codebook is not None:
-            raise ValueError("Omit initialization.codebook when loading the table from initialization.policy")
         with open_dict(cfg.agent):
             cfg.agent.num_codes = saved_agent["num_codes"]
 
@@ -47,15 +45,12 @@ class DQRISE(Policy):
         model.configure_normalizer(field_dims, cfg.normalization)
         normalizer = model.normalizer
         fit_observation_normalizer(dataset, normalizer, cfg.normalization)
-        arm_chunks = store.iter_validated_chunks(
-            dataset.action_key, columns=slice(0, cls.arm_dim), episode_mask=dataset.train_mask,
-        )
-        normalizer.fit_field("action", arm_chunks)
-        arm = normalizer["action"]
+        # Validate the full training action while fitting only the arm affine.
+        arms = (chunk[..., :cls.arm_dim] for chunk in dataset.iter_normalization_data("action"))
+        arm_scale, arm_offset = fit_limits(feature_chunks("action", arms))
         # Hand joints stay in the coordinate system of the pretrained codebook.
         normalizer.fields["action"] = FieldNormalizer(
-            torch.cat((arm.scale, hand_scale)),
-            torch.cat((arm.offset, hand_offset)),
+            torch.cat((arm_scale, hand_scale)), torch.cat((arm_offset, hand_offset)), key="action",
         )
         return model
 
@@ -119,13 +114,13 @@ class DQRISE(Policy):
         )
         self.hand_codebook = HandStateCodebook(self.hand_dim, num_codes)
 
-    def _encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
+    def encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
         normalized = self.normalizer["action"].normalize(actions)
         arm = normalized[..., : self.arm_dim]
         rank = self.hand_codebook.encode(normalized[..., self.arm_dim :])
         return torch.cat((arm, rank), dim=-1)
 
-    def _decode_actions(self, prediction: torch.Tensor) -> torch.Tensor:
+    def decode_actions(self, prediction: torch.Tensor) -> torch.Tensor:
         arm = prediction[..., : self.arm_dim]
         hand = self.hand_codebook.decode(prediction[..., -1])
         return self.normalizer["action"].unnormalize(torch.cat((arm, hand), dim=-1))

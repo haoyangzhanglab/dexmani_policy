@@ -70,7 +70,7 @@ class PointContactHead(nn.Module):
         return self.score(F.relu(features)).squeeze(-1)
 
 
-class CordViP(nn.Module):
+class CordViPPretrainModel(nn.Module):
     def __init__(
         self, normalization, n_obs_steps=4,
         contact_loss_weight=1.0, arm_loss_weight=1.0, hand_loss_weight=1.0,
@@ -80,8 +80,7 @@ class CordViP(nn.Module):
         if not all(0 <= weight < inf for weight in weights) or not any(weights):
             raise ValueError("Loss weights must be finite, nonnegative, and at least one positive")
         self.encoder = ContactCoordinationEncoder()
-        dims = {"hand_pointcloud": 3, "object_pointcloud": 3, "joint_state": 19}
-        self.normalizer = LinearNormalizer(normalization_feature_shapes(dims, normalization))
+        self.normalizer = LinearNormalizer(normalization_feature_shapes(self.encoder.input_dims, normalization))
 
         robot_dim, object_dim, hand_dim, arm_dim = self.encoder.output_dims
         visual_dim = robot_dim + object_dim
@@ -105,7 +104,11 @@ class CordViP(nn.Module):
             key: self.normalizer[key].normalize(value) if key in self.normalizer.fields else value
             for key, value in batch["obs"].items()
         }
-        robot_pc, object_pc, hand_state, arm_state = self.encoder(obs)
+        robot_pc, object_pc = self.encoder.encode_points(obs)
+        if self.arm_loss_weight or self.hand_loss_weight:
+            hand_state, arm_state = self.encoder.encode_joints(
+                obs["joint_state"], joint_history_mask=batch["joint_history_mask"],
+            )
         loss = robot_pc.new_zeros(())
         metrics = {}
         if self.arm_loss_weight > 0:
@@ -133,8 +136,6 @@ class CordViP(nn.Module):
 
 def export_encoder(checkpoint: Checkpoint, output_path: str | Path) -> None:
     cfg = checkpoint.effective_config
-    if cfg["dataset"].get("_target_") != "dexmani_policy.datasets.pretrain.cordvip.CordViPPretrainDataset":
-        raise ValueError("Encoder export requires a CordViP pretraining checkpoint")
     state = checkpoint.model_state
     payload: dict[str, Any] = {
         f"{name}_state": {
@@ -146,6 +147,12 @@ def export_encoder(checkpoint: Checkpoint, output_path: str | Path) -> None:
     if not payload["encoder_state"]:
         raise ValueError("Checkpoint has no encoder.* parameters")
     payload["normalization"] = cfg["normalization"]
+    payload["data_processing"] = {
+        key: value for key, value in (cfg["data_processing"] or {}).items()
+        if key in ContactCoordinationEncoder.input_dims
+    }
+    payload["task_name"] = cfg["task_name"]
+    payload["train_source_episodes"] = cfg["training_data"]["train_source_episodes"]
     output_path = Path(output_path).expanduser()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with atomic_path(output_path) as temporary:
@@ -153,7 +160,7 @@ def export_encoder(checkpoint: Checkpoint, output_path: str | Path) -> None:
 
 
 @torch.no_grad()
-def evaluate(model: CordViP, dataset, batch_size: int, device: torch.device, *,
+def evaluate(model: CordViPPretrainModel, dataset, batch_size: int, device: torch.device, *,
              stop: StopRequest) -> dict[str, float] | None:
     if stop.requested:
         return None
@@ -203,10 +210,17 @@ def train(cfg: DictConfig, *, checkpoint: Checkpoint | None = None, max_updates:
     dataset = hydra.utils.instantiate(cfg.dataset, zarr_path=cfg.zarr_path, _convert_="all")
     record_dataset_path(cfg, dataset.episode_store)
     data_processing = dataset_observation_processing(dataset)
+    training_data = {
+        "train_source_episodes": sorted(dataset.episode_store.source_groups(dataset.train_mask)),
+        "val_source_episodes": sorted(dataset.episode_store.source_groups(dataset.val_mask)),
+    }
+    if checkpoint is not None and training_data != checkpoint.effective_config["training_data"]:
+        raise ValueError("CordViP pretraining source episodes changed on resume")
     if checkpoint is not None and data_processing != checkpoint.effective_config["data_processing"]:
         raise ValueError("Dataset observation processing differs from the saved configuration")
     with open_dict(cfg):
         cfg.data_processing = data_processing
+        cfg.training_data = training_data
     print(f"[Dataset] {dataset.training_summary()}")
     validation = dataset.get_validation_dataset()
     if validation is not None:
@@ -214,7 +228,7 @@ def train(cfg: DictConfig, *, checkpoint: Checkpoint | None = None, max_updates:
         print(f"[Dataset] val windows={len(validation):,}")
     loader = build_train_loader(cfg, dataset)
     batches_per_epoch = len(loader)
-    model = CordViP(cfg.normalization, n_obs_steps=dataset.obs_horizon, **cfg.model)
+    model = CordViPPretrainModel(cfg.normalization, n_obs_steps=dataset.obs_horizon, **cfg.model)
     updates_per_epoch = (batches_per_epoch + accumulation - 1) // accumulation
     if checkpoint is not None:
         model.load_state_dict(checkpoint.model_state, strict=True)

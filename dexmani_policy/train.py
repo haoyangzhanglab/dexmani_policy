@@ -1,7 +1,5 @@
 """Start a new policy run on one device with optional weight initialization."""
 
-import os
-
 import hydra
 from omegaconf import open_dict
 
@@ -10,16 +8,11 @@ from dexmani_policy.training.trainer import build_trainer, run_trainer
 
 
 @hydra.main(version_base=None, config_path=str(CONFIG_ROOT))
-def _train(cfg):
+def main(cfg):
     with open_dict(cfg):
         max_updates = cfg.pop("max_updates", None)
     trainer = build_trainer(cfg)
     run_trainer(trainer, max_updates=max_updates)
-
-
-def main():
-    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-    _train()
 
 
 if __name__ == "__main__":

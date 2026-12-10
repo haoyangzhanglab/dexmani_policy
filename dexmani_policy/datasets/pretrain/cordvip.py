@@ -34,11 +34,11 @@ class CordViPPretrainDataset(Dataset):
         self.train_mask, self.val_mask = split_episodes(
             store.episode_groups, seed=seed, val_episodes=val_episodes, max_train_episodes=max_train_episodes,
         )
-        self.sampler = self._build_sampler(self.train_mask)
+        self.sampler = self.build_sampler(self.train_mask)
         if not len(self.sampler):
             raise ValueError("No CordViP training windows")
 
-    def _build_sampler(self, mask: np.ndarray) -> SequenceSampler:
+    def build_sampler(self, mask: np.ndarray) -> SequenceSampler:
         return SequenceSampler(
             self.episode_store, self.obs_horizon, self.pad_before, self.pad_after,
             episode_mask=mask,
@@ -53,9 +53,13 @@ class CordViPPretrainDataset(Dataset):
 
     def __getitems__(self, indices: list[int]):
         batch = []
-        for sample in self.sampler.sample_batch(indices):
+        samples, field_rows = self.sampler.sample_batch(indices)
+        for index, sample in enumerate(samples):
             obs = {key: torch.as_tensor(sample[key]) for key in self.sensor_modalities}
-            item: dict[str, torch.Tensor | dict[str, torch.Tensor]] = {"obs": obs}
+            rows = field_rows["joint_state"][index]
+            item: dict[str, torch.Tensor | dict[str, torch.Tensor]] = {
+                "obs": obs, "joint_history_mask": torch.from_numpy(rows < rows[-1]),
+            }
             if "contact_map" in sample:
                 item["contact_map"] = torch.as_tensor(sample["contact_map"])
             batch.append(item)
@@ -77,7 +81,7 @@ class CordViPPretrainDataset(Dataset):
         if not self.val_mask.any():
             return None
         result = copy(self)
-        result.sampler = self._build_sampler(self.val_mask)
+        result.sampler = self.build_sampler(self.val_mask)
         if not len(result):
             raise ValueError("No CordViP validation windows in selected val episodes")
         return result

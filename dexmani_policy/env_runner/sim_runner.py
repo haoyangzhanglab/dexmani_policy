@@ -56,7 +56,7 @@ class EpisodeRunner:
         history = [history[0]] * (self.n_obs_steps - len(history)) + history
         return {name: [obs[name] for obs in history] for name in self.sensor_modalities}
 
-    def _run_episode(self, env, initial_observation, episode_seed: int | None, actions: list[np.ndarray] | None):
+    def run_episode(self, env, initial_observation, episode_seed: int | None, actions: list[np.ndarray] | None):
         self.obs_buffer.clear()
         self.update_obs(initial_observation)
         generator = None
@@ -92,7 +92,7 @@ class EpisodeRunner:
                 if done or truncated:
                     return task_done_step, info, bool(done), bool(truncated)
 
-    def _episode_result(
+    def episode_result(
         self, env, observation, *, eval_dir: Path, eval_seed: int, index: int, video: bool,
         replay_state: dict | None, episode_seed: int | None = None,
     ) -> dict[str, Any]:
@@ -100,7 +100,7 @@ class EpisodeRunner:
         if episode_seed is not None:
             result["episode_seed"] = episode_seed
         actions: list[np.ndarray] = []
-        steps, info, terminated, truncated = self._run_episode(
+        steps, info, terminated, truncated = self.run_episode(
             env, observation, episode_seed, actions if replay_state is not None else None,
         )
         if self.simulator == "dexjoco":
@@ -124,7 +124,7 @@ class EpisodeRunner:
             result["replay_artifact"] = path.as_posix()
         return result
 
-    def _validate_env(self, env):
+    def validate_env(self, env):
         if not np.isclose(env.dt, self.control_dt_s, rtol=1e-6, atol=1e-9):
             raise ValueError(f"Control period mismatch: Sim dt={env.dt} s, Policy control_dt_s={self.control_dt_s} s")
 
@@ -162,7 +162,7 @@ class SimRunner(EpisodeRunner):
             def fresh_env():
                 resources.close()
                 env = resources.enter_context(open_env(env_class, **env_kwargs))
-                self._validate_env(env)
+                self.validate_env(env)
                 return env
 
             for index, episode_seed in enumerate(episode_seeds):
@@ -179,7 +179,7 @@ class SimRunner(EpisodeRunner):
                     rejection = str(exc)
                     env = fresh_env()
                     observation, _ = env.reset(seed=episode_seed)
-                result = self._episode_result(
+                result = self.episode_result(
                     env, observation, eval_seed=eval_seed, index=index, episode_seed=episode_seed, video=video,
                     eval_dir=eval_dir, replay_state={"scene_info": env.scene_info} if save_replay else None,
                 )

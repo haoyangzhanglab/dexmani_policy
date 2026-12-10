@@ -4,7 +4,7 @@ import torch
 BT601_LUMA = (0.299, 0.587, 0.114)
 
 
-def _noise_parameters(noise_std, clip_range):
+def noise_parameters(noise_std, clip_range):
     std = float(noise_std)
     limit = 2.0 * std if clip_range is None else float(clip_range)
     if not np.isfinite((std, limit)).all() or min(std, limit) < 0:
@@ -22,7 +22,7 @@ def sample_range(bounds, rng):
     return bounds[0] if bounds[0] == bounds[1] else rng.uniform(*bounds)
 
 
-def _validate_color_strengths(*strengths):
+def validate_color_strengths(*strengths):
     if any(not isinstance(value, (int, float)) or not np.isfinite(value) or value < 0 for value in strengths):
         raise ValueError("color strengths must be finite non-negative scalars")
 
@@ -44,7 +44,7 @@ class PointColorJitter(Augmentation):
 
     def __init__(self, brightness=0.125, contrast=0.5, saturation=0.5, prob=1.0):
         super().__init__(prob=prob)
-        _validate_color_strengths(brightness, contrast, saturation)
+        validate_color_strengths(brightness, contrast, saturation)
         self.brightness = (-brightness, brightness)
         self.contrast = (max(0.0, 1.0 - contrast), 1.0 + contrast)
         self.saturation = (max(0.0, 1.0 - saturation), 1.0 + saturation)
@@ -98,7 +98,7 @@ class PointCoordinateNoise(Augmentation):
 
     def __init__(self, noise_std=0.002, clip_range=None, prob=1.0):
         super().__init__(prob=prob)
-        self.noise_std, self.clip_range = _noise_parameters(noise_std, clip_range)
+        self.noise_std, self.clip_range = noise_parameters(noise_std, clip_range)
 
     def augment(self, x, rng):
         if self.noise_std <= 0:
@@ -113,7 +113,7 @@ class StateNoise(Augmentation):
 
     def __init__(self, noise_std=0.0002, clip_range=None, prob=1.0):
         super().__init__(prob=prob)
-        self.noise_std, self.clip_range = _noise_parameters(noise_std, clip_range)
+        self.noise_std, self.clip_range = noise_parameters(noise_std, clip_range)
 
     def augment(self, x, rng):
         x += clipped_gaussian_noise(x.shape, self.noise_std, self.clip_range, x.dtype, rng)
@@ -124,7 +124,7 @@ def ImageAugmentation(brightness=0.6, contrast=0.3, saturation=0.3, hue=0.08,
     """Build the window-shared torchvision transform for uint8 TCHW images."""
     from torchvision.transforms import v2
 
-    _validate_color_strengths(brightness, contrast, saturation, hue)
+    validate_color_strengths(brightness, contrast, saturation, hue)
     if not (0 <= grayscale_prob <= 1 and 0 <= prob <= 1):
         raise ValueError("RGB augmentation probabilities must be finite in [0,1]")
     operations = []

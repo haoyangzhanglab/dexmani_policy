@@ -1,5 +1,6 @@
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 from dexmani_policy.agents.modules import build_mlp
 
@@ -97,10 +98,10 @@ class MultiStagePointNet(nn.Module):
         for point_layer, global_fusion_layer in zip(self.point_layers, self.global_fusion_layers):
             point_feature = self.activation(point_layer(point_feature))
             global_point_feature = point_feature.amax(dim=-1, keepdim=True)
-            point_feature = torch.cat(
-                [point_feature, global_point_feature.expand_as(point_feature)], dim=1
-            )
-            point_feature = self.activation(global_fusion_layer(point_feature))
+            point_weight, global_weight = global_fusion_layer.weight.chunk(2, dim=1)
+            local = F.conv1d(point_feature, point_weight)
+            global_context = F.conv1d(global_point_feature, global_weight, global_fusion_layer.bias)
+            point_feature = self.activation(local + global_context)
             stage_feature_list.append(point_feature)
 
         point_feature = torch.cat(stage_feature_list, dim=1)

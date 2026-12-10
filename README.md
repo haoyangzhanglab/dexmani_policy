@@ -1,66 +1,52 @@
 # DexMani Policy
 
-DexMani Policy 是面向 RAL/IROS 论文的灵巧操作策略学习研究代码库，从仿真和真机示教中学习机器人操作策略，并在 DexManiSim 和 DexJoCo 中进行闭环评测。
+DexMani Policy 从仿真或真机示教中学习灵巧操作策略，支持在 DexManiSim 和 DexJoCo 中做闭环评测。
 
-项目专注于观测表征、动作生成、几何与触觉交互建模及相关消融实验，采用简洁、直接、以算法为中心的实现，方便研究人员阅读、修改和验证新的研究方法。
+## 安装与数据准备
 
-项目范围限定于个人论文研究，数据集、运行环境和实验目录由研究人员自行管理。训练、续训、推理、评测及回放使用当前代码和文件格式。Checkpoint 保存模型与必要实验状态，独立于源码版本。
-
-## 核心流程
-
-### 安装与数据准备
-
-用 Conda、venv 等准备 Python 3.10 环境，安装与 CUDA 匹配的 PyTorch、torchvision 和 PyTorch3D。将本仓库、`DexMani_Sim` 和 `dexjoco` 放在同一父目录，激活环境后从本仓库根目录安装依赖。[验证过的依赖版本](requirements.txt)
+在 Python 3.10 环境中先安装与 CUDA 匹配的 PyTorch 2.4.1 和 torchvision 0.19.1，再从本仓库根目录安装项目。使用点云采样或近邻查询的配方还需安装与 PyTorch、CUDA 匹配的 PyTorch3D。[依赖版本](requirements.txt)
 
 ```bash
-python -m pip install -r requirements.txt -e . -e ../DexMani_Sim -e '../dexjoco/dexjoco[policy]'
-python -m pip check
+python -m pip install -r requirements.txt -e .
 ```
 
-按任务和策略配方准备 Zarr 示教，部分配方还需要外部权重或从示教学得的编码器、码本。[数据与预训练权重](data/README.md)
+默认任务是 `pick_apple_messy`，示教路径是 `robot_data/dexmani_sim/pick_apple_messy.zarr`。用 `task_name` 选择其他任务，用 `zarr_path` 指定自定义数据路径。[示教与预训练权重](data/README.md) · [SSH 服务器训练部署](SSH服务器训练部署.md)
 
-### 训练
+## 训练
 
-从头训练按 Hydra 配方加载预训练权重，仅用训练划分的示教拟合需要归一化且未继承参数的字段。用 `task_name`、`zarr_path` 和 `action_key` 选择任务、数据和动作字段。
+以下示例从头训练 Hand Query。每次新训练使用独立目录，生效配置、训练指标和最新 checkpoint 分别保存在 `config.yaml`、`metrics.jsonl` 和 `checkpoints/latest.pt`。
 
 ```bash
 RUN=experiments/hand_query/pick_apple_messy/example
 python -m dexmani_policy.train --config-name=hand_query hydra.run.dir="$RUN"
 ```
 
-实验默认写入 `experiments/<policy>/<task>/<run>/`，`config.yaml` 和 `metrics.jsonl` 记录生效配置与指标。默认每 20,000 次 optimizer update 保存 checkpoint，可用 `training.save_interval_steps` 调整。正常结束或收到 SIGINT/SIGTERM 时也会保存，`checkpoints/latest.pt` 指向最新 checkpoint。同一实验目录一次只运行一个训练进程。
-
-在 PyTorch 2.4.1 和 RTX 4090 D 上，小规模 ManiFlow 训练使用 `reduce-overhead` 编译、每次累积两个 microbatch 时复现了非有限梯度。同一实验显式设置 `training.compile_mode=default` 可完成训练更新和断点续训。
-
-Warm Start 在新目录加载 checkpoint 的原始模型权重和 Normalizer，以当前 seed 和新建的 Optimizer、Scheduler 从第 0 步训练。换用新示教时，模型结构须兼容，动作语义、归一化维度、观测处理和控制周期须与 checkpoint 匹配。RGB 策略还会核对数据集的 resize 和 crop 尺寸，以及编码器的输入尺寸、插值方式、通道均值和标准差。训练用颜色增强可单独调整。
-
-```bash
-python -m dexmani_policy.train --config-name=hand_query \
-    hydra.run.dir="${RUN}_warm" initialization.policy="$RUN/checkpoints/latest.pt" training.seed=43
-```
-
-Resume 恢复中断实验的生效配置、模型、EMA、Normalizer、Optimizer、Scheduler、步数、采样位置和 RNG。用 `--total-steps` 指定大于 checkpoint 步数的训练预算，学习率计划按新预算重算。示教搬迁时加 `--zarr-path /new/data/pick_apple_messy.zarr`，保留原数据内容、回合顺序和划分。DexJoCo 还会校验训练数据的随机化分组。
+**继续同一次实验**时，从最新 checkpoint 恢复训练步数、优化器、学习率计划和采样进度。可加 `--total-steps 150000` 按新的总更新步数重算学习率计划。原示教搬迁后可加 `--zarr-path` 指定新路径，数据内容和回合顺序须保持一致。
 
 ```bash
 python -m dexmani_policy.training.resume --run "$RUN"
 ```
 
-使用远程 GPU 时，先按需上传示教和权重。`train` 同步本地源码并启动后台训练。将启动输出的变量赋值粘贴到 Bash，即可用 `"$RUN"` 查看日志或回传结果。[SSH 部署、续训与结果回传](SSH服务器训练部署.md)
+**用已有策略开始新实验**时，通过 `initialization.policy` 载入原始模型权重和归一化参数，优化器和学习率计划从第 0 步开始。更换示教时，模型结构、动作语义、观测预处理和控制周期须与 checkpoint 匹配。
 
 ```bash
-./scripts/remote.sh data robot_data/dexmani_sim/pick_apple_messy.zarr
-GPU=2 ./scripts/remote.sh train hand_query pick_apple_messy
+python -m dexmani_policy.train --config-name=hand_query \
+  hydra.run.dir="${RUN}_warm" initialization.policy="$RUN/checkpoints/latest.pt" training.seed=43
 ```
 
-### 闭环评测与回放
+ManiFlow 在 PyTorch 2.4.1、RTX 4090 D 上使用 `reduce-overhead` 并累积两个 microbatch 时曾出现非有限梯度，同一设置改用 `training.compile_mode=default` 可正常更新。
 
-评测和部署从 checkpoint 读取 `training.use_ema` 和 `agent.num_inference_steps`。评测可用 `--weights ema`、`--weights raw` 和 `--inference-steps N` 覆盖。策略用最近 `n_obs_steps` 帧观测预测动作，默认执行 `n_action_steps` 步后重新预测。
+## 闭环评测与回放
 
-默认评测 3 组，每组 50 个回合，报告组成功率的均值和样本标准差。DexManiSim 从固定场景种子池分组，DexJoCo 用各组种子初始化环境。每组完成后将结果写入 `eval/<eval_run>/result_details.json`。遇到无效观测时评测立即终止，文件保留已完成的回合，只有完整分组才有组统计。
+在评测机器上安装所用模拟器。若模拟器仓库与本项目同级，DexManiSim 的安装命令为 `python -m pip install -e ../DexMani_Sim`，DexJoCo 为 `python -m pip install -e '../dexjoco/dexjoco[policy]'`。无显示器运行 DexJoCo 时先执行 `export MUJOCO_GL=egl`。
 
-在无显示器的环境运行 DexJoCo 时，先执行 `export MUJOCO_GL=egl`。
+```bash
+python -m dexmani_policy.evaluate "$RUN"
+```
 
-常规评测运行 `python -m dexmani_policy.evaluate "$RUN"`。下面两条命令依次保存评测轨迹和导出回放。任一评测命令可加 `--video` 保存视频。评测和回放的 `--output-dir` 接受新目录或空目录。
+评测默认加载 `checkpoints/latest.pt`，按训练配置选择 EMA 或原始权重。默认评测 3 组、每组 50 个回合，在 `eval/<eval_run>/result_details.json` 中记录各组成功率、均值和样本标准差。可用 `--weights raw` 或 `--weights ema` 切换权重，用 `--inference-steps` 调整推理步数。
+
+如需回放，评测时加 `--save-replay` 并指定新目录或空目录。下面的示例回放种子组 0 的第一个回合。
 
 ```bash
 EVAL_DIR="$RUN/eval/replay_example"
@@ -68,31 +54,20 @@ python -m dexmani_policy.evaluate "$RUN" --save-replay --output-dir "$EVAL_DIR"
 python -m dexmani_policy.replay_eval --eval-dir "$EVAL_DIR" --eval-seed 0 --episode-index 0
 ```
 
-Replay 重建场景并执行记录的动作，报告实际终止和成功结果。`metadata.json` 保存时间轴和相机标定，帧 `i` 对应 `i * dt` 秒。外参随 RGB 视频逐帧保存，其他情况按关键帧保存。深度 NPZ 同时保存有效掩码、深度范围和帧时间。[回放入口](dexmani_policy/replay_eval.py)
-
-## 修改研究方法
-
-从所选配方的 `agent._target_` 找到策略实现。通过 `horizon`、`n_obs_steps` 和 `n_action_steps` 设置样本长度、观测帧数和执行步数，支持 `agent.pc_dim` 的配方可指定点云通道数。`hand_query_foresight` 用 `agent.foresight_enabled` 切换辅助损失，两组采用相同窗口，未来监督间隔由 `n_action_steps` 决定。[Hand Query 消融实验](HandQuery消融实验.md)
-
-| 位置 | 研究用途 |
-| --- | --- |
-| [configs](dexmani_policy/configs) | 选择观测字段、动作表示、时间窗口、模型与评测环境。 |
-| [datasets](dexmani_policy/datasets) | 读取 Zarr 示教、按回合划分数据并采样观测和动作窗口。 |
-| [agents](dexmani_policy/agents) | `policies/` 定义策略和训练目标，`obs_encoder/`、`action_decoders/` 和 `hand_prior/` 分别实现观测表征、动作生成和手姿量化。 |
-| [training](dexmani_policy/training) | 拟合归一化参数、训练并保存 checkpoint，`pretrain/` 负责独立预训练。 |
-| [evaluation](dexmani_policy/evaluation) 与 [env_runner](dexmani_policy/env_runner) | 组织评测分组和成功率统计，连接模拟器并记录回放。 |
-| [deployment.py](dexmani_policy/deployment.py) | 用 `load_policy()` 恢复策略，通过 `predict()` 输出物理单位的动作序列。 |
-
 ## 策略配方
 
-| 配方 | 核心区别 | 论文 | 官方代码仓库 |
+下表中的配置文件通过 `agent._target_` 指向策略实现。`horizon` 控制样本窗口长度，`n_obs_steps` 控制观测帧数，`n_action_steps` 控制每次预测后执行的步数。部署时用 `load_policy()` 加载 checkpoint，调用 `predict()` 获取物理单位的动作序列。[部署入口](dexmani_policy/deployment.py)
+
+比较 Hand Query 的前瞻辅助损失时，两组都用 `hand_query_foresight` 配方，对照组设 `agent.foresight_enabled=false`，以保持采样窗口一致。[Hand Query 消融实验](HandQuery消融实验.md)
+
+| 配方 | 方法 | 论文 | 参考实现 |
 | --- | --- | --- | --- |
-| [dp](dexmani_policy/configs/dp.yaml) | 用 RGB 和机器人状态作为条件，通过扩散模型生成动作序列。 | [Diffusion Policy](https://arxiv.org/abs/2303.04137) | [real-stanford/diffusion_policy](https://github.com/real-stanford/diffusion_policy) |
-| [dp3](dexmani_policy/configs/dp3.yaml) | 用 XYZ 点云和机器人状态作为条件，通过扩散模型生成动作序列。 | [3D Diffusion Policy](https://arxiv.org/abs/2403.03954) | [YanjieZe/3D-Diffusion-Policy](https://github.com/YanjieZe/3D-Diffusion-Policy) |
-| [flowmatch](dexmani_policy/configs/flowmatch.yaml) | 本仓库的流匹配基线，融合 RGB 与点云特征。`agent.factorized=true` 时采用 DeCAL 的手臂与手部动作分解。 | [Flow Matching（基础方法）](https://arxiv.org/abs/2210.02747) · [DeCAL（动作分解）](https://arxiv.org/abs/2609.09119) | [flow_matching（方法库）](https://github.com/facebookresearch/flow_matching) · [DeCAL（动作分解）](https://github.com/AureleoPKU/DeCAL) |
+| [dp](dexmani_policy/configs/dp.yaml) | 用 RGB 和机器人状态引导扩散模型生成动作序列。 | [Diffusion Policy](https://arxiv.org/abs/2303.04137) | [real-stanford/diffusion_policy](https://github.com/real-stanford/diffusion_policy) |
+| [dp3](dexmani_policy/configs/dp3.yaml) | 用 XYZ 点云和机器人状态引导扩散模型生成动作序列。 | [3D Diffusion Policy](https://arxiv.org/abs/2403.03954) | [YanjieZe/3D-Diffusion-Policy](https://github.com/YanjieZe/3D-Diffusion-Policy) |
+| [flowmatch](dexmani_policy/configs/flowmatch.yaml) | 融合 RGB 与点云的流匹配基线。`agent.factorized=true` 时采用 DeCAL 的手臂与手部动作分解。 | [Flow Matching（基础方法）](https://arxiv.org/abs/2210.02747) · [DeCAL（动作分解）](https://arxiv.org/abs/2609.09119) | [flow_matching（方法库）](https://github.com/facebookresearch/flow_matching) · [DeCAL（动作分解）](https://github.com/AureleoPKU/DeCAL) |
 | [maniflow](dexmani_policy/configs/maniflow.yaml) | 结合流匹配与一致性训练生成动作。 | [ManiFlow](https://arxiv.org/abs/2509.01819) | [geyan21/ManiFlow_Policy](https://github.com/geyan21/ManiFlow_Policy) |
 | [sat](dexmani_policy/configs/sat.yaml) | 融合 RGB、点云和关节状态，用 Rectified Flow 预测 xArm7 与 XHand 的关节动作。 | [Structural Action Transformer](https://arxiv.org/abs/2603.03960) | [XiaohanLei/SAT](https://github.com/XiaohanLei/SAT) |
 | [dqrise](dexmani_policy/configs/dqrise.yaml) | 预测 7 维手臂动作和一个连续的手姿排序值，推理时将排序值量化为码本中的手姿。 | [Learning Dexterous Manipulation with Quantized Hand State](https://arxiv.org/abs/2509.17450) | [rise-policy/DQ-RISE](https://github.com/rise-policy/DQ-RISE) |
 | [cordvip](dexmani_policy/configs/cordvip.yaml) | 通过手与物体的接触和协调关系预训练观测编码器。 | [CordViP](https://arxiv.org/abs/2502.08449) | [xuanxuanzzzii/cordvip](https://github.com/xuanxuanzzzii/cordvip) |
 | [hand_query](dexmani_policy/configs/hand_query.yaml) | 本仓库方法，用腕部位姿、指尖位置和触觉力查询场景点云。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |
-| [hand_query_foresight](dexmani_policy/configs/hand_query_foresight.yaml) | 用专家动作预测未来手部 query。训练可使用 EMA 编码器的 query 目标、示教中的未来指尖力，或同时使用两者。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |
+| [hand_query_foresight](dexmani_policy/configs/hand_query_foresight.yaml) | 用专家动作预测未来手部 query。可用 EMA 编码器的 query 或示教指尖力作为监督，也可联合使用。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |

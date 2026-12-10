@@ -2,16 +2,7 @@
 
 import torch
 
-from dexmani_policy.common.config import positive_float, positive_int
-
-
-def shift_time_to_noise(t: torch.Tensor, alpha: float) -> torch.Tensor:
-    """Shift training times using the transform in https://arxiv.org/abs/2606.05737."""
-
-    alpha = positive_float(alpha, "time_shift_alpha")
-    if alpha == 1.0:
-        return t
-    return t / (t + alpha * (1.0 - t))
+from dexmani_policy.common.config import positive_int
 
 
 class TimeSampler:
@@ -31,8 +22,8 @@ class TimeSampler:
             if mode == "beta":
                 # Inverse CDF of Beta(1, 1.5).
                 return 0.999 * (1.0 - (1.0 - t).pow(2.0 / 3.0))
-            if mode == "shifted_uniform":
-                return shift_time_to_noise(t, time_shift_alpha)
+            if mode == "shifted_uniform" and time_shift_alpha != 1.0:
+                return t / (t + time_shift_alpha * (1.0 - t))
             return t
         if mode == "discrete":
             if self.num_steps is None:

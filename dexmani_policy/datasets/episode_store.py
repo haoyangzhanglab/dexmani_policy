@@ -58,11 +58,11 @@ class EpisodeStore:
         else:
             self.episode_groups = list(range(self.n_episodes))
 
-    def _read_rows(self, key, start, stop, columns):
+    def read_rows(self, key, start, stop, columns):
         tail = () if columns is None else (Ellipsis, columns)
         return self[key].get_basic_selection((slice(start, stop), *tail))
 
-    def _read_dtype(self, key):
+    def read_dtype(self, key):
         dtype = self[key].dtype
         return np.float32 if dtype.kind == "f" or key in POINT_CLOUD_FIELDS else dtype
 
@@ -72,14 +72,14 @@ class EpisodeStore:
         # An unpadded, contiguous window can go straight from Zarr into its final layout.
         first, stop = flat[0], int(flat[-1]) + 1
         if stop - int(first) == flat.size and np.all(np.diff(flat) == 1):
-            block = self._read_rows(key, first, stop, columns)
-            return np.asarray(block, dtype=self._read_dtype(key), order="C").reshape(rows.shape + block.shape[1:])
+            block = self.read_rows(key, first, stop, columns)
+            return np.asarray(block, dtype=self.read_dtype(key), order="C").reshape(rows.shape + block.shape[1:])
 
         arr = self[key]
         frame_shape = arr.shape[1:]
         if columns is not None:
             frame_shape = (*frame_shape[:-1], len(range(frame_shape[-1])[columns]))
-        output = np.empty((rows.size, *frame_shape), dtype=self._read_dtype(key))
+        output = np.empty((rows.size, *frame_shape), dtype=self.read_dtype(key))
 
         order = flat.argsort()
         chunks = flat[order] // arr.chunks[0]
@@ -87,7 +87,7 @@ class EpisodeStore:
         for positions in np.split(order, boundaries):
             selected = flat[positions]
             first = selected[0]
-            block = self._read_rows(key, first, int(selected[-1]) + 1, columns)
+            block = self.read_rows(key, first, int(selected[-1]) + 1, columns)
             output[positions] = block[selected - first]
         return output.reshape(rows.shape + frame_shape)
 
@@ -103,7 +103,7 @@ class EpisodeStore:
                 start = stop
 
     def read_validated_chunk(self, key: str, start: int, stop: int, *, columns: slice | None = None) -> np.ndarray:
-        values = np.asarray(self._read_rows(key, start, stop, columns), dtype=self._read_dtype(key))
+        values = np.asarray(self.read_rows(key, start, stop, columns), dtype=self.read_dtype(key))
 
         def describe_frame(frame):
             row = start + frame

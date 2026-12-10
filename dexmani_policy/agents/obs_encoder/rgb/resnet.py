@@ -6,7 +6,7 @@ from torch import nn
 from torchvision.ops import FrozenBatchNorm2d
 
 
-def _group_norm(channels: int) -> nn.GroupNorm:
+def build_group_norm(channels: int) -> nn.GroupNorm:
     groups = min(32, channels)
     while channels % groups:
         groups -= 1
@@ -22,7 +22,7 @@ class ResNetEncoder(nn.Module):
         out_dim: int | None = None,
     ):
         super().__init__()
-        norm_layers = {"batch_norm": nn.BatchNorm2d, "frozen_bn": FrozenBatchNorm2d, "group_norm": _group_norm}
+        norm_layers = {"batch_norm": nn.BatchNorm2d, "frozen_bn": FrozenBatchNorm2d, "group_norm": build_group_norm}
         if norm_mode not in norm_layers:
             raise ValueError(
                 f"Unsupported norm_mode: {norm_mode!r}; expected batch_norm, frozen_bn, or group_norm"

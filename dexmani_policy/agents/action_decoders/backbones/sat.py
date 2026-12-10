@@ -73,23 +73,20 @@ class MultiModalAttention(nn.Module):
         dim_inner = dim_head * heads
 
         self.rmsnorm = nn.RMSNorm(dim)
-        self.to_qkv = nn.Linear(dim, 3 * dim_inner, bias=False)
+        self.to_kv = nn.Linear(dim, 2 * dim_inner, bias=False)
         self.to_actions_qkvg = nn.Linear(dim, 4 * dim_inner, bias=False)
         self.to_actions_out = nn.Linear(dim_inner, dim, bias=False)
 
-    def _split_projections(self, x):
+    def split_projections(self, x):
         # [batch, tokens, projections * heads * width] -> one [batch, heads, tokens, width] per projection.
         return x.unflatten(-1, (-1, self.heads, self.dim_head)).permute(2, 0, 3, 1, 4).unbind(0)
 
     def context_keys_values(self, context):
-        # Observation outputs never feed back into the blocks. Keep the upstream
-        # QKV weights and project only the K and V rows used by action queries.
-        kv_weight = self.to_qkv.weight[self.heads * self.dim_head :]
-        return self._split_projections(F.linear(self.rmsnorm(context), kv_weight))
+        return self.split_projections(self.to_kv(self.rmsnorm(context)))
 
     def forward(self, actions, context_kv):
         mk, mv = context_kv
-        aq, ak, av, ag = self._split_projections(self.to_actions_qkvg(actions))
+        aq, ak, av, ag = self.split_projections(self.to_actions_qkvg(actions))
         # These are the action rows of the upstream block-causal mask, all unmasked.
         k = torch.cat((mk, ak), dim=-2)
         v = torch.cat((mv, av), dim=-2)
@@ -172,6 +169,10 @@ class OfficialSATBackbone(nn.Module):
         self.apply(initialize_linear)
         nn.init.normal_(self.t_embedder.mlp[0].weight, std=0.02)
         for block in self.blocks:
+            # Preserve the Xavier scale of the original observation QKV projection.
+            kv = block.attn.to_kv
+            bound = math.sqrt(6 / (kv.in_features + 3 * block.attn.heads * block.attn.dim_head))
+            nn.init.uniform_(kv.weight, -bound, bound)
             nn.init.zeros_(block.adaLN_modulation[-1].weight)
             nn.init.zeros_(block.adaLN_modulation[-1].bias)
         nn.init.zeros_(self.final_layer.adaLN_modulation[-1].weight)

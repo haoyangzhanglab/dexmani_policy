@@ -6,8 +6,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from dexmani_policy.common.config import positive_int
+from dexmani_policy.common.config import positive_float, positive_int
 
+from .backbones.ditx import DiTX
 from .sampling.rtc import rtc_flow_velocity
 from .sampling.time_sampling import TimeSampler
 
@@ -16,7 +17,7 @@ def interpolate_flow(noise, target, timestep):
     return (1.0 - timestep) * noise + timestep * target
 
 
-class _FlowDecoder(nn.Module):
+class FlowDecoder(nn.Module):
     target_t_sample_mode: str | None = None
     inference_init = "gaussian"
 
@@ -26,11 +27,10 @@ class _FlowDecoder(nn.Module):
         self.num_inference_steps = positive_int(num_inference_steps, "num_inference_steps")
         self.action_repeat = positive_int(action_repeat, "action_repeat")
 
-    def _sampling_velocity(self, cond, timesteps):
+    def build_sampling_velocity(self, cond, timesteps):
         kwargs = {"context": cond}
-        prepare_kv = getattr(self.model, "prepare_context_kv", None)
-        if prepare_kv is not None and not self.model.training and len(timesteps) > 1:
-            kwargs["context_kv"] = prepare_kv(cond)
+        if not self.model.training and len(timesteps) > 1:
+            kwargs["context_kv"] = self.model.prepare_context_kv(cond)
 
         target_times = None
         if self.target_t_sample_mode is not None:
@@ -76,7 +76,7 @@ class _FlowDecoder(nn.Module):
             else:
                 sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
             timesteps = torch.arange(steps, device=cond.device, dtype=torch.float32) / steps
-            velocity = self._sampling_velocity(cond, timesteps)
+            velocity = self.build_sampling_velocity(cond, timesteps)
             if rtc_prefix is not None:
                 velocity = rtc_flow_velocity(
                     velocity, timesteps, rtc_prefix, delay_steps, history_offset, rtc_guidance_cap,
@@ -87,7 +87,7 @@ class _FlowDecoder(nn.Module):
             return sample
 
 
-class RectifiedFlow(_FlowDecoder):
+class RectifiedFlow(FlowDecoder):
     requires_ema_for_loss = False
 
     def __init__(
@@ -104,6 +104,8 @@ class RectifiedFlow(_FlowDecoder):
         super().__init__(model, num_inference_steps, action_repeat)
         if time_sample_mode not in {"beta", "uniform", "shifted_uniform"}:
             raise ValueError(f"Unsupported RectifiedFlow time sampling mode: {time_sample_mode}")
+        if time_sample_mode == "shifted_uniform":
+            time_shift_alpha = positive_float(time_shift_alpha, "time_shift_alpha")
         if inference_init not in {"gaussian", "zeros"}:
             raise ValueError(f"Unsupported RectifiedFlow inference initialization: {inference_init}")
 
@@ -149,7 +151,25 @@ class RectifiedFlow(_FlowDecoder):
         return xt, t, target_v
 
 
-class ConsistencyFlow(_FlowDecoder):
+def build_ditx_flow(
+    *, horizon: int, action_dim: int, n_obs_steps: int, obs_token_dim: int,
+    hidden_dim: int, n_layers: int, n_head: int, mlp_ratio: float, p_drop_attn: float,
+    timestep_embed_dim: int, qkv_bias: bool, qk_norm: bool, factorized: bool,
+    num_inference_steps: int, action_repeat: int, time_sample_mode: str, time_shift_alpha: float,
+) -> RectifiedFlow:
+    backbone = DiTX(
+        horizon=horizon, action_dim=action_dim, n_obs_steps=n_obs_steps, obs_token_dim=obs_token_dim,
+        hidden_dim=hidden_dim, n_layers=n_layers, n_head=n_head, mlp_ratio=mlp_ratio,
+        p_drop_attn=p_drop_attn, timestep_embed_dim=timestep_embed_dim, qkv_bias=qkv_bias, qk_norm=qk_norm,
+        factorized=factorized,
+    )
+    return RectifiedFlow(
+        model=backbone, num_inference_steps=num_inference_steps, action_repeat=action_repeat,
+        share_context_kv=True, time_sample_mode=time_sample_mode, time_shift_alpha=time_shift_alpha,
+    )
+
+
+class ConsistencyFlow(FlowDecoder):
     requires_ema_for_loss = True
 
     def __init__(

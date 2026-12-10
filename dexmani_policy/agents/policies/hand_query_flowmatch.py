@@ -7,7 +7,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from dexmani_policy.agents.action_decoders.ditx_flow import build_ditx_flow
+from dexmani_policy.agents.action_decoders.flow import build_ditx_flow
 from dexmani_policy.agents.modules import build_mlp
 from dexmani_policy.agents.obs_encoder.hand_query import (
     GeometryAwareHandQueryObservationEncoder,
@@ -136,8 +136,8 @@ class HandQueryFlowMatch(Policy):
         return self.future_query_predictor is not None and self.foresight_loss_weight > 0
 
     def forward(self, batch, *, log_metrics=True, ema_agent=None):
-        condition = self._encode_obs(batch["obs"])
-        target = self._encode_actions(batch["action"])
+        condition = self.encode_obs(batch["obs"])
+        target = self.encode_actions(batch["action"])
         loss_fm, metrics = self.action_decoder.compute_loss(condition, target, log_metrics=log_metrics)
         if self.future_query_predictor is None:
             return loss_fm, metrics

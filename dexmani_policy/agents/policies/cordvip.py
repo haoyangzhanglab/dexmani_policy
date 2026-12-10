@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import torch
@@ -43,22 +44,40 @@ class CordViP(Policy):
             initialize_policy,
         )
 
-        model = create_policy(cfg)
         source = cfg.initialization.encoder
         if source is None:
-            return initialize_policy(model, cfg, dataset, field_dims)
+            return super().build_for_training(cfg, dataset, field_dims)
 
         prior = torch.load(Path(source).expanduser(), map_location="cpu", weights_only=True)
-        model.obs_encoder.interaction_encoder.load_state_dict(prior["encoder_state"], strict=True)
+        if prior["task_name"] == cfg.task_name:
+            sources = set(prior["train_source_episodes"])
+            store = dataset.episode_store
+            held_out = sources & store.source_groups(dataset.val_mask)
+            if held_out:
+                raise ValueError(f"CordViP encoder was trained on {len(held_out)} held-out policy sources")
+            extra = sources - store.source_groups(dataset.train_mask)
+            if extra:
+                logging.getLogger(__name__).warning(
+                    "CordViP pretraining used %d sources outside the policy training split", len(extra),
+                )
+        else:
+            logging.getLogger(__name__).warning(
+                "Using %s CordViP encoder for policy task %s", prior["task_name"], cfg.task_name,
+            )
+        processing = cfg.data_processing or {}
         state = prior["normalizer_state"]
         affines = {}
         # Reuse the normalization coordinate system in which the encoder was trained.
         with open_dict(cfg.normalization):
-            for key in ("hand_pointcloud", "object_pointcloud", "joint_state"):
+            for key in ContactCoordinationEncoder.input_dims:
+                if prior["data_processing"].get(key) != processing.get(key):
+                    raise ValueError(f"CordViP encoder and policy dataset differ in {key} preprocessing")
                 mode = prior["normalization"][key]
                 cfg.normalization[key] = mode
                 if mode != "identity":
                     affines[key] = {name: state[f"fields.{key}.{name}"] for name in ("scale", "offset")}
+        model = create_policy(cfg)
+        model.obs_encoder.interaction_encoder.load_state_dict(prior["encoder_state"], strict=True)
         return initialize_policy(model, cfg, dataset, field_dims, inherited_affines=affines)
 
     def __init__(

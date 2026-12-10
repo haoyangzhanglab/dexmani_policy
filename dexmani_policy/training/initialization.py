@@ -45,6 +45,9 @@ def prepare_rgb_config(agent, *, source=None, saved_agent=None):
 
 
 def prepare_warm_start(cfg, policy_class):
+    for key in ("codebook", "encoder"):
+        if cfg.initialization.get(key) is not None:
+            raise ValueError(f"Omit initialization.{key} when loading the complete policy from initialization.policy")
     path = Path(cfg.initialization.policy).expanduser().resolve()
     checkpoint = load_checkpoint(path)
     saved = checkpoint.effective_config

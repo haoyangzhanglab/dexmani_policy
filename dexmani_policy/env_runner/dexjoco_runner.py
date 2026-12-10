@@ -28,7 +28,7 @@ class DexJoCoRunner(EpisodeRunner):
             "action_format": "rotvec", "seed": eval_seed, "record_video": video,
         }
         with closing(DexJoCoEnv(self.task_name, **env_kwargs)) as env:
-            self._validate_env(env)
+            self.validate_env(env)
             for index in range(episodes_per_seed):
                 replay_state = None
                 if save_replay:
@@ -38,13 +38,13 @@ class DexJoCoRunner(EpisodeRunner):
                 observation, reset_info = env.reset()
                 if replay_state is not None:
                     replay_state["initial_state"] = reset_info["initial_state"]
-                yield self._episode_result(
+                yield self.episode_result(
                     env, observation, eval_seed=eval_seed, index=index, video=video, eval_dir=eval_dir,
                     replay_state=replay_state,
                 )
 
-    def _validate_env(self, env):
+    def validate_env(self, env):
         processing = dexjoco_observation_processing(env.data_processing, self.sensor_modalities)
         if processing != self.data_processing:
             raise ValueError(f"DexJoCo observation mismatch: checkpoint={self.data_processing}, environment={processing}")
-        super()._validate_env(env)
+        super().validate_env(env)

@@ -48,7 +48,7 @@ class FieldNormalizer(nn.Module):
         return (value - offset).div_(scale)
 
 
-def _feature_chunks(key, chunks):
+def feature_chunks(key, chunks):
     feature_shape = None
     for chunk in chunks:
         values = torch.as_tensor(chunk)
@@ -63,7 +63,7 @@ def _feature_chunks(key, chunks):
         raise ValueError(f"Insufficient samples for {key}")
 
 
-def _fit_limits(chunks):
+def fit_limits(chunks):
     extrema = (
         torch.aminmax(values if values.is_floating_point() else values.float(), dim=0)
         for values in chunks
@@ -81,7 +81,7 @@ def _fit_limits(chunks):
     return scale, offset
 
 
-def _fit_mean_std(chunks):
+def fit_mean_std(chunks):
     count = 0
     for values in chunks:
         n = len(values)
@@ -108,11 +108,11 @@ class LinearNormalizer(nn.Module):
 
     @torch.no_grad()
     def fit_field(self, key: str, chunks: Iterable, *, mode: str = "limits") -> None:
-        samples = _feature_chunks(key, chunks)
+        samples = feature_chunks(key, chunks)
         if mode == "limits":
-            scale, offset = _fit_limits(samples)
+            scale, offset = fit_limits(samples)
         elif mode == "mean_std":
-            scale, offset = _fit_mean_std(samples)
+            scale, offset = fit_mean_std(samples)
         else:
             raise ValueError(f"Cannot fit {key} with mode={mode!r}")
         self.fields[key] = FieldNormalizer(scale, offset, key=key)

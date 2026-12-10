@@ -1,12 +1,14 @@
 """DiT-X backbones for single-time and consistency flow matching."""
 
 import torch
-from timm.layers import GELUTanh, Mlp, RmsNorm
+from timm.layers import GELUTanh, Mlp
 from torch import nn
 from torch.nn import functional as F
 
 from .modules import (
     WEIGHT_INIT_STD,
+    DiTXOutput,
+    FactorizedActionIO,
     FlowTimestepEmbedding,
     TimestepMLP,
     add_temporal_embedding,
@@ -124,24 +126,6 @@ class DiTXBlock(nn.Module):
         return x
 
 
-class DiTXOutput(nn.Module):
-    def __init__(self, hidden_size, output_dim):
-        super().__init__()
-
-        self.norm_final = RmsNorm(hidden_size, eps=1e-6)
-
-        self.ffn_final = Mlp(
-            in_features=hidden_size,
-            hidden_features=hidden_size,
-            out_features=output_dim,
-            act_layer=GELUTanh,
-            drop=0,
-        )
-
-    def forward(self, x):
-        return self.ffn_final(self.norm_final(x))
-
-
 class DiTX(nn.Module):
     def __init__(
         self,
@@ -157,11 +141,11 @@ class DiTX(nn.Module):
         p_drop_attn: float = 0.1,
         qkv_bias: bool = False,
         qk_norm: bool = True,
-        action_io: nn.Module | None = None,
+        factorized: bool = False,
     ) -> None:
         super().__init__()
 
-        self.action_io = action_io
+        self.action_io = FactorizedActionIO(horizon, hidden_dim) if factorized else None
         if self.action_io is None:
             self.input_embedder = nn.Linear(action_dim, hidden_dim)
             self.input_pos_embed = nn.Parameter(torch.zeros(1, horizon, hidden_dim))

@@ -1,6 +1,7 @@
 # CordViP: xuanxuanzzzii/cordvip@ad6d441abe7b0480cf79b0311db266965c1313b6.
 
 import copy
+from typing import ClassVar
 
 import torch
 from torch import nn
@@ -72,6 +73,8 @@ class MultiheadAttention(nn.Module):
 
 
 class ContactCoordinationEncoder(nn.Module):
+    input_dims: ClassVar[dict[str, int]] = {"hand_pointcloud": 3, "object_pointcloud": 3, "joint_state": 19}
+
     def __init__(self):
         super().__init__()
         self.encoder_robot = PointNet(3, 1024)
@@ -94,17 +97,28 @@ class ContactCoordinationEncoder(nn.Module):
     def out_dim(self) -> int:
         return sum(self.output_dims)
 
-    def forward(self, observations):
+    def encode_points(self, observations):
         robot_points = observations["hand_pointcloud"]
         object_points = observations["object_pointcloud"]
-        joint_state = observations["joint_state"]
         batch_size = robot_points.shape[0]
         robot_pc = self.encoder_robot(robot_points.flatten(0, 1)).unflatten(0, (batch_size, -1))
         object_pc = self.encoder_object(object_points.flatten(0, 1)).unflatten(0, (batch_size, -1))
         robot_embedding = robot_pc + self.transformer_robot(robot_pc, object_pc)
         object_embedding = object_pc + self.transformer_object(object_pc, robot_pc)
+        return robot_embedding, object_embedding
+
+    def encode_joints(self, joint_state, *, joint_history_mask=None):
         joint_hand = self.hand_projection(joint_state[:, :, 7:19])
         joint_arm = self.arm_projection(joint_state[:, :, :7])
-        hand_embedding = joint_hand + self.attn_hand(joint_hand, joint_arm)
-        arm_embedding = joint_arm + self.attn_arm(joint_arm, joint_hand)
-        return robot_embedding, object_embedding, hand_embedding, arm_embedding
+        arm_context, hand_context = joint_arm, joint_hand
+        if joint_history_mask is not None:
+            # Each pretraining head sees the opposite limb and only its own past.
+            past = joint_history_mask.unsqueeze(-1)
+            arm_context = torch.where(past, joint_arm, self.arm_projection.bias.to(joint_arm.dtype))
+            hand_context = torch.where(past, joint_hand, self.hand_projection.bias.to(joint_hand.dtype))
+        hand_embedding = joint_hand + self.attn_hand(joint_hand, arm_context)
+        arm_embedding = joint_arm + self.attn_arm(joint_arm, hand_context)
+        return hand_embedding, arm_embedding
+
+    def forward(self, observations):
+        return (*self.encode_points(observations), *self.encode_joints(observations["joint_state"]))

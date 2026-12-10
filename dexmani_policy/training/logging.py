@@ -36,7 +36,7 @@ class ExperimentLogger:
                 )
                 resources.callback(self.wandb_run.finish)
                 self.wandb_run.config.update(OmegaConf.to_container(cfg, resolve=True))
-            self._resources = resources.pop_all()
+            self.resources = resources.pop_all()
 
     def log(self, data: dict[str, Any], step: int):
         record = {"step": step, **data}
@@ -47,7 +47,7 @@ class ExperimentLogger:
             self.wandb_run.log(data, step=step)
 
     def close(self):
-        self._resources.close()
+        self.resources.close()
 
 
 def accumulate_metrics(totals, metrics, *, weight: int) -> None:
