@@ -102,7 +102,7 @@ ssh "$HOST" "tail -F -- '$REPO/logs/$SESSION.log'"
 ssh "$HOST" "tmux -L dexmani_policy send-keys -t '=$SESSION:' C-c"
 ```
 
-续训在同一个项目目录中运行，从原实验的 `checkpoints/latest.pt` 恢复。若需增加训练预算，可在命令末尾加 `-- --total-steps 150000`。若已移动示教目录，可用 `-- --zarr-path /new/data/pick_apple_messy.zarr` 指定新路径。
+续训在同一个项目目录中运行，从原实验的 `checkpoints/latest.pt` 恢复。[续训参数](README.md#训练)放在命令末尾的 `--` 后，例如 `-- --total-steps 150000` 或 `-- --zarr-path /new/data/pick_apple_messy.zarr`。
 
 ```bash
 bash scripts/remote/train_remote.sh "${REMOTE[@]}" --resume

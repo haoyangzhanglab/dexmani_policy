@@ -297,7 +297,8 @@ def main(argv=None):
                         help="Default: rgb depth point_cloud")
     parser.add_argument("--frame-stride", type=int, help="Keyframe interval in control steps (default: 10)")
     parser.add_argument("--fps", type=float, help="Override video playback rate")
-    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--output-dir", type=Path,
+                        help="Empty export directory. Defaults to a per-episode directory under EVAL_DIR/exports.")
     print(replay_episode(**vars(parser.parse_args(argv))))
 
 
