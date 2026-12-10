@@ -60,7 +60,6 @@ class SAT(Policy):
         fps_random_config: dict | None = None,
         rgb_backbone_config: dict | None = None,
         rgb_backbone_name: Literal["dino", "dinov3", "siglip"] = "dino",
-        rgb_semantic_sampling: Literal["center", "group_mean"] = "center",
         hidden_dim: int = 256,
         depth: int = 8,
         num_heads: int = 8,
@@ -88,7 +87,6 @@ class SAT(Policy):
             fps_random_config=fps_random_config,
             rgb_backbone_config=rgb_backbone_config,
             rgb_backbone_name=rgb_backbone_name,
-            rgb_semantic_sampling=rgb_semantic_sampling,
         )
         obs_encoder = SATObservationEncoder(rgb_point, out_dim=hidden_dim, global_scene_token=global_scene_token)
 

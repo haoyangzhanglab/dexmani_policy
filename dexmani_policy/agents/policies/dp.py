@@ -41,7 +41,7 @@ class DPEncoder(nn.Module):
 
         features = torch.cat(
             [
-                self.rgb_encoder(rgb)["global_token"],
+                self.rgb_encoder(rgb),
                 self.state_encoder(obs[self.state_key]),
             ],
             dim=-1,

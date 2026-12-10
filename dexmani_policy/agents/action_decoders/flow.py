@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from dexmani_policy.common.config import positive_int
 
 from .sampling.rtc import rtc_flow_velocity
-from .sampling.time_sampling import TimeSampler, euler_time_grid
+from .sampling.time_sampling import TimeSampler
 
 
 def interpolate_flow(noise, target, timestep):
@@ -75,7 +75,7 @@ class _FlowDecoder(nn.Module):
                 sample = torch.zeros(action_shape, device=cond.device, dtype=torch.float32)
             else:
                 sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
-            timesteps = euler_time_grid(steps, sample)
+            timesteps = torch.arange(steps, device=cond.device, dtype=torch.float32) / steps
             velocity = self._sampling_velocity(cond, timesteps)
             if rtc_prefix is not None:
                 velocity = rtc_flow_velocity(

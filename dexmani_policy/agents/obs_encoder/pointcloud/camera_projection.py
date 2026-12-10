@@ -1,15 +1,6 @@
 """Frustum projection into the final RGB input; no occlusion inference."""
 
-from typing import NamedTuple
-
 import torch
-
-
-class ImageProjection(NamedTuple):
-    """FP32 align_corners=False grids [...,2] and Bool validity [...]."""
-
-    grid_xy: torch.Tensor
-    valid: torch.Tensor
 
 
 @torch.no_grad()
@@ -19,8 +10,11 @@ def project_to_image(
     extrinsics: torch.Tensor,
     image_transform: torch.Tensor,
     image_hw: tuple[int, int],
-) -> ImageProjection:
-    """Project XYZ [BT,N,3] using extrinsics from the point frame to OpenCV cameras."""
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Project metric XYZ from the point frame to the OpenCV camera with the supplied extrinsics.
+
+    Return FP32 grid coordinates [BT,N,2] and a frustum validity mask [BT,N].
+    """
     height, width = image_hw
     if min(height, width) <= 0:
         raise ValueError("image dimensions must be positive (height, width)")
@@ -62,4 +56,4 @@ def project_to_image(
         grid = (pixels + 0.5).div_(size).mul_(2).sub_(1)
         # A valid pixel just inside the right edge can round to exactly +1.
         grid.clamp_(-1, 1 - torch.finfo(torch.float32).eps / 2)
-        return ImageProjection(torch.where(valid[..., None], grid, 0.0), valid)
+        return torch.where(valid[..., None], grid, 0.0), valid

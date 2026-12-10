@@ -81,7 +81,7 @@ class LocalPatchEncoder(nn.Module):
         )
         self.position_embedding = build_mlp([3, 128, channels], normalize=False)
 
-    def forward(self, pointcloud: torch.Tensor) -> dict[str, torch.Tensor]:
+    def forward(self, pointcloud: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         points = preprocess_point_cloud(pointcloud, self.num_points, self.fps_random_config, training=self.training)
         xyz = points[..., :3].contiguous()
         with torch.autocast(device_type=pointcloud.device.type, enabled=False):
@@ -97,7 +97,7 @@ class LocalPatchEncoder(nn.Module):
         # Preserve absolute metric position alongside relative geometry.
         position = self.position_embedding(centers.to(self.position_embedding[0].weight.dtype))
         tokens = tokens + position.to(tokens.dtype)
-        return {"tokens": tokens, "centers": centers, "point_xyz": xyz, "neighbor_idx": neighbors}
+        return tokens, centers
 
 
 class SpatialTransformerBlock(nn.Module):
@@ -201,6 +201,5 @@ class PointTransformerEncoder(nn.Module):
 
     def forward(self, pointcloud: torch.Tensor) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
         """Return normalized patch and block features in order, with their shared XYZ centers."""
-        patches = self.patch_encoder(pointcloud)
-        xyz = patches["centers"]
-        return self.spatial_encoder.forward_layers(patches["tokens"], xyz), xyz
+        tokens, centers = self.patch_encoder(pointcloud)
+        return self.spatial_encoder.forward_layers(tokens, centers), centers

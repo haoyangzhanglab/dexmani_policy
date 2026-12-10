@@ -24,6 +24,8 @@ bash scripts/utils/download_pretrained.sh
 
 默认下载 DINOv2-small，用于初始化 FlowMatch、SAT 和 DQ-RISE 的 RGB 编码器。DP 也可通过配方切换到 DINOv2。脚本接受 `dinov2`、`dinov3` 和 `siglip` 三个模型名。
 
+DP 使用全局图像特征。FlowMatch、SAT 和 DQ-RISE 用相机内外参将点云 patch 中心投影到处理后的图像，在 ViT 特征网格上做双线性采样。处理后的图像高、宽均须是 ViT patch 尺寸的整数倍。相机后方或图像外的中心保留几何特征，RGB 特征置零。
+
 ## 从示教预训练
 
 | 下游配方 | 预训练输入 | 产物与初始化配置 |

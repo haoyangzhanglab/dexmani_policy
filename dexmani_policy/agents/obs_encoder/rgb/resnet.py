@@ -59,8 +59,8 @@ class ResNetEncoder(nn.Module):
             self.backbone.eval()
         return self
 
-    def forward(self, rgb: torch.Tensor) -> dict[str, torch.Tensor]:
+    def forward(self, rgb: torch.Tensor) -> torch.Tensor:
         # Match the convolution weights' layout for fused AdamW on CUDA.
         feature_map = self.backbone(rgb.contiguous())
         pooled = feature_map.mean(dim=(-2, -1), keepdim=True)
-        return {"global_token": self.proj(pooled).flatten(1)}
+        return self.proj(pooled).flatten(1)

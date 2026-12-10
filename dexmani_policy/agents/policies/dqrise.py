@@ -68,7 +68,6 @@ class DQRISE(Policy):
         fps_random_config: dict | None = None,
         rgb_backbone_config: dict | None = None,
         rgb_backbone_name: Literal["dino", "dinov3", "siglip"] = "dino",
-        rgb_semantic_sampling: Literal["center", "group_mean"] = "center",
         n_layers: int = 8,
         hidden_dim: int = 256,
         n_head: int = 8,
@@ -94,7 +93,6 @@ class DQRISE(Policy):
             fps_random_config=fps_random_config,
             rgb_backbone_config=rgb_backbone_config,
             rgb_backbone_name=rgb_backbone_name,
-            rgb_semantic_sampling=rgb_semantic_sampling,
         )
 
         action_decoder = build_ditx_flow(

@@ -17,9 +17,9 @@ class ViTEncoder(nn.Module):
         out_dim: int | None = None,
     ):
         super().__init__()
-        token_types = ("avg", "cls", "pooler") if kind == "dino" else ("avg", "pooler")
-        if kind == "dinov3":
-            token_types = ("avg", "cls")
+        token_types = {
+            "dino": ("avg", "cls", "pooler"), "dinov3": ("avg", "cls"), "siglip": ("avg", "pooler"),
+        }[kind]
         if global_token_type not in token_types:
             raise ValueError(f"Unsupported global_token_type: {global_token_type}")
 
@@ -36,12 +36,10 @@ class ViTEncoder(nn.Module):
         else:
             if kind == "dino":
                 config = AutoConfig.for_model(**architecture)
-            elif kind == "siglip":
+            else:
                 # HF from_dict mutates its input.
                 config = SiglipVisionConfig.from_dict(dict(architecture))
                 config.vision_use_head = global_token_type == "pooler"
-            else:
-                raise ValueError(f"Unsupported ViT kind: {kind}")
             config._attn_implementation = "sdpa"
             if kind == "dino":
                 self.backbone = AutoModel.from_config(config, torch_dtype=torch.float32)
@@ -127,24 +125,16 @@ class ViTEncoder(nn.Module):
             self.backbone.eval()
         return self
 
-    def forward(self, rgb: torch.Tensor) -> dict[str, torch.Tensor]:
+    def forward(self, rgb: torch.Tensor, *, return_patches: bool = False) -> torch.Tensor:
         if self.kind == "dinov3":
             tokens = self.backbone.forward_features(rgb)
-            pooled = None
         else:
-            outputs = self.backbone(pixel_values=rgb, return_dict=True)
-            tokens, pooled = outputs.last_hidden_state, outputs.pooler_output
-        patch_tokens = self.proj(tokens[:, self.num_prefix_tokens :])
-        if self.global_token_type == "avg":
-            global_token = patch_tokens.mean(dim=1)
-        elif self.global_token_type == "cls":
-            global_token = self.proj(tokens[:, 0])
-        else:
-            if pooled is None:
-                raise ValueError(f"{self.kind} does not provide pooler_output")
-            global_token = self.proj(pooled)
-
-        return {
-            "patch_tokens": patch_tokens,
-            "global_token": global_token,
-        }
+            options = {"interpolate_pos_encoding": True} if self.kind == "siglip" else {}
+            outputs = self.backbone(pixel_values=rgb, return_dict=True, **options)
+            if not return_patches and self.global_token_type == "pooler":
+                return self.proj(outputs.pooler_output)
+            tokens = outputs.last_hidden_state
+        if not return_patches and self.global_token_type == "cls":
+            return self.proj(tokens[:, 0])
+        patches = tokens[:, self.num_prefix_tokens :]
+        return self.proj(patches if return_patches else patches.mean(dim=1))

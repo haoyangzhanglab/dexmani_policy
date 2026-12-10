@@ -19,9 +19,8 @@ class ImageProcessor(torch.nn.Module):
         interpolation: str,
     ):
         super().__init__()
-        if isinstance(image_size, int):
-            image_size = (image_size, image_size)
-        self.image_size = tuple(map(int, image_size))
+        height, width = (image_size, image_size) if isinstance(image_size, int) else image_size
+        self.image_size = (int(height), int(width))
         self.register_buffer("image_mean", torch.tensor(image_mean, dtype=torch.float32), persistent=False)
         self.register_buffer("image_std", torch.tensor(image_std, dtype=torch.float32), persistent=False)
         for name, value in (
