@@ -44,9 +44,9 @@ ManiFlow 在 PyTorch 2.4.1、RTX 4090 D 上使用 `reduce-overhead` 并累积两
 python -m dexmani_policy.evaluate "$RUN"
 ```
 
-默认使用评测种子 `[0, 1, 2]`，每个种子运行 50 个回合。`eval/<eval_run>/result_details.json` 记录逐回合结果、各评测种子的成功率，以及这些成功率的均值和样本标准差。只有一个评测种子时，样本标准差为 `null`。
+默认用 `eval_seeds=[0, 1, 2]` 评测同一训练 checkpoint，每个种子运行 50 个回合。`eval/<eval_run>/result_details.json` 的 `seed_results` 记录逐回合结果和各评测种子的成功率。`Success Rate Mean ± Std` 是这些成功率的均值与样本标准差，对应顶层 `statistics` 中的 `success_rate_mean` 和 `success_rate_std`。样本标准差反映评测场景采样和执行随机性带来的波动，只有一个评测种子时为 `null`。衡量不同 `training.seed` 间的性能波动需比较各自训练得到的 checkpoint。
 
-DexManiSim 对任务的官方场景种子池排序，用每个 `eval_seed` 独立打乱顺序，再取前 `episodes_per_seed` 个场景。回合数超过池容量会报错。同一评测种子下，快速评测的场景是完整序列的前缀，且场景互不重复。不同评测种子可以抽到同一场景。每回合记录实际使用的 `episode_seed`，可用于逐场景比较和回放。
+DexManiSim 用每个 `eval_seed` 独立打乱已排序的官方场景种子池，取前 `episodes_per_seed` 个场景。同一种子内无放回，减少回合数会保留原序列的前缀，请求回合数超过池容量会报错。不同评测种子可能抽到同一场景，因此不能将所有评测回合视为相互独立的场景样本。每回合记录实际使用的 `episode_seed`，供逐场景比较和回放。
 
 DexJoCo 用每个 `eval_seed` 初始化一个环境，连续调用 `reset()` 生成该种子的各个回合。
 
