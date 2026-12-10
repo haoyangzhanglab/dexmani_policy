@@ -53,7 +53,6 @@ def guided_ddim(
 
     # Deployment conditions may be inference tensors, which autograd cannot save.
     cond = cond.detach().clone()
-    prefix = prefix.to(device=cond.device, dtype=torch.float32).detach()
     weights = soft_mask(prefix.shape[1], delay, device=cond.device)[None, :, None]
     sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
 
@@ -78,7 +77,6 @@ def guided_ddim(
 
 
 def rtc_flow_velocity(velocity, timesteps, prefix, delay, offset, beta):
-    prefix = prefix.to(device=timesteps.device, dtype=torch.float32).detach()
     weights = soft_mask(prefix.shape[1], delay, device=timesteps.device)[None, :, None]
     # Official RTC coefficient; clipping also resolves the t=0 singularity.
     guidance = (timesteps.square() + (1 - timesteps).square()) / (timesteps * (1 - timesteps))

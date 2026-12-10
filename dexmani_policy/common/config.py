@@ -61,9 +61,8 @@ def validate_observation_shape(name: str, shape: tuple[int, ...], *, width: int 
         raise InvalidObservationError(f"{name} requires feature width {width}, got frame shape {shape}")
 
 
-def validate_point_cloud(name, points, *, width=None, describe_frame=None) -> None:
-    """Check every raw [..., N, C] frame, after selecting the consumed channels."""
-    validate_observation_shape(name, tuple(points.shape[-2:]), width=width)
+def validate_point_cloud(name, points, *, describe_frame=None) -> None:
+    """Check finite values and nonempty geometry in each [..., N, C] frame."""
     is_numpy = isinstance(points, np.ndarray)
     finite = np.isfinite(points) if is_numpy else points.isfinite()
     finite = finite.all(axis=(-2, -1))

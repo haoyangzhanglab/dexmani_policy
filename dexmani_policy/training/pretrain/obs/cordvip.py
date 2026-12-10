@@ -1,6 +1,7 @@
 # CordViP: xuanxuanzzzii/cordvip@ad6d441abe7b0480cf79b0311db266965c1313b6.
 
 import argparse
+from contextlib import closing
 from math import inf
 from pathlib import Path
 from typing import Any, cast
@@ -22,7 +23,7 @@ from dexmani_policy.common.checkpoint import (
     save_checkpoint,
 )
 from dexmani_policy.common.config import positive_int
-from dexmani_policy.common.io_util import atomic_path, cleanup_on_exit
+from dexmani_policy.common.io_util import atomic_path
 from dexmani_policy.common.normalizer import (
     LinearNormalizer,
     normalization_feature_shapes,
@@ -36,7 +37,6 @@ from dexmani_policy.common.pytorch_util import (
 from dexmani_policy.training.config import check_fresh_output, load_config
 from dexmani_policy.training.data import (
     build_train_loader,
-    close_data_loader,
     dataset_observation_processing,
     epoch_batch_groups,
     fit_observation_normalizer,
@@ -227,9 +227,7 @@ def train(cfg: DictConfig, *, checkpoint: Checkpoint | None = None, max_updates:
     else:
         with open_dict(cfg.training.loop):
             cfg.training.loop.total_train_steps = num_epochs * updates_per_epoch
-        if validation is not None:
-            dataset.episode_store.validate_fields(dataset.consumed_fields, dataset.val_mask)
-        fit_observation_normalizer(dataset, model.normalizer, cfg.normalization, fields=dataset.consumed_fields)
+        fit_observation_normalizer(dataset, model.normalizer, cfg.normalization)
     model.to(device=device, dtype=torch.float32)
     names, parameters = zip(*((name, p) for name, p in model.named_parameters() if p.requires_grad))
     optimizer_options = dict(cfg.optimizer)
@@ -255,9 +253,7 @@ def train(cfg: DictConfig, *, checkpoint: Checkpoint | None = None, max_updates:
         loss, metrics = model(batch, log_metrics=log_metrics)
         return loss, metrics, count
 
-    iterator = None
-    logger = ExperimentLogger(cfg, resume_step=resume_step)
-    with cleanup_on_exit(logger.close), cleanup_on_exit(lambda: close_data_loader(loader, iterator)):
+    with closing(ExperimentLogger(cfg, resume_step=resume_step)) as logger:
         print(f"[{type(model).__name__}] samples={len(dataset)}, batches_per_epoch={batches_per_epoch}, "
               f"batch={cfg.dataloader.batch_size}, accumulation={accumulation}, total_updates={total}")
         with training_signals() as stop:
@@ -305,13 +301,11 @@ def train(cfg: DictConfig, *, checkpoint: Checkpoint | None = None, max_updates:
                             rng_state=get_rng_state(device),
                         )
                         save_checkpoint(logger.output_dir / "checkpoints/latest.pt", saved)
-                    if should_stop:
-                        break
-                if should_stop:
-                    break
-            export_encoder(saved, logger.output_dir / "encoder.pt")
-            print(f"[{type(model).__name__}] Saved encoder.pt and checkpoints/latest.pt "
-                  f"at epoch={epoch}, step={step}/{total}")
+                        if should_stop:
+                            export_encoder(saved, logger.output_dir / "encoder.pt")
+                            print(f"[{type(model).__name__}] Saved encoder.pt and checkpoints/latest.pt "
+                                  f"at epoch={epoch}, step={step}/{total}")
+                            return
 
 
 def main(argv=None):

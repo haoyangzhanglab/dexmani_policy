@@ -7,7 +7,6 @@ from typing import Any
 import torch
 from omegaconf import OmegaConf
 
-from dexmani_policy.common.io_util import cleanup_on_exit
 from dexmani_policy.training.config import save_run_config
 
 
@@ -35,7 +34,7 @@ class ExperimentLogger:
                     dir=str(self.output_dir),
                     settings=wandb.Settings(disable_git=True), **wandb_cfg,
                 )
-                resources.enter_context(cleanup_on_exit(self.wandb_run.finish))
+                resources.callback(self.wandb_run.finish)
                 self.wandb_run.config.update(OmegaConf.to_container(cfg, resolve=True))
             self._resources = resources.pop_all()
 

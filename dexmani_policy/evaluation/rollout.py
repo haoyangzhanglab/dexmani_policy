@@ -1,6 +1,7 @@
 import os
 import tempfile
 from collections.abc import Sequence
+from contextlib import closing
 from pathlib import Path
 from time import strftime
 from typing import Any, cast
@@ -11,7 +12,7 @@ from hydra.utils import get_class
 from dexmani_policy.common.checkpoint import load_checkpoint
 from dexmani_policy.common.config import positive_int
 from dexmani_policy.common.image_util import rgb_preprocessing_kwargs
-from dexmani_policy.common.io_util import cleanup_on_exit, write_json
+from dexmani_policy.common.io_util import write_json
 from dexmani_policy.deployment import restore_policy, select_inference_weights
 from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
 from dexmani_policy.env_runner.sim_runner import SimRunner
@@ -123,16 +124,21 @@ def evaluate_policy(
         else:
             results = runner.run(eval_seed=eval_seed, episode_seeds=groups[eval_seed],
                                  video=video, save_replay=save_replay, eval_dir=directory)
-        with cleanup_on_exit(results.close):
-            episodes = list(results)
-        count = len(episodes)
-        if count != episodes_per_seed:
-            raise RuntimeError(f"Eval seed {eval_seed} produced {count} episodes, expected {episodes_per_seed}")
-        stats = summarize_episodes(episodes)
-        record["seed_results"].append({"eval_seed": eval_seed, "episodes": episodes, "statistics": stats})
-        if eval_seed == eval_seeds[-1]:
-            record["statistics"] = summarize_seed_results(record["seed_results"])
-        write_json(path, record)
+        episodes: list[dict[str, Any]] = []
+        group = {"eval_seed": eval_seed, "episodes": episodes}
+        record["seed_results"].append(group)
+        try:
+            with closing(results):
+                episodes.extend(results)
+            count = len(episodes)
+            if count != episodes_per_seed:
+                raise RuntimeError(f"Eval seed {eval_seed} produced {count} episodes, expected {episodes_per_seed}")
+            stats = group["statistics"] = summarize_episodes(episodes)
+            if eval_seed == eval_seeds[-1]:
+                record["statistics"] = summarize_seed_results(record["seed_results"])
+        finally:
+            if episodes:
+                write_json(path, record)
         print(f"Seed {eval_seed}: {stats['n_success']}/{count} successful ({stats['success_rate']:.2%})", flush=True)
 
     stats = record["statistics"]

@@ -4,14 +4,11 @@ from pathlib import Path
 import imageio.v3 as iio
 import numpy as np
 
-from dexmani_policy.common.io_util import cleanup_on_exit
-
 
 @contextmanager
 def open_video(path: Path, fps: float, width: int, height: int):
     path.parent.mkdir(parents=True, exist_ok=True)
-    writer = iio.imopen(path, "w", plugin="pyav")
-    with cleanup_on_exit(writer.close):
+    with iio.imopen(path, "w", plugin="pyav") as writer:
         writer.init_video_stream("libx264", fps=float(fps), pixel_format="yuv444p" if width % 2 or height % 2 else "yuv420p")
         yield writer
 

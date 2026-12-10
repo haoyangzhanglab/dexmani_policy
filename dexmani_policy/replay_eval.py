@@ -4,14 +4,14 @@ import argparse
 import json
 import warnings
 from collections.abc import Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
 import imageio.v3 as iio
 import numpy as np
 
-from dexmani_policy.common.io_util import cleanup_on_exit, write_json
+from dexmani_policy.common.io_util import write_json
 from dexmani_policy.env_runner.video import open_video
 from dexmani_policy.evaluation.artifact import DEXJOCO_RNG_NAMES, load_artifact
 
@@ -40,8 +40,8 @@ def replay_environment(protocol, state, *, eval_seed, episode_seed, width, heigh
         kwargs.update(render_mode="rgb_array", record_video=False, control_mode="joint",
                       observation_keys=(), camera_width=width, camera_height=height)
         with open_env(resolve_env_class(protocol["task_name"]), **kwargs) as env:
-            obs, info = env.reset(seed=episode_seed, options={"scene_info": scene})
-            yield env, env.dt, obs, info
+            obs, _ = env.reset(seed=episode_seed, options={"scene_info": scene})
+            yield env, env.dt, obs
     else:
         from dexjoco.policy_env import DexJoCoEnv
 
@@ -49,13 +49,12 @@ def replay_environment(protocol, state, *, eval_seed, episode_seed, width, heigh
             **protocol["env_kwargs"], "render_width": width, "render_height": height,
             "sensor_modalities": (), "action_format": "rotvec", "seed": eval_seed, "record_video": False,
         }
-        wrapper = DexJoCoEnv(protocol["task_name"], **kwargs)
-        with cleanup_on_exit(wrapper.close):
+        with closing(DexJoCoEnv(protocol["task_name"], **kwargs)) as wrapper:
             env = wrapper.unwrapped
             for name in DEXJOCO_RNG_NAMES:
                 getattr(env, name).set_state(tuple(state["rng_before_reset"][name]))
-            obs, info = env.reset(options={"initial_state": state["initial_state"]})
-            yield env, wrapper.dt, obs, info
+            obs, _ = env.reset(options={"initial_state": state["initial_state"]})
+            yield env, wrapper.dt, obs
 
 
 # Each DexJoCo reset/step already calls render_camera for these native pixel observations.
@@ -100,8 +99,7 @@ def save_points(directory, points, index, timestamp):
     np.savez_compressed(directory / f"{index:06d}.npz", points=points, frame_index=index, timestamp=timestamp)
 
 
-def replay_observations(env, obs, info, actions, sim):
-    terminated = truncated = False
+def replay_observations(env, obs, actions, sim):
     for action in actions:
         yield obs, None
         if sim:
@@ -249,16 +247,16 @@ def replay_episode(
         staging = Path(temporary)
         with replay_environment(protocol, state, eval_seed=eval_seed, episode_seed=episode_seed,
                                 width=width, height=height,
-                                model_point_cloud="model_point_cloud" in selected) as (env, dt, obs, info):
+                                model_point_cloud="model_point_cloud" in selected) as (env, dt, obs):
             if not np.isclose(dt, protocol["control_dt_s"], rtol=1e-6, atol=1e-9):
                 raise ValueError(f"Replay control period mismatch: recorded {protocol['control_dt_s']} s, current {dt} s")
             action_dim = env.robot.dof if sim else env.action_space.shape[0]
-            if (actions.ndim != 2 or actions.shape[1] != action_dim
+            if (actions.ndim != 2 or not len(actions) or actions.shape[1] != action_dim
                     or actions.dtype.kind not in "fiu" or not np.isfinite(actions).all()):
-                raise ValueError(f"Replay requires finite actions of shape (steps, {action_dim}), got {actions.shape}")
+                raise ValueError(f"Replay requires finite actions of shape (steps>0, {action_dim}), got {actions.shape}")
             if fps is None:
                 fps = getattr(env, "metadata", {}).get("render_fps", 1 / dt)
-            observations = replay_observations(env, obs, info, actions, sim)
+            observations = replay_observations(env, obs, actions, sim)
             frames, outcome = export_frames(staging, env, observations, len(actions), sim=sim, dt=dt, fps=fps,
                                             width=width, height=height, views=views, modalities=selected,
                                             stride=frame_stride)

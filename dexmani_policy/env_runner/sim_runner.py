@@ -8,10 +8,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 
-from dexmani_policy.common.config import (
-    InvalidObservationError,
-    positive_int,
-)
+from dexmani_policy.common.config import positive_int
 from dexmani_policy.common.pytorch_util import set_seed
 from dexmani_policy.deployment import predict_actions
 from dexmani_policy.evaluation.artifact import save_artifact
@@ -52,10 +49,7 @@ class EpisodeRunner:
 
     def update_obs(self, observation: dict[str, np.ndarray]):
         # Environments can reuse their observation arrays on the next control step.
-        try:
-            self.obs_buffer.append({name: observation[name].copy() for name in self.sensor_modalities})
-        except KeyError as exc:
-            raise InvalidObservationError(f"Missing policy observation field: {exc.args[0]}") from exc
+        self.obs_buffer.append({name: observation[name].copy() for name in self.sensor_modalities})
 
     def observation_history(self) -> dict[str, list[np.ndarray]]:
         history = list(self.obs_buffer)
@@ -105,22 +99,19 @@ class EpisodeRunner:
         result: dict[str, Any] = {"episode_index": index}
         if episode_seed is not None:
             result["episode_seed"] = episode_seed
-        actions: list[np.ndarray] | None = [] if replay_state is not None else None
-        try:
-            steps, info, terminated, truncated = self._run_episode(env, observation, episode_seed, actions)
-        except InvalidObservationError as exc:
-            steps, info, terminated, truncated = None, {"success": False, "failed": False}, False, False
-            result["failure_reason"] = str(exc)
-        else:
-            if self.simulator == "dexjoco":
-                diagnostics = {k: v for k, v in info.items() if k not in {"success", "success_condition", "is_success"}}
-                if diagnostics:
-                    result["task_info"] = diagnostics
+        actions: list[np.ndarray] = []
+        steps, info, terminated, truncated = self._run_episode(
+            env, observation, episode_seed, actions if replay_state is not None else None,
+        )
+        if self.simulator == "dexjoco":
+            diagnostics = {k: v for k, v in info.items() if k not in {"success", "success_condition", "is_success"}}
+            if diagnostics:
+                result["task_info"] = diagnostics
         outcome = {"success": bool(info["success"]), "terminated": terminated, "truncated": truncated}
         if self.simulator == "dexmani_sim":
             outcome["failed"] = bool(info["failed"])
         result.update(steps=steps, total_steps=env.action_cnt, **outcome)
-        if video and env.action_cnt:
+        if video:
             from dexmani_policy.env_runner.video import save_episode_video
 
             path = Path("videos") / f"seed_{eval_seed}" / f"episode_{index}.mp4"
@@ -129,12 +120,7 @@ class EpisodeRunner:
             result["video"] = path.as_posix()
         if replay_state is not None:
             path = Path("replay") / f"seed_{eval_seed}" / f"episode_{index:03d}.npz"
-            if actions:
-                commands = np.stack(actions)
-            else:
-                width = env.robot.dof if self.simulator == "dexmani_sim" else env.action_space.shape[0]
-                commands = np.empty((0, width), dtype=np.float32)
-            save_artifact(eval_dir / path, commands, replay_state)
+            save_artifact(eval_dir / path, np.stack(actions), replay_state)
             result["replay_artifact"] = path.as_posix()
         return result
 

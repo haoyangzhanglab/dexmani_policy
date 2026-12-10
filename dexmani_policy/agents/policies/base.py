@@ -11,6 +11,7 @@ from dexmani_policy.common.config import (
     InvalidObservationError,
     positive_int,
     validate_action_window,
+    validate_observation_shape,
     validate_point_cloud,
 )
 from dexmani_policy.common.normalizer import (
@@ -222,14 +223,16 @@ class Policy(nn.Module):
 
         obs = {}
         for key, value in obs_dict.items():
+            width = self.normalization_dims.get(key)
+            if key != "rgb":
+                validate_observation_shape(key, value.shape[2:], width=width)
             if key in POINT_CLOUD_FIELDS:
-                if value.ndim != 4 or value.shape[0] == 0 or value.shape[1] != self.n_obs_steps:
-                    raise InvalidObservationError(f"{key} requires [B>0,{self.n_obs_steps},N,C], got {tuple(value.shape)}")
+                if not value.shape[0]:
+                    raise InvalidObservationError(f"{key} requires a nonempty batch")
                 if value.is_complex():
                     raise InvalidObservationError(f"{key} requires real XYZ coordinates")
-                width = self.normalization_dims.get(key)
                 value = value[..., :width].float()
-                validate_point_cloud(key, value, width=width)
+                validate_point_cloud(key, value)
             obs[key] = value.to(device)
         condition = self._encode_obs(obs)
         action_shape = (condition.shape[0], self.horizon, self.decoder_action_dim)

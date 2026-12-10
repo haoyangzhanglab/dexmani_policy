@@ -1,7 +1,7 @@
+from contextlib import closing
 from pathlib import Path
 
 from dexmani_policy.common.config import dexjoco_observation_processing
-from dexmani_policy.common.io_util import cleanup_on_exit
 from dexmani_policy.common.pytorch_util import set_seed
 from dexmani_policy.env_runner.sim_runner import EpisodeRunner
 from dexmani_policy.evaluation.artifact import DEXJOCO_RNG_NAMES
@@ -27,8 +27,7 @@ class DexJoCoRunner(EpisodeRunner):
             **self.env_kwargs, "sensor_modalities": self.sensor_modalities,
             "action_format": "rotvec", "seed": eval_seed, "record_video": video,
         }
-        env = DexJoCoEnv(self.task_name, **env_kwargs)
-        with cleanup_on_exit(env.close):
+        with closing(DexJoCoEnv(self.task_name, **env_kwargs)) as env:
             self._validate_env(env)
             for index in range(episodes_per_seed):
                 replay_state = None

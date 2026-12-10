@@ -41,10 +41,7 @@ class EpisodeStore:
                 raise ValueError(
                     f"Data field {key!r}: shape={shape}, expected time dimension {ends[-1]}"
                 )
-            try:
-                validate_observation_shape(key, shape[1:], width=pc_dim if key in POINT_CLOUD_FIELDS else None)
-            except InvalidObservationError as exc:
-                raise InvalidObservationError(f"{self.path}: {exc}") from exc
+            validate_observation_shape(key, shape[1:], width=pc_dim if key in POINT_CLOUD_FIELDS else None)
             if key == "rgb" and values.dtype != np.uint8:
                 raise ValueError("Stored RGB must have dtype uint8")
             if key in FIXED_OBSERVATION_SHAPES and values.dtype.kind != "f":
@@ -100,7 +97,7 @@ class EpisodeStore:
             start = stop
         return output.reshape(rows.shape + frame_shape)
 
-    def iter_chunks(self, key, *, episode_mask, columns=None):
+    def iter_validated_chunks(self, key, *, episode_mask, columns=None):
         step = self[key].chunks[0]
         # Merge adjacent episodes, then bound reads by both selected spans and chunks.
         edges = np.flatnonzero(np.diff(episode_mask, prepend=False, append=False))
@@ -108,20 +105,10 @@ class EpisodeStore:
         for start, end in spans.tolist():
             while start < end:
                 stop = min(end, (start // step + 1) * step)
-                yield start, self.read_chunk(key, start, stop, columns=columns)
+                values = self.read_chunk(key, start, stop, columns=columns)
+                self.validate_chunk(key, start, values, columns=columns)
+                yield values
                 start = stop
-
-    def iter_validated_chunks(self, key, *, episode_mask, columns=None):
-        if key == "rgb":  # uint8 RGB is checked from metadata.
-            return
-        for start, values in self.iter_chunks(key, episode_mask=episode_mask, columns=columns):
-            self.validate_chunk(key, start, values, columns=columns)
-            yield values
-
-    def validate_fields(self, fields: dict[str, slice | None], episode_mask: np.ndarray) -> None:
-        for key, columns in fields.items():
-            for _ in self.iter_validated_chunks(key, episode_mask=episode_mask, columns=columns):
-                pass
 
     def validate_chunk(self, key: str, start: int, values: np.ndarray, *, columns: slice | None = None) -> None:
         def describe_frame(frame):

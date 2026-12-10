@@ -12,14 +12,14 @@ def _noise_parameters(noise_std, clip_range):
     return std, limit
 
 
-def clipped_gaussian_noise(shape, std, clip_range, dtype):
-    noise = np.random.normal(0, std, shape)
+def clipped_gaussian_noise(shape, std, clip_range, dtype, rng):
+    noise = rng.normal(0, std, shape)
     np.clip(noise, -clip_range, clip_range, out=noise)
     return noise.astype(dtype, copy=False)
 
 
-def sample_range(bounds):
-    return bounds[0] if bounds[0] == bounds[1] else np.random.uniform(*bounds)
+def sample_range(bounds, rng):
+    return bounds[0] if bounds[0] == bounds[1] else rng.uniform(*bounds)
 
 
 def _validate_color_strengths(*strengths):
@@ -35,7 +35,7 @@ class Augmentation:
             raise ValueError("augmentation probability must be finite in [0,1]")
         self.prob = prob
 
-    def augment(self, x):
+    def augment(self, x, rng):
         raise NotImplementedError
 
 
@@ -49,20 +49,20 @@ class PointColorJitter(Augmentation):
         self.contrast = (max(0.0, 1.0 - contrast), 1.0 + contrast)
         self.saturation = (max(0.0, 1.0 - saturation), 1.0 + saturation)
 
-    def augment(self, x):
+    def augment(self, x, rng):
         # Pack the interleaved RGB channels once for the repeated arithmetic passes.
         target = x[..., -3:]
         rgb = target.copy()
-        delta = sample_range(self.brightness)
+        delta = sample_range(self.brightness, rng)
         if delta != 0:
             rgb += delta
-        contrast = sample_range(self.contrast)
+        contrast = sample_range(self.contrast, rng)
         if contrast != 1:
             mean = rgb.mean()
             rgb -= mean
             rgb *= contrast
             rgb += mean
-        saturation = sample_range(self.saturation)
+        saturation = sample_range(self.saturation, rng)
         if saturation != 1:
             gray = rgb @ BT601_LUMA
             gray *= 1.0 - saturation
@@ -80,13 +80,13 @@ class PointDropout(Augmentation):
         super().__init__(prob=prob)
         self.max_dropout_ratio = float(max_dropout_ratio)
 
-    def augment(self, x):
+    def augment(self, x, rng):
         if self.max_dropout_ratio <= 0:
             return
 
         for frame in x:
-            ratio = self.max_dropout_ratio * np.random.random()
-            drop_mask = np.random.random(len(frame)) <= ratio
+            ratio = self.max_dropout_ratio * rng.random()
+            drop_mask = rng.random(len(frame)) <= ratio
             # If the replacement is the origin, retain one nonzero XYZ so the augmented frame remains usable.
             if not frame[0, :3].any() and not frame[~drop_mask, :3].any():
                 drop_mask[frame[:, :3].any(axis=1).argmax()] = False
@@ -100,12 +100,12 @@ class PointCoordinateNoise(Augmentation):
         super().__init__(prob=prob)
         self.noise_std, self.clip_range = _noise_parameters(noise_std, clip_range)
 
-    def augment(self, x):
+    def augment(self, x, rng):
         if self.noise_std <= 0:
             return
 
         xyz = x[..., :3]
-        xyz += clipped_gaussian_noise(xyz.shape, self.noise_std, self.clip_range, x.dtype)
+        xyz += clipped_gaussian_noise(xyz.shape, self.noise_std, self.clip_range, x.dtype, rng)
 
 
 class StateNoise(Augmentation):
@@ -115,42 +115,29 @@ class StateNoise(Augmentation):
         super().__init__(prob=prob)
         self.noise_std, self.clip_range = _noise_parameters(noise_std, clip_range)
 
-    def augment(self, x):
-        x += clipped_gaussian_noise(x.shape, self.noise_std, self.clip_range, x.dtype)
+    def augment(self, x, rng):
+        x += clipped_gaussian_noise(x.shape, self.noise_std, self.clip_range, x.dtype, rng)
 
 
-class ImageAugmentation:
-    """Apply color jitter and grayscale to a uint8 TCHW window with shared parameters."""
+def ImageAugmentation(brightness=0.6, contrast=0.3, saturation=0.3, hue=0.08,
+                      grayscale_prob=0.2, prob=1.0) -> torch.nn.Module:
+    """Build the window-shared torchvision transform for uint8 TCHW images."""
+    from torchvision.transforms import v2
 
-    def __init__(
-        self,
-        brightness=0.6,
-        contrast=0.3,
-        saturation=0.3,
-        hue=0.08,
-        grayscale_prob=0.2,
-        prob=1.0,
-    ):
-        from torchvision.transforms import v2
-
-        _validate_color_strengths(brightness, contrast, saturation, hue)
-        if not (0 <= grayscale_prob <= 1 and 0 <= prob <= 1):
-            raise ValueError("RGB augmentation probabilities must be finite in [0,1]")
-        operations = []
-        if any((brightness, contrast, saturation, hue)):
-            operations.append(v2.ColorJitter(
-                brightness=brightness, contrast=contrast, saturation=saturation, hue=hue,
-            ))
-        if grayscale_prob > 0:
-            operations.append(v2.RandomGrayscale(p=grayscale_prob))
-        if operations and prob > 0:
-            operations = [v2.ToDtype(torch.float32, scale=True), *operations, v2.ToDtype(torch.uint8, scale=True)]
-            self.transform = v2.Compose(operations) if prob == 1 else v2.RandomApply(operations, p=prob)
-        else:
-            self.transform = torch.nn.Identity()
-
-    def __call__(self, x: torch.Tensor) -> torch.Tensor:
-        return self.transform(x)
+    _validate_color_strengths(brightness, contrast, saturation, hue)
+    if not (0 <= grayscale_prob <= 1 and 0 <= prob <= 1):
+        raise ValueError("RGB augmentation probabilities must be finite in [0,1]")
+    operations = []
+    if any((brightness, contrast, saturation, hue)):
+        operations.append(v2.ColorJitter(
+            brightness=brightness, contrast=contrast, saturation=saturation, hue=hue,
+        ))
+    if grayscale_prob > 0:
+        operations.append(v2.RandomGrayscale(p=grayscale_prob))
+    if not operations or prob == 0:
+        return torch.nn.Identity()
+    operations = [v2.ToDtype(torch.float32, scale=True), *operations, v2.ToDtype(torch.uint8, scale=True)]
+    return v2.Compose(operations) if prob == 1 else v2.RandomApply(operations, p=prob)
 
 
 # NumPy transforms run in this order before RGB processing.

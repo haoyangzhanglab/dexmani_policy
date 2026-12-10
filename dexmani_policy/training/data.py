@@ -23,24 +23,18 @@ def record_dataset_path(cfg, store):
 
 
 def fit_observation_normalizer(
-    dataset, normalizer: LinearNormalizer, modes, *, fields=None,
+    dataset, normalizer: LinearNormalizer, modes, *,
     inherited_affines: Mapping[str, Mapping[str, torch.Tensor]] | None = None,
 ) -> None:
-    """Validate selected fields and fit observation affines that were not inherited."""
+    """Load inherited affines and fit the remaining non-identity observations."""
     affines = inherited_affines or {}
     for key, state in affines.items():
         field = normalizer[key]
         field.load_state_dict(state, strict=True)
         field.validate(key)
-    if fields is None:
-        fields = dataset.sensor_modalities
-    for key in fields:
-        chunks = dataset.iter_normalization_data(key)
+    for key in dataset.sensor_modalities:
         if key in normalizer.fields and key not in affines:
-            normalizer.fit_field(key, chunks, mode=modes[key])
-        else:
-            for _ in chunks:
-                pass
+            normalizer.fit_field(key, dataset.iter_normalization_data(key), mode=modes[key])
 
 
 def fit_action_normalizer(dataset, normalizer: LinearNormalizer, *, center_rotvec: bool = False) -> None:
@@ -91,14 +85,6 @@ def build_dataset(cfg):
             raise ValueError(f"agent.{setting}={cfg.agent[setting]} does not match dataset {field} width {dims[field]}")
     print(f"[Dataset] {dataset.training_summary()}")
     return dataset, dims, dt
-
-
-def close_data_loader(loader, iterator):
-    # Persistent workers survive early exits until their iterator is shut down.
-    iterator = loader._iterator if iterator is None else iterator
-    loader._iterator = None
-    if iterator is not None and loader.num_workers > 0:
-        iterator._shutdown_workers()
 
 
 class EpochWindowSampler(Sampler[int | tuple[int, int]]):

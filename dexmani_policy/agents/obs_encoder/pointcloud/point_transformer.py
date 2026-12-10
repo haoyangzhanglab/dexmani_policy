@@ -7,11 +7,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from dexmani_policy.agents.modules import build_mlp
-from dexmani_policy.common.config import (
-    InvalidObservationError,
-    positive_float,
-    positive_int,
-)
+from dexmani_policy.common.config import positive_float, positive_int
 
 from .ops import index_points, preprocess_point_cloud, sample_point_patches
 from .rope import RotaryPositionEmbedding3D
@@ -70,7 +66,6 @@ class LocalPatchEncoder(nn.Module):
         super().__init__()
         if input_channels not in (3, 6):
             raise ValueError("input_channels must be 3 (XYZ) or 6 (XYZRGB)")
-        self.input_channels = input_channels
         self.out_dim = positive_int(channels, "channels")
         self.num_patches = positive_int(num_patches, "num_patches")
         self.group_size = positive_int(group_size, "group_size")
@@ -87,12 +82,7 @@ class LocalPatchEncoder(nn.Module):
         self.position_embedding = build_mlp([3, 128, channels], normalize=False)
 
     def forward(self, pointcloud: torch.Tensor) -> dict[str, torch.Tensor]:
-        if pointcloud.ndim != 3 or pointcloud.shape[0] == 0 or pointcloud.shape[-1] < self.input_channels:
-            raise InvalidObservationError(
-                f"Expected point cloud [B>0,N,C>={self.input_channels}], got {tuple(pointcloud.shape)}"
-            )
         points = preprocess_point_cloud(pointcloud, self.num_points, self.fps_random_config, training=self.training)
-        points = points[..., : self.input_channels].contiguous()
         xyz = points[..., :3].contiguous()
         with torch.autocast(device_type=pointcloud.device.type, enabled=False):
             centers, neighbors = sample_point_patches(

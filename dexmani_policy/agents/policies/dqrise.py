@@ -41,8 +41,10 @@ class DQRISE(Policy):
         model.configure_normalizer(field_dims, cfg.normalization)
         normalizer = model.normalizer
         fit_observation_normalizer(dataset, normalizer, cfg.normalization)
-        chunks = dataset.iter_normalization_data("action")
-        normalizer.fit_field("action", (torch.as_tensor(chunk)[..., :cls.arm_dim] for chunk in chunks))
+        arm_chunks = store.iter_validated_chunks(
+            dataset.action_key, columns=slice(0, cls.arm_dim), episode_mask=dataset.train_mask,
+        )
+        normalizer.fit_field("action", arm_chunks)
         arm = normalizer["action"]
         # Hand joints stay in the coordinate system of the pretrained codebook.
         normalizer.fields["action"] = FieldNormalizer(

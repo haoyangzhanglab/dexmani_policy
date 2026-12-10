@@ -1,6 +1,8 @@
 import unittest
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -14,13 +16,55 @@ from dexmani_policy.agents.obs_encoder.pointcloud.point_transformer import (
 )
 from dexmani_policy.agents.policies.dqrise import DQRISE
 from dexmani_policy.common.config import InvalidObservationError
+from dexmani_policy.common.normalizer import LinearNormalizer
+from dexmani_policy.datasets.demonstration import DemonstrationDataset
 from dexmani_policy.deployment import load_policy
 from dexmani_policy.training.config import load_config
-from dexmani_policy.training.data import build_dataset
+from dexmani_policy.training.data import build_dataset, fit_observation_normalizer
 from dexmani_policy.training.trainer import build_trainer
 
 
 class TrainingConfigTest(unittest.TestCase):
+    def test_only_uninitialized_affines_read_training_chunks(self):
+        with TemporaryDirectory() as directory:
+            store = zarr.open_group(directory, mode="w")
+            store["meta/episode_ends"] = [2, 4]
+            frames = np.broadcast_to(np.arange(4, dtype=np.float32)[:, None], (4, 19))
+            store["data/action"] = store["data/joint_state"] = frames
+            store["data/point_cloud"] = np.ones((4, 8, 3), np.float32)
+            store["data/eef_pose"] = frames[:, :9]
+            dataset = DemonstrationDataset(directory, sensor_modalities=["joint_state", "point_cloud", "eef_pose"],
+                                           obs_horizon=1, val_episodes=1)
+            normalizer = LinearNormalizer({"joint_state": (19,), "point_cloud": (3,)})
+            inherited = {"point_cloud": {"scale": torch.full((3,), 2.), "offset": torch.ones(3)}}
+            reader = dataset.episode_store
+            with patch.object(reader, "read_chunk", wraps=reader.read_chunk) as read:
+                fit_observation_normalizer(dataset, normalizer, {"joint_state": "limits"}, inherited_affines=inherited)
+            start = 2 * int(dataset.train_mask.argmax())
+            read.assert_called_once_with("joint_state", start, start + 2, columns=None)
+            torch.testing.assert_close(normalizer["joint_state"].scale, torch.full((19,), 2.))
+            torch.testing.assert_close(normalizer["joint_state"].offset, torch.full((19,), -1. - 2 * start))
+            torch.testing.assert_close(normalizer["point_cloud"].state_dict(), inherited["point_cloud"])
+
+    def test_seeded_state_noise_uses_only_local_numpy_rng(self):
+        with TemporaryDirectory() as directory:
+            store = zarr.open_group(directory, mode="w")
+            store["meta/episode_ends"] = [1]
+            store["data/action"] = store["data/joint_state"] = np.zeros((1, 19), dtype=np.float32)
+            dataset = DemonstrationDataset(
+                directory, sensor_modalities=["joint_state"], obs_horizon=1,
+                augmentation_cfg={"state": {"noise": {"noise_std": 0.1}}},
+            )
+            seed = (23 << 32) + 42
+            rng = np.random.RandomState([42, 23])
+            rng.random()  # Probability gate before the first transform.
+            expected = rng.normal(0, 0.1, (1, 19)).clip(-0.2, 0.2).astype(np.float32)
+            state = np.random.get_state()
+            with patch.object(torch.random, "fork_rng", side_effect=AssertionError("Unexpected Torch RNG scope")):
+                actual = dataset[0, seed]["obs"]["joint_state"].numpy()
+            np.testing.assert_array_equal(actual, expected)
+            np.testing.assert_equal(np.random.get_state(), state)
+
     def test_dqrise_fits_arm_limits_and_preserves_codebook_normalization(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -130,7 +174,7 @@ class TrainingConfigTest(unittest.TestCase):
             ])
             trainer = build_trainer(cfg)
             try:
-                dataset = trainer.train_loader.dataset
+                dataset = trainer.dataset
                 self.assertEqual((dataset.horizon, dataset.obs_horizon, dataset.pad_before, dataset.pad_after),
                                  (8, 3, 2, 1))
                 self.assertNotIn("horizon", trainer.cfg.agent)
@@ -160,3 +204,15 @@ class TrainingConfigTest(unittest.TestCase):
                     load_policy(run, device="cpu", inference_steps=1)
             finally:
                 trainer.close()
+
+            cfg.initialization.policy = str(run / "checkpoints/latest.pt")
+            cfg.workspace.output_dir = str(Path(directory) / "warm")
+            cfg.dataset.rgb_color_aug.prob = 0
+            with closing(build_trainer(cfg)) as warm:
+                self.assertEqual(warm.global_step, 0)
+                self.assertIsNone(warm.dataset.rgb_color_aug)
+                torch.testing.assert_close(warm.model.state_dict(), runtime.agent.state_dict(), rtol=0, atol=0)
+            cfg.workspace.output_dir = str(Path(directory) / "changed_crop")
+            cfg.dataset.rgb_random_crop_size = [72, 72]
+            with self.assertRaisesRegex(ValueError, "RGB preprocessing mismatch"):
+                build_trainer(cfg)

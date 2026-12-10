@@ -17,9 +17,6 @@ def farthest_point_sample(
     """Sample original points (K <= N) by XYZ distance, preserving all channels."""
     from pytorch3d.ops import sample_farthest_points
 
-    if pointcloud.size(-1) < 3:
-        raise ValueError("pointcloud must have at least three XYZ channels")
-
     xyz = pointcloud[..., :3]
     use_random = training and use_random
     sampled_xyz, sample_idx = sample_farthest_points(
@@ -49,7 +46,6 @@ def preprocess_point_cloud(
     training: bool = True,
 ) -> torch.Tensor:
     """Sample FP32 points, with deterministic FPS at evaluation."""
-    pc = pc.float()
     if pc.shape[1] > num_points:
         pc = farthest_point_sample(pc, num_points, training=training, **(fps_random_config or {}))
     return pc

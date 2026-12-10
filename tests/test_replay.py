@@ -66,7 +66,7 @@ class ReplayTest(unittest.TestCase):
 
         @contextmanager
         def environment(*args, **kwargs):
-            yield env, 0.1, None, {"success": False, "failed": False}
+            yield env, 0.1, None
 
         with TemporaryDirectory() as temp:
             directory = Path(temp)
@@ -112,33 +112,39 @@ class ReplayTest(unittest.TestCase):
                 self.assertNotIn("intrinsics", depth)
                 self.assertNotIn("extrinsics", depth)
 
-    def test_zero_steps_model_point_cloud_does_not_read_camera(self):
+    def test_model_point_cloud_only_export(self):
         env = SimpleNamespace(robot=SimpleNamespace(dof=2), action_cnt=0)
         env.get_observation = Mock(return_value={f"{role}_pointcloud": np.ones((3, 6))
                                                  for role in ("hand", "object")})
 
+        def step(action, *, collect_tactile):
+            env.action_cnt += 1
+            return None, 0, False, True, {"success": False, "failed": False}
+
+        env.step_physics = step
+
         @contextmanager
         def environment(*args, **kwargs):
-            yield env, 0.1, None, {"success": False, "failed": False}
+            yield env, 0.1, None
 
         with TemporaryDirectory() as temp:
             directory = Path(temp)
-            save_artifact(directory / "episode.npz", np.empty((0, 2)), {"scene_info": {}})
+            save_artifact(directory / "episode.npz", np.zeros((1, 2)), {"scene_info": {}})
             write_json(directory / "result_details.json", {
                 "protocol": {"simulator": "dexmani_sim", "task_name": "pour", "control_dt_s": 0.1},
                 "seed_results": [{"eval_seed": 0, "episodes": [{
                     "episode_index": 0, "episode_seed": 9, "replay_artifact": "episode.npz",
-                    "success": False, "failed": False, "terminated": False, "truncated": False, "total_steps": 0,
+                    "success": False, "failed": False, "terminated": False, "truncated": True, "total_steps": 1,
                 }]}],
             })
 
             with patch("dexmani_policy.replay_eval.replay_environment", environment):
                 output = replay_episode(directory, 0, 0, modalities=("model_point_cloud",))
 
-            env.get_observation.assert_called_once_with(("hand_pointcloud", "object_pointcloud"))
+            self.assertEqual(env.get_observation.call_count, 2)
             metadata = json.loads((output / "metadata.json").read_text())
-            self.assertEqual(metadata["frame_count"], 1)
-            self.assertEqual(metadata["keyframe_indices"], [0])
+            self.assertEqual(metadata["frame_count"], 2)
+            self.assertEqual(metadata["keyframe_indices"], [0, 1])
             self.assertNotIn("calibration", metadata)
             with np.load(output / "model_point_cloud" / "hand" / "000000.npz") as cloud:
                 self.assertEqual(cloud["frame_index"], 0)

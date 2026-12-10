@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from contextlib import contextmanager
+from contextlib import nullcontext
 from pathlib import Path
+from types import ModuleType
 
 import numpy as np
 import torch
@@ -22,21 +23,6 @@ from dexmani_policy.datasets.transforms import (
     PointColorJitter,
     PointCoordinateNoise,
 )
-
-
-@contextmanager
-def _augmentation_rng(seed):
-    if seed is None:
-        yield
-        return
-    numpy_state = np.random.get_state()
-    with torch.random.fork_rng(devices=[]):
-        try:
-            np.random.seed([seed & 0xFFFFFFFF, seed >> 32])
-            torch.default_generator.manual_seed(seed)
-            yield
-        finally:
-            np.random.set_state(numpy_state)
 
 
 class DemonstrationDataset(torch.utils.data.Dataset):
@@ -70,7 +56,10 @@ class DemonstrationDataset(torch.utils.data.Dataset):
             raise ValueError("obs_horizon must satisfy 1 <= N <= horizon")
         self.rgb_preprocess_size = rgb_preprocess_size
         self.rgb_random_crop_size = rgb_random_crop_size
-        self.rgb_color_aug = rgb_color_aug
+        self.rgb_color_aug = None if isinstance(rgb_color_aug, torch.nn.Identity) else rgb_color_aug
+        self.random_rgb = "rgb" in sensor_modalities and (
+            rgb_random_crop_size is not None or self.rgb_color_aug is not None
+        )
         self.horizon = horizon
         self.pad_before = pad_before
         self.pad_after = pad_after
@@ -95,10 +84,7 @@ class DemonstrationDataset(torch.utils.data.Dataset):
 
     @property
     def has_random_augmentation(self):
-        return bool(self.augmentors) or (
-            "rgb" in self.sensor_modalities
-            and (self.rgb_random_crop_size is not None or self.rgb_color_aug is not None)
-        )
+        return bool(self.augmentors) or self.random_rgb
 
     @property
     def action_start_index(self):
@@ -140,12 +126,19 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         data = self.sample_to_data(sample)
         obs = data["obs"]
         # Each sample has a separate writable row range for in-place augmentation.
-        with _augmentation_rng(seed):
+        if self.augmentors:
+            rng: ModuleType | np.random.RandomState = (
+                np.random if seed is None else np.random.RandomState([seed & 0xFFFFFFFF, seed >> 32])
+            )
             for modality, augmentor in self.augmentors:
-                if np.random.random() < augmentor.prob:
-                    augmentor.augment(obs[modality])
-            data = dict_apply(data, torch.as_tensor)
-            if "rgb" in data["obs"]:
+                if rng.random() < augmentor.prob:
+                    augmentor.augment(obs[modality], rng)
+        data = dict_apply(data, torch.as_tensor)
+        if "rgb" in obs:
+            seed_rgb = self.random_rgb and seed is not None
+            with torch.random.fork_rng(devices=[]) if seed_rgb else nullcontext():
+                if seed_rgb:
+                    torch.default_generator.manual_seed(seed)
                 preprocess_rgb(
                     data["obs"], resize_hw=self.rgb_preprocess_size, crop_hw=self.rgb_random_crop_size,
                     training=True, color_augmentation=self.rgb_color_aug,
@@ -173,8 +166,6 @@ class DemonstrationDataset(torch.utils.data.Dataset):
 
     def iter_normalization_data(self, key):
         field = self.action_key if key == "action" else key
-        columns = self.consumed_fields[field]
-        yield from self.episode_store.iter_validated_chunks(field, columns=columns, episode_mask=self.train_mask)
-
-    def validate_training_data(self):
-        self.episode_store.validate_fields(self.consumed_fields, self.train_mask)
+        return self.episode_store.iter_validated_chunks(
+            field, columns=self.consumed_fields[field], episode_mask=self.train_mask,
+        )

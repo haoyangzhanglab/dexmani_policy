@@ -69,7 +69,7 @@ class CordViPPretrainDataset(Dataset):
         )
 
     def iter_normalization_data(self, key: str):
-        yield from self.episode_store.iter_validated_chunks(
+        return self.episode_store.iter_validated_chunks(
             key, columns=self.consumed_fields[key], episode_mask=self.train_mask,
         )
 

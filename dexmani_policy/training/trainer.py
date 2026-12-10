@@ -1,4 +1,5 @@
 import copy
+from contextlib import closing
 from itertools import islice
 from typing import TYPE_CHECKING, cast
 
@@ -14,7 +15,6 @@ from dexmani_policy.common.checkpoint import (
     save_checkpoint,
 )
 from dexmani_policy.common.config import instantiate_policy, positive_int
-from dexmani_policy.common.io_util import cleanup_on_exit
 from dexmani_policy.common.pytorch_util import (
     dict_apply,
     get_rng_state,
@@ -31,7 +31,6 @@ from dexmani_policy.training.config import (
 from dexmani_policy.training.data import (
     build_dataset,
     build_train_loader,
-    close_data_loader,
     dataset_observation_processing,
     epoch_batch_groups,
     record_dataset_path,
@@ -102,8 +101,6 @@ def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTraine
             )
         model = instantiate_policy(cfg)
         model.configure_normalizer(field_dims, cfg.normalization)
-        if checkpoint is None:
-            dataset.validate_training_data()
         model.load_weights(model_checkpoint.model_state, cfg.training.device)
     if checkpoint is None:
         OmegaConf.resolve(cfg)
@@ -111,7 +108,7 @@ def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTraine
 
 
 def run_trainer(trainer: "PolicyTrainer", *, max_updates: int | None = None) -> None:
-    with cleanup_on_exit(trainer.close):
+    with closing(trainer):
         trainer.compile_models()
         trainer.train(max_updates=max_updates)
 
@@ -142,12 +139,11 @@ class PolicyTrainer:
 
         self.device = device
         self.ema_model, self.ema_updater = ema_model, ema_updater
-        self.train_loader = build_train_loader(cfg, dataset)
+        self.dataset = dataset
         self.optimizer = build_optimizer(model, **cfg.optimizer)
         self.cfg = cfg
         self.total_train_steps = cfg.training.loop.total_train_steps
         self.log_interval_steps = cfg.training.loop.log_interval_steps
-        self.gradient_accumulation_steps = cfg.training.loop.gradient_accumulation_steps
         self.max_grad_norm = cfg.training.max_grad_norm
         self.use_bfloat16 = cfg.training.use_bfloat16
         self.global_step = 0
@@ -161,16 +157,12 @@ class PolicyTrainer:
             self.total_train_steps, lr_min_ratio=cfg.training.get("lr_min_ratio"),
             state=checkpoint.scheduler_state if checkpoint is not None else None,
         )
-        self.updates_per_epoch = (
-            len(self.train_loader) + self.gradient_accumulation_steps - 1
-        ) // self.gradient_accumulation_steps
         self.trainable_parameters = [
             param for group in self.optimizer.param_groups for param in group["params"]
         ]
         self.save_interval_steps = cfg.training.save_interval_steps
 
         print_param_count(model)
-        print_training_recipe(self.cfg, updates_per_epoch=self.updates_per_epoch)
         self.logger = ExperimentLogger(cfg, resume_step=self.global_step if checkpoint is not None else None)
         self.checkpoint_dir = self.logger.output_dir / "checkpoints"
 
@@ -267,9 +259,14 @@ class PolicyTrainer:
             else min(self.total_train_steps, self.global_step + max_updates)
         )
         if self.global_step >= self.total_train_steps:
+            self.model.eval()
             return
+        loader = build_train_loader(self.cfg, self.dataset)
+        accumulation = self.cfg.training.loop.gradient_accumulation_steps
+        updates_per_epoch = (len(loader) + accumulation - 1) // accumulation
+        print_training_recipe(self.cfg, updates_per_epoch=updates_per_epoch)
         if self.global_step:
-            print(f"Resuming at step {self.global_step}, logical epoch {self.global_step // self.updates_per_epoch}")
+            print(f"Resuming at step {self.global_step}, logical epoch {self.global_step // updates_per_epoch}")
 
         initial_step = self.global_step
         action_group = next(
@@ -286,19 +283,15 @@ class PolicyTrainer:
             mininterval=5.0,
             miniters=1,
         ) as pbar:
-            iterator = None
-            with (
-                cleanup_on_exit(self.model.eval),
-                cleanup_on_exit(lambda: close_data_loader(self.train_loader, iterator)),
-            ):
+            try:
                 if self._resume_rng_state is not None:
                     set_rng_state(self._resume_rng_state, self.device)
                     self._resume_rng_state = None
                 while self.global_step < stop_step:
                     epoch, groups = epoch_batch_groups(
-                        self.train_loader, self.global_step, self.updates_per_epoch, self.gradient_accumulation_steps,
+                        loader, self.global_step, updates_per_epoch, accumulation,
                     )
-                    iterator = iter(self.train_loader)
+                    iterator = iter(loader)
                     for group_size in groups:
                         record_group = (
                             self.global_step == initial_step
@@ -316,6 +309,6 @@ class PolicyTrainer:
                         if should_stop or self.global_step % self.save_interval_steps == 0:
                             self.save_checkpoint()
                         if should_stop:
-                            break
-                    if should_stop:
-                        break
+                            return
+            finally:
+                self.model.eval()

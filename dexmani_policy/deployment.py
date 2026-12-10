@@ -143,19 +143,15 @@ def prepare_observations(observation, *, normalization_dims, n_obs_steps, rgb_pr
     for name, width in normalization_dims.items():
         if name == "action":
             continue
-        if name not in observation:
-            raise InvalidObservationError(f"Missing policy observation field: {name}")
-        try:
-            value = np.asarray(observation[name])
-        except ValueError as exc:
-            raise InvalidObservationError(f"{name} requires a rectangular observation history: {exc}") from exc
+        value = np.asarray(observation[name])
         if value.ndim < 2 or value.dtype.kind not in "buif":
             raise InvalidObservationError(f"Policy history {name} requires numeric (T, ...) input")
         if len(value) < n_obs_steps:
             raise InvalidObservationError(f"Policy history {name} requires at least {n_obs_steps} frames")
         value = value[-n_obs_steps:]
-        if name not in POINT_CLOUD_FIELDS:
-            validate_observation_shape(name, value.shape[1:], width=width)
+        validate_observation_shape(name, value.shape[1:], width=width)
+        if name in POINT_CLOUD_FIELDS:
+            value = value[..., :width]
         if name == "rgb":
             if value.dtype != np.uint8:
                 raise InvalidObservationError("RGB input requires dtype uint8")

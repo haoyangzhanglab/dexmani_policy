@@ -21,7 +21,7 @@ python -m pip check
 
 ### 训练
 
-从头训练按 Hydra 配方读取示教、加载所需预训练权重并拟合 Normalizer。用 `task_name`、`zarr_path` 和 `action_key` 选择任务、数据和动作字段。
+从头训练按 Hydra 配方加载预训练权重，仅用训练划分的示教拟合需要归一化且未继承参数的字段。用 `task_name`、`zarr_path` 和 `action_key` 选择任务、数据和动作字段。
 
 ```bash
 RUN=experiments/hand_query/pick_apple_messy/example
@@ -30,7 +30,7 @@ python -m dexmani_policy.train --config-name=hand_query hydra.run.dir="$RUN"
 
 实验默认写入 `experiments/<policy>/<task>/<run>/`，`config.yaml` 和 `metrics.jsonl` 记录生效配置与指标。默认每 20,000 次 optimizer update 保存 checkpoint，可用 `training.save_interval_steps` 调整。正常结束或收到 SIGINT/SIGTERM 时也会保存，`checkpoints/latest.pt` 指向最新 checkpoint。同一实验目录一次只运行一个训练进程。
 
-Warm Start 在新目录加载 checkpoint 的原始模型权重和 Normalizer，以当前 seed 和新建的 Optimizer、Scheduler 从第 0 步训练。换用新示教时，模型结构须兼容，动作语义、归一化维度、观测处理和控制周期须与 checkpoint 匹配。
+Warm Start 在新目录加载 checkpoint 的原始模型权重和 Normalizer，以当前 seed 和新建的 Optimizer、Scheduler 从第 0 步训练。换用新示教时，模型结构须兼容，动作语义、归一化维度、观测处理和控制周期须与 checkpoint 匹配。RGB 策略还须沿用 checkpoint 的 resize 和 crop 尺寸，训练用颜色增强可单独调整。
 
 ```bash
 python -m dexmani_policy.train --config-name=hand_query \
@@ -54,7 +54,7 @@ GPU=2 ./scripts/remote.sh train hand_query pick_apple_messy
 
 评测和部署从 checkpoint 读取 `training.use_ema` 和 `agent.num_inference_steps`。评测可用 `--weights ema`、`--weights raw` 和 `--inference-steps N` 覆盖。策略用最近 `n_obs_steps` 帧观测预测动作，默认执行 `n_action_steps` 步后重新预测。
 
-默认评测 3 组，每组 50 个回合，报告组成功率的均值和样本标准差。DexManiSim 从固定场景种子池分组，DexJoCo 用各组种子初始化环境。每组完成后将结果写入 `eval/<eval_run>/result_details.json`。
+默认评测 3 组，每组 50 个回合，报告组成功率的均值和样本标准差。DexManiSim 从固定场景种子池分组，DexJoCo 用各组种子初始化环境。每组完成后将结果写入 `eval/<eval_run>/result_details.json`。遇到无效观测时评测立即终止，文件保留已完成的回合，只有完整分组才有组统计。
 
 在无显示器的环境运行 DexJoCo 时，先执行 `export MUJOCO_GL=egl`。
 

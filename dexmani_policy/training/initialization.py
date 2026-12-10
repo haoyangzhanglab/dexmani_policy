@@ -5,6 +5,7 @@ from omegaconf import open_dict
 from dexmani_policy.agents.obs_encoder.rgb.build import resolve_rgb_config
 from dexmani_policy.common.checkpoint import load_checkpoint
 from dexmani_policy.common.config import instantiate_policy
+from dexmani_policy.common.image_util import rgb_preprocessing_kwargs
 from dexmani_policy.training.data import (
     fit_action_normalizer,
     fit_observation_normalizer,
@@ -41,6 +42,11 @@ def prepare_warm_start(cfg):
         raise ValueError("Policy initialization requires the same policy and action semantics")
     if cfg.agent.get("center_rotvec", False) != saved_agent.get("center_rotvec", False):
         raise ValueError("Policy initialization requires the same agent.center_rotvec setting")
+    if "rgb" in saved["normalization_dims"]:
+        expected = rgb_preprocessing_kwargs(saved["dataset"])
+        actual = rgb_preprocessing_kwargs(cfg.dataset)
+        if actual != expected:
+            raise ValueError(f"RGB preprocessing mismatch: checkpoint={expected}, dataset={actual}")
     if "num_codes" in saved_agent:
         if cfg.initialization.codebook is not None:
             raise ValueError("Omit initialization.codebook when loading the table from initialization.policy")
