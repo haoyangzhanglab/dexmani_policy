@@ -1,4 +1,3 @@
-from pathlib import Path
 from typing import Literal
 
 import torch
@@ -84,36 +83,6 @@ class ViTEncoder(nn.Module):
             raise ValueError(f"Unsupported tune_mode: {tune_mode}")
 
         self.backbone.train(self.training and tune_mode != "freeze")
-
-    def initialize_weights(self, source: str) -> None:
-        backbone = self.backbone.get_base_model() if self.tune_mode == "lora" else self.backbone
-        if self.kind == "dinov3":
-            from huggingface_hub import hf_hub_download
-            from safetensors.torch import load_file
-
-            path = Path(source).expanduser()
-            weights = (
-                path / "model.safetensors" if path.is_dir()
-                else hf_hub_download(source, "model.safetensors")
-            )
-            source_state = load_file(str(weights))
-        else:
-            model_class = AutoModel if self.kind == "dino" else SiglipVisionModel
-            pretrained, loading_info = model_class.from_pretrained(
-                source, config=backbone.config, torch_dtype=torch.float32, output_loading_info=True,
-            )
-            if loading_info["missing_keys"]:
-                raise ValueError(f"Pretrained RGB weights are missing configured parameters: {loading_info['missing_keys']}")
-            source_state = pretrained.state_dict()
-        if self.tune_mode == "lora":
-            state = backbone.state_dict()
-            # PEFT wraps adapted Linear parameters in base_layer and keeps separate adapter weights.
-            base_keys = {key: key.replace(".base_layer.", ".") for key in state if ".lora_" not in key}
-            if set(base_keys.values()) != source_state.keys():
-                raise ValueError("Pretrained RGB parameters do not match the configured architecture")
-            state.update({key: source_state[source_key] for key, source_key in base_keys.items()})
-            source_state = state
-        backbone.load_state_dict(source_state, strict=True)
 
     def train(self, mode: bool = True):
         super().train(mode)

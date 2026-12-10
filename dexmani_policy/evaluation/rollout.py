@@ -9,11 +9,9 @@ from typing import Any, cast
 import torch
 from hydra.utils import get_class
 
-from dexmani_policy.common.checkpoint import load_checkpoint
 from dexmani_policy.common.config import positive_int
-from dexmani_policy.common.image_util import rgb_preprocessing_kwargs
 from dexmani_policy.common.io_util import write_json
-from dexmani_policy.deployment import restore_policy, select_inference_weights
+from dexmani_policy.deployment import observation_settings, restore_policy
 from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
 from dexmani_policy.env_runner.sim_runner import SimRunner
 from dexmani_policy.evaluation.metrics import summarize_episodes, summarize_seed_results
@@ -47,10 +45,11 @@ def build_runner(cfg, agent, *, action_steps, skip_intermediate_observations,
         options["env_rebuild_interval"] = env_rebuild_interval
     if skip_intermediate_observations is not None:
         options["skip_intermediate_observations"] = skip_intermediate_observations
+    dims, rgb = observation_settings(cfg)
     return cast(type[SimRunner | DexJoCoRunner], runner_class)(
         **options, task_name=cfg["task_name"], agent=agent, action_steps=action_steps,
         control_dt_s=cfg["control_dt_s"],
-        rgb_preprocessing=rgb_preprocessing_kwargs(cfg["dataset"]) if "rgb" in agent.normalization_dims else {},
+        observation_dims=dims, rgb_preprocessing=rgb,
     )
 
 
@@ -78,16 +77,12 @@ def evaluate_policy(
     positive_int(episodes_per_seed, "episodes_per_seed")
     run_dir = Path(run_dir).expanduser().resolve()
     checkpoint = (run_dir / Path(checkpoint).expanduser()).resolve()
-    loaded = load_checkpoint(checkpoint)
-    cfg = loaded.effective_config
-    weights, state_dict = select_inference_weights(loaded, weights=weights)
-    global_step = loaded.global_step
-    del loaded
     torch.backends.cudnn.deterministic = False
     torch.backends.cudnn.benchmark = True
     torch.set_float32_matmul_precision("highest")
-    agent = restore_policy(cfg, state_dict, device, inference_steps=inference_steps)
-    del state_dict
+    agent, cfg, weights, global_step = restore_policy(
+        checkpoint, weights=weights, inference_steps=inference_steps, device=device,
+    )
     runner = build_runner(
         cfg, agent, action_steps=action_steps,
         skip_intermediate_observations=skip_intermediate_observations,
@@ -95,7 +90,7 @@ def evaluate_policy(
     )
     protocol = {
         "simulator": runner.simulator, "task_name": runner.task_name, "action_key": cfg["action_key"],
-        "control_dt_s": runner.control_dt_s, "inference_steps": agent.action_decoder.num_inference_steps,
+        "control_dt_s": runner.control_dt_s, "inference_steps": cfg["agent"]["decoder"]["num_inference_steps"],
         "action_steps": runner.action_steps,
         "env_kwargs": runner.env_kwargs,
     }

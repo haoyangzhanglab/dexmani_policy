@@ -1,17 +1,61 @@
-"""Export PC1-ordered hand poses from a DQ-RISE VQ-VAE checkpoint."""
+"""Export and load PC1-ordered hand poses for DQ-RISE."""
 
 from __future__ import annotations
 
 import argparse
+import logging
 from pathlib import Path
 
 import numpy as np
 import torch
 from torch import Tensor
 
-from dexmani_policy.agents.hand_prior.codebook import DQ_RISE_EXPORT, XHAND_EXPORT
 from dexmani_policy.agents.hand_prior.vqvae import HandVQVAE
 from dexmani_policy.common.io_util import atomic_path
+
+DQ_RISE_EXPORT = "equal_weight_pc1_radians"
+XHAND_EXPORT = "xhand_learned_rvq_pc1"
+
+
+def load_codebook(
+    path: str | Path, *, hand_dim: int, task_name: str, train_sources, val_sources,
+) -> tuple[Tensor, Tensor, Tensor]:
+    with np.load(Path(path).expanduser(), allow_pickle=False) as data:
+        export = validate_codebook_export(data["codebook_export"].item())
+        poses = torch.from_numpy(data["hand_prototypes"])
+        scale = torch.from_numpy(data["hand_normalizer_scale"])
+        offset = torch.from_numpy(data["hand_normalizer_offset"])
+        logger = logging.getLogger(__name__)
+        prior_task = data["task_name"].item()
+        if prior_task != task_name:
+            logger.warning("Using %s VQ codebook for policy task %s", prior_task, task_name)
+        else:
+            fit_sources = set(data["train_source_episodes"].tolist())
+            validation_sources = set(data["val_source_episodes"].tolist())
+            held_out = fit_sources & val_sources
+            if export == XHAND_EXPORT:
+                # XHand selects its exported checkpoint by validation MAE.
+                held_out.update(validation_sources & val_sources)
+            if held_out:
+                raise ValueError(f"VQ fitting or table-selection split overlaps {len(held_out)} held-out policy sources")
+            extra_fit = fit_sources - train_sources
+            extra_val = validation_sources - (train_sources | val_sources)
+            if extra_fit or extra_val:
+                logger.warning(
+                    "VQ training used %d sources outside policy training, "
+                    "VQ validation used %d outside policy training/validation",
+                    len(extra_fit), len(extra_val),
+                )
+    if poses.ndim != 2 or poses.shape[1] != hand_dim or len(poses) == 0:
+        raise ValueError(f"Hand codebook requires hand_prototypes shape [K>0,{hand_dim}]")
+    if scale.shape != (hand_dim,) or offset.shape != (hand_dim,):
+        raise ValueError(f"Hand normalizer requires {hand_dim} scales and offsets")
+    if any(value.is_complex() or value.dtype == torch.bool for value in (poses, scale, offset)):
+        raise ValueError("Hand codebook requires real numeric values")
+    poses, scale, offset = poses.float(), scale.float(), offset.float()
+    if not all(torch.isfinite(value).all() for value in (poses, scale, offset)) or (scale == 0).any():
+        raise ValueError("Hand poses and affine parameters must be finite with nonzero joint scales")
+    return poses, scale, offset
 
 
 def validate_codebook_export(name: str) -> str:

@@ -6,13 +6,11 @@ policy_name: hand_query_foresight
 
 dataset:
   _target_: dexmani_policy.datasets.variants.hand_query_foresight.HandQueryForesightDataset
-  future_horizon: ${n_action_steps}
-  foresight_enabled: ${agent.foresight_enabled}
-  foresight_loss_weight: ${agent.foresight_loss_weight}
 
 agent:
-  foresight_enabled: true
-  foresight_action_embed_dim: 128
-  foresight_hidden_dim: 256
-  foresight_loss_weight: 0.05
-  foresight_force_loss_weight: null
+  foresight:
+    enabled: true
+    action_embed_dim: 128
+    hidden_dim: 256
+    loss_weight: 0.05
+    force_loss_weight: null

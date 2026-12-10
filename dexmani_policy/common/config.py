@@ -63,21 +63,17 @@ def validate_observation_shape(name: str, shape: tuple[int, ...], *, width: int 
 
 def validate_point_cloud(name, points, *, describe_frame=None) -> None:
     """Check finite values and nonempty geometry in each [..., N, C] frame."""
-    is_numpy = isinstance(points, np.ndarray)
-    finite = np.isfinite(points) if is_numpy else points.isfinite()
-    finite = finite.all(axis=(-2, -1))
-    has_xyz = points[..., :3].any(axis=(-2, -1)) != 0
+    finite = np.isfinite(points).all(axis=(-2, -1))
+    has_xyz = points[..., :3].any(axis=(-2, -1))
     valid = finite & has_xyz
     if valid.all():
         return
     # Resolve source rows and point/channel indices only on failure.
-    flags = valid if is_numpy else valid.cpu().numpy()
-    frame = np.unravel_index(flags.argmin(), flags.shape)
+    frame = np.unravel_index(valid.argmin(), valid.shape)
     location = describe_frame(*frame) if describe_frame is not None else f"frame={frame}"
     reason = "all XYZ are zero"
     if not finite[frame]:
-        points_at_frame = points[frame]
-        mask = np.isfinite(points_at_frame) if is_numpy else points_at_frame.isfinite().cpu().numpy()
+        mask = np.isfinite(points[frame])
         point, channel = np.unravel_index(mask.argmin(), mask.shape)
         reason = f"nonfinite channel (NaN/Inf), point={point}, channel={channel}"
     raise InvalidObservationError(f"{name}: {reason}, {location}")

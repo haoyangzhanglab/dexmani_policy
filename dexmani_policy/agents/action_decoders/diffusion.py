@@ -28,7 +28,7 @@ class Diffusion(nn.Module):
             num_inference_steps, "num_inference_steps", num_training_steps=num_training_steps,
         )
         if type(clip_sample) is not bool:
-            raise TypeError("agent.clip_sample must be a bool")
+            raise TypeError("agent.decoder.clip_sample must be a bool")
         if prediction_type not in ("epsilon", "sample", "v_prediction"):
             raise ValueError(f"Unsupported prediction type: {prediction_type}")
 

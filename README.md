@@ -21,13 +21,13 @@ RUN=experiments/hand_query/pick_apple_messy/example
 python -m dexmani_policy.train --config-name=hand_query hydra.run.dir="$RUN"
 ```
 
-**继续同一次实验**时，从最新 checkpoint 恢复训练步数、优化器、学习率计划和采样进度。可加 `--total-steps 150000` 按新的总更新步数重算学习率计划。原示教搬迁后可加 `--zarr-path` 指定新路径，数据内容和回合顺序须保持一致。
+**继续同一次实验**时，从最新 checkpoint 恢复训练步数、优化器、学习率计划和采样进度。可加 `--total-steps 150000` 按新的总更新步数重算学习率计划。原示教搬迁后可加 `--zarr-path` 指定新路径，恢复时会核对按原顺序选中的训练回合来源、起止行和窗口总数。数据内容须由研究者保证一致。
 
 ```bash
 python -m dexmani_policy.training.resume --run "$RUN"
 ```
 
-**用已有策略开始新实验**时，通过 `initialization.policy` 载入原始模型权重和归一化参数，优化器和学习率计划从第 0 步开始。更换示教时，模型结构、动作语义、观测预处理和控制周期须与 checkpoint 匹配。
+**用已有策略开始新实验**时，通过 `initialization.policy` 继承 checkpoint 的完整模型配置、原始权重、Normalizer、动作与观测约定，以及采样与执行窗口。新配方决定示教路径、划分、增强和训练超参数。EMA 从载入的模型初始化，优化器、学习率计划和训练步数从零开始。新数据须提供相同的观测字段与维度、动作语义、预处理和控制周期。
 
 ```bash
 python -m dexmani_policy.train --config-name=hand_query \
@@ -56,15 +56,15 @@ python -m dexmani_policy.replay_eval --eval-dir "$EVAL_DIR" --eval-seed 0 --epis
 
 ## 策略配方
 
-下表中的配置文件通过 `agent._target_` 指向策略实现。`horizon` 控制样本窗口长度，`n_obs_steps` 控制观测帧数，`n_action_steps` 控制每次预测后执行的步数。部署时用 `load_policy()` 加载 checkpoint，调用 `predict()` 获取物理单位的动作序列。[部署入口](dexmani_policy/deployment.py)
+下表中的配置文件通过 `agent._target_` 指向策略实现。网络和采样参数按 `agent.encoder`、`agent.backbone`、`agent.decoder` 分组，动作维度和所需状态维度在训练初始化时从数据确定。`horizon` 控制样本窗口长度，`n_obs_steps` 控制观测帧数，`n_action_steps` 控制每次预测后执行的步数。部署时用 `load_policy()` 加载 checkpoint，调用 `predict()` 获取物理单位的动作序列。[部署入口](dexmani_policy/deployment.py)
 
-比较 Hand Query 的前瞻辅助损失时，两组都用 `hand_query_foresight` 配方，对照组设 `agent.foresight_enabled=false`，以保持采样窗口一致。[Hand Query 消融实验](HandQuery消融实验.md)
+比较 Hand Query 的前瞻辅助损失时，两组都用 `hand_query_foresight` 配方，对照组设 `agent.foresight.enabled=false`，以保持采样窗口一致。设 `K=n_action_steps`，观测历史截至 `t`，预测器以 `a[t:t+K]` 为条件，监督目标取自 `o[t+K]`。仅启用力损失时，未来标签只读取指尖力。[Hand Query 消融实验](HandQuery消融实验.md)
 
 | 配方 | 方法 | 论文 | 参考实现 |
 | --- | --- | --- | --- |
 | [dp](dexmani_policy/configs/dp.yaml) | 用 RGB 和机器人状态引导扩散模型生成动作序列。 | [Diffusion Policy](https://arxiv.org/abs/2303.04137) | [real-stanford/diffusion_policy](https://github.com/real-stanford/diffusion_policy) |
 | [dp3](dexmani_policy/configs/dp3.yaml) | 用 XYZ 点云和机器人状态引导扩散模型生成动作序列。 | [3D Diffusion Policy](https://arxiv.org/abs/2403.03954) | [YanjieZe/3D-Diffusion-Policy](https://github.com/YanjieZe/3D-Diffusion-Policy) |
-| [flowmatch](dexmani_policy/configs/flowmatch.yaml) | 融合 RGB 与点云的流匹配基线。`agent.factorized=true` 时采用 DeCAL 的手臂与手部动作分解。 | [Flow Matching（基础方法）](https://arxiv.org/abs/2210.02747) · [DeCAL（动作分解）](https://arxiv.org/abs/2609.09119) | [flow_matching（方法库）](https://github.com/facebookresearch/flow_matching) · [DeCAL（动作分解）](https://github.com/AureleoPKU/DeCAL) |
+| [flowmatch](dexmani_policy/configs/flowmatch.yaml) | 融合 RGB 与点云的流匹配基线。`agent.backbone.factorized=true` 时采用 DeCAL 的手臂与手部动作分解。 | [Flow Matching（基础方法）](https://arxiv.org/abs/2210.02747) · [DeCAL（动作分解）](https://arxiv.org/abs/2609.09119) | [flow_matching（方法库）](https://github.com/facebookresearch/flow_matching) · [DeCAL（动作分解）](https://github.com/AureleoPKU/DeCAL) |
 | [maniflow](dexmani_policy/configs/maniflow.yaml) | 结合流匹配与一致性训练生成动作。 | [ManiFlow](https://arxiv.org/abs/2509.01819) | [geyan21/ManiFlow_Policy](https://github.com/geyan21/ManiFlow_Policy) |
 | [sat](dexmani_policy/configs/sat.yaml) | 融合 RGB、点云和关节状态，用 Rectified Flow 预测 xArm7 与 XHand 的关节动作。 | [Structural Action Transformer](https://arxiv.org/abs/2603.03960) | [XiaohanLei/SAT](https://github.com/XiaohanLei/SAT) |
 | [dqrise](dexmani_policy/configs/dqrise.yaml) | 预测 7 维手臂动作和一个连续的手姿排序值，推理时将排序值量化为码本中的手姿。 | [Learning Dexterous Manipulation with Quantized Hand State](https://arxiv.org/abs/2509.17450) | [rise-policy/DQ-RISE](https://github.com/rise-policy/DQ-RISE) |

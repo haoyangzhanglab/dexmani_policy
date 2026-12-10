@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Literal
-
 import torch
 from torch import nn
 
@@ -22,11 +20,11 @@ from dexmani_policy.agents.policies.base import (
 class SATObservationEncoder(nn.Module):
     """Adapt frame-major RGB-3D tokens to SAT's observation context."""
 
-    def __init__(self, encoder: RGBPointObservationEncoder, out_dim: int, global_scene_token: bool) -> None:
+    def __init__(self, n_obs_steps, out_dim, global_scene_token, **rgb_point) -> None:
         super().__init__()
-        self.encoder = encoder
-        self.projection = nn.Linear(encoder.out_dim, out_dim)
-        self.frame_embedding = nn.Parameter(torch.zeros(1, encoder.n_obs_steps, 1, out_dim))
+        self.encoder = RGBPointObservationEncoder(n_obs_steps=n_obs_steps, **rgb_point)
+        self.projection = nn.Linear(self.encoder.out_dim, out_dim)
+        self.frame_embedding = nn.Parameter(torch.zeros(1, n_obs_steps, 1, out_dim))
         self.scene_pointnet = PointNet(3, out_dim) if global_scene_token else None
 
     @property
@@ -48,71 +46,16 @@ class SAT(Policy):
     supported_action_keys = ("action",)
 
     def __init__(
-        self,
-        horizon: int,
-        n_obs_steps: int,
-        n_action_steps: int,
-        action_dim: int,
-        pc_dim: int,
-        state_dim: int,
-        num_points: int,
-        pc_encoder_config: dict | None,
-        fps_random_config: dict | None,
-        rgb_backbone_config: dict | None,
-        rgb_backbone_name: Literal["dino", "dinov3", "siglip"],
-        hidden_dim: int,
-        depth: int,
-        num_heads: int,
-        dim_head: int,
-        mlp_ratio: float,
-        softclamp_value: float,
-        num_inference_steps: int,
-        time_sample_mode: str,
-        action_repeat: int,
-        inference_init: str,
-        global_scene_token: bool,
+        self, horizon: int, n_obs_steps: int, n_action_steps: int, action_dim: int,
+        encoder: dict, backbone: dict, decoder: dict,
     ) -> None:
         if (horizon, action_dim) != (16, len(XARM7_XHAND_JOINTS)):
             raise ValueError("SAT requires horizon=16 and xArm7 + XHand12 actions")
 
-        rgb_point = RGBPointObservationEncoder(
-            pc_dim=pc_dim,
-            state_dim=state_dim,
-            num_points=num_points,
-            n_obs_steps=n_obs_steps,
-            pc_encoder_config=pc_encoder_config,
-            fps_random_config=fps_random_config,
-            rgb_backbone_config=rgb_backbone_config,
-            rgb_backbone_name=rgb_backbone_name,
-        )
-        obs_encoder = SATObservationEncoder(rgb_point, out_dim=hidden_dim, global_scene_token=global_scene_token)
-
-        backbone = OfficialSATBackbone(
-            horizon=horizon,
-            hidden_dim=hidden_dim,
-            depth=depth,
-            num_heads=num_heads,
-            dim_head=dim_head,
-            mlp_ratio=mlp_ratio,
-            softclamp_value=softclamp_value,
-        )
-
-        action_decoder = RectifiedFlow(
-            model=backbone,
-            num_inference_steps=num_inference_steps,
-            action_repeat=action_repeat,
-            time_sample_mode=time_sample_mode,
-            inference_init=inference_init,
-        )
-
-        super().__init__(
-            obs_encoder=obs_encoder,
-            action_decoder=action_decoder,
-            horizon=horizon,
-            n_obs_steps=n_obs_steps,
-            n_action_steps=n_action_steps,
-            action_dim=action_dim,
-        )
+        obs_encoder = SATObservationEncoder(n_obs_steps=n_obs_steps, out_dim=backbone["hidden_dim"], **encoder)
+        model = OfficialSATBackbone(horizon=horizon, **backbone)
+        action_decoder = RectifiedFlow(model, **decoder)
+        super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, n_action_steps, action_dim)
 
     def optimizer_groups(
         self, lr: float, obs_lr: float, weight_decay: float, obs_weight_decay: float,

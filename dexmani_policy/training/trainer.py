@@ -29,6 +29,7 @@ from dexmani_policy.training.data import (
     dataset_observation_processing,
     epoch_batch_groups,
     record_dataset_path,
+    training_windows,
 )
 from dexmani_policy.training.logging import (
     ExperimentLogger,
@@ -53,17 +54,17 @@ if TYPE_CHECKING:
 def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTrainer":
     cfg = copy.deepcopy(cfg)
     output_dir = normalize_output_dir(cfg)
+    model_checkpoint = checkpoint
+    if checkpoint is None:
+        check_fresh_output(output_dir)
+        if cfg.initialization.policy is not None:
+            model_checkpoint = initialization.prepare_warm_start(cfg)
+        set_seed(cfg.training.seed)
     policy_class = cast("type[Policy]", hydra.utils.get_class(cfg.agent._target_))
     validate_config(cfg, policy_class)
     dexjoco = issubclass(hydra.utils.get_class(cfg.env_runner._target_), DexJoCoRunner)
     if dexjoco != (cfg.action_key == "action_rotvec"):
         raise ValueError("Only DexJoCo uses action_key='action_rotvec'")
-    model_checkpoint = checkpoint
-    if checkpoint is None:
-        check_fresh_output(output_dir)
-        if cfg.initialization.policy is not None:
-            model_checkpoint = initialization.prepare_warm_start(cfg, policy_class)
-        set_seed(cfg.training.seed)
     torch.backends.cudnn.deterministic = False
     torch.backends.cudnn.benchmark = cfg.training.cudnn_benchmark
     dataset, field_dims, data_dt = build_dataset(cfg)
@@ -72,13 +73,16 @@ def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTraine
         cfg.data_processing = dataset_observation_processing(dataset, dexjoco=dexjoco)
         cfg.normalization_dims = field_dims
         cfg.control_dt_s = data_dt
+        cfg.training_windows = training_windows(dataset)
+        if checkpoint is not None and cfg.training_windows != checkpoint.effective_config["training_windows"]:
+            raise ValueError("Resume training windows differ in source order, episode boundaries or window count")
         if dexjoco:
             train_group = "rand_full" if dataset.episode_store.attrs["randomize"] else "rand_obj"
             if checkpoint is not None and train_group != checkpoint.effective_config["train_group"]:
                 raise ValueError("Resume requires the same DexJoCo training randomization")
             cfg.train_group = train_group
     if model_checkpoint is None:
-        model = policy_class.build_for_training(cfg, dataset, field_dims)
+        model = initialization.initialize_fresh_policy(cfg, dataset, field_dims)
         model.to(device=cfg.training.device, dtype=torch.float32)
     else:
         saved = model_checkpoint.effective_config

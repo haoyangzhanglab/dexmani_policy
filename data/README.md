@@ -9,7 +9,7 @@
 | 数据来源 | 示教位置 | 配方与动作 |
 | --- | --- | --- |
 | [DexManiSim](https://github.com/haoyangzhanglab/dexmani_sim) | `robot_data/dexmani_sim/<task>.zarr` | 默认读取关节动作 `action`。 |
-| [DexJoCo 示教导出](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md#1-在-dexjoco-导出示教) | `robot_data/dexjoco/<task>.zarr` | `dp`、`dp3`、`flowmatch` 可加 `+eval=dexjoco_env`，同时切换数据路径、状态 `proprio`、末端动作 `action_rotvec` 和评测环境。 |
+| [DexJoCo 示教导出](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md#1-在-dexjoco-导出示教) | `robot_data/dexjoco/<task>.zarr` | `dp`、`dp3`、`flowmatch` 可加 `+eval=dexjoco_env`，同时切换数据路径、状态 `proprio`、末端动作 `action_rotvec` 和评测环境。同一行的观测采集于动作执行前，根属性为 `observation_timing=before_action`。 |
 | 真机 | 用 `zarr_path` 指定 | 按同一 Zarr 结构保存配方所需的观测和动作。 |
 
 Hand Query 需要机器人基座坐标系下的场景点云、腕部位姿 `eef_pose`、指尖位置 `fingertip_xyz` 和五指触觉力 `finger_tactile_force`。每帧触觉力形状为 `(5, 3)`，DexManiSim 已完成传感器归一化，配方使用 `identity` 保留其数值。FlowMatch、SAT 和 DQ-RISE 用 `camera_intrinsic`、`camera_extrinsic` 对齐点云和 RGB 特征，需提供与图像对应的相机标定。
@@ -35,7 +35,7 @@ python -m dexmani_policy.training.pretrain.obs.cordvip task_name="$TASK" workspa
 python -m dexmani_policy.train --config-name=cordvip task_name="$TASK" initialization.encoder="$CORD_RUN/encoder.pt"
 ```
 
-仅训练协调目标时，跳过标签生成，在编码器预训练命令中加 `model.contact_loss_weight=0` 和 `zarr_path="robot_data/dexmani_sim/$TASK.zarr"`。预训练中断后可用 `python -m dexmani_policy.training.pretrain.obs.cordvip --resume-from "$CORD_RUN"` 继续。策略加载编码器时会核对示教中记录的手与物体点云、关节状态的预处理方式。
+仅训练协调目标时，跳过标签生成，在编码器预训练命令中加 `model.contact_loss_weight=0` 和 `zarr_path="robot_data/dexmani_sim/$TASK.zarr"`。预训练中断后可用 `python -m dexmani_policy.training.pretrain.obs.cordvip --resume-from "$CORD_RUN"` 继续。若示教已搬迁，可用 `--zarr-path` 指定新位置。续训会核对划分、训练回合顺序、边界和窗口总数。策略加载编码器时会核对手与物体点云、关节状态的预处理方式。
 
 ## DQ-RISE 手姿码本
 
@@ -52,8 +52,8 @@ python -m dexmani_policy.train --config-name=dqrise task_name="$TASK" initializa
 
 ## 少样本实验与数据划分
 
-`dataset.seed`、`dataset.val_episodes` 和 `dataset.max_train_episodes` 控制回合划分与示教预算，`training.seed` 用于策略训练。同任务比较应使用相同来源的示教。仿真按 Zarr 的回合顺序识别来源，真机规范格式按 `source_episodes` 将同源片段归为一组。
+`dataset.seed`、`dataset.val_episodes` 和 `dataset.max_train_episodes` 控制回合划分与示教预算，`training.seed` 用于策略训练。仿真码本和预训练编码器用 Zarr 中的回合序号记录训练来源，同任务复用时须保持示教回合的顺序一致。真机规范格式按 `source_episodes` 将同源片段归为一组。
 
 同任务实验中，若 CordViP 编码器训练、VQ-VAE 拟合或 XHand 码本选择使用了下游验证回合，策略加载产物时会报错。超出下游训练示教预算会告警。
 
-用完整策略 checkpoint 做 Warm Start 时，编码器或码本随策略一起加载，对应的 `initialization.encoder` 或 `initialization.codebook` 应为 `null`。[训练与续训](../README.md#训练)
+用完整策略 checkpoint 做 Warm Start 时，编码器或码本随策略一起加载，模型构建使用 checkpoint 中保存的配置、权重和归一化参数。外部预训练文件仅在从头训练时读取。[训练与续训](../README.md#训练)

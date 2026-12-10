@@ -7,13 +7,6 @@ if TYPE_CHECKING:
     import torch
 
 
-def rgb_preprocessing_kwargs(dataset_config):
-    return {
-        "resize_hw": dataset_config.get("rgb_preprocess_size"),
-        "crop_hw": dataset_config.get("rgb_random_crop_size"),
-    }
-
-
 def resize_image_transform(input_hw, output_hw, *, device=None) -> torch.Tensor:
     """FP32 resize affine for integer pixel centers and align_corners=False."""
     import torch

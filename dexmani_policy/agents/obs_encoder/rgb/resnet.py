@@ -46,13 +46,6 @@ class ResNetEncoder(nn.Module):
         self.backbone.requires_grad_(tune_mode == "full")
         self.backbone.train(self.training and tune_mode != "freeze")
 
-    def initialize_weights(self, source: str) -> None:
-        pretrained = getattr(torchvision.models, self.model_name)(weights=source)
-        trunk = nn.Sequential(*list(pretrained.children())[:-2])
-        # GroupNorm uses ResNet's convolution and affine parameters, without BatchNorm's buffers.
-        state = dict(trunk.named_parameters()) if self.norm_mode == "group_norm" else trunk.state_dict()
-        self.backbone.load_state_dict(state, strict=True)
-
     def train(self, mode: bool = True):
         super().train(mode)
         if self.tune_mode == "freeze":

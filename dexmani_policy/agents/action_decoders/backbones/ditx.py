@@ -126,6 +126,13 @@ class DiTXBlock(nn.Module):
         return x
 
 
+def run_ditx_blocks(blocks, x, modulations, memory, context_kv):
+    for index, (block, modulation) in enumerate(zip(blocks, modulations.unbind(1))):
+        kv = block.cross_attn.prepare_kv(memory) if context_kv is None else context_kv[index]
+        x = block(x, modulation, kv)
+    return x
+
+
 class DiTX(nn.Module):
     def __init__(
         self,
@@ -214,9 +221,7 @@ class DiTX(nn.Module):
             x = x + self.input_pos_embed[:, :x.shape[1]].to(dtype=x.dtype)
         else:
             x = self.action_io.encode(x)
-        for index, (block, modulation) in enumerate(zip(self.ditx_blocks, modulations.unbind(1))):
-            kv = block.cross_attn.prepare_kv(memory) if context_kv is None else context_kv[index]
-            x = block(x, modulation, kv)
+        x = run_ditx_blocks(self.ditx_blocks, x, modulations, memory, context_kv)
         if self.action_io is None:
             return self.final_layer(x)
         return self.action_io.decode_velocity(x)
@@ -321,8 +326,5 @@ class ConsistencyDiTX(nn.Module):
 
         memory = self.embed_context(context) if context_kv is None else None
         modulations = self.adaln_modulation(time_c)
-        for index, (block, modulation) in enumerate(zip(self.ditx_blocks, modulations.unbind(1))):
-            kv = block.cross_attn.prepare_kv(memory) if context_kv is None else context_kv[index]
-            x = block(x, modulation, kv)
-
+        x = run_ditx_blocks(self.ditx_blocks, x, modulations, memory, context_kv)
         return self.final_layer(x)

@@ -14,6 +14,9 @@ from dexmani_policy.common.config import (
 from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
 from dexmani_policy.datasets.demonstration import DemonstrationDataset
+from dexmani_policy.datasets.variants.hand_query_foresight import (
+    HandQueryForesightDataset,
+)
 
 
 def record_dataset_path(cfg, store):
@@ -49,10 +52,25 @@ def fit_action_normalizer(dataset, normalizer: LinearNormalizer, *, center_rotve
 
 
 def build_dataset(cfg):
+    sampling = {}
+    encoder = cfg.agent.get("encoder", {})
+    if "pc_dim" in encoder:
+        sampling["pc_dim"] = encoder.pc_dim
+    foresight = cfg.agent.get("foresight", {})
+    if hydra.utils.get_class(cfg.dataset._target_) is HandQueryForesightDataset:
+        future_fields = []
+        if foresight.get("enabled"):
+            if foresight.get("loss_weight", 0) > 0:
+                future_fields = list(cfg.dataset.sensor_modalities)
+            else:
+                future_fields = ["finger_tactile_force"]
+        sampling.update(n_action_steps=cfg.n_action_steps, future_fields=future_fields)
+    elif foresight.get("enabled"):
+        raise ValueError("Foresight supervision requires HandQueryForesightDataset")
     dataset = hydra.utils.instantiate(
         cfg.dataset, zarr_path=cfg.zarr_path, action_key=cfg.action_key, horizon=cfg.horizon,
         obs_horizon=cfg.n_obs_steps, pad_before=cfg.n_obs_steps - 1,
-        pad_after=cfg.n_action_steps - 1, _convert_="all",
+        pad_after=cfg.n_action_steps - 1, _convert_="all", **sampling,
     )
     buffer = dataset.episode_store
     action_space = "eef_rotvec" if dataset.action_key == "action_rotvec" else "joint"
@@ -70,16 +88,28 @@ def build_dataset(cfg):
         else:
             dims[key] = buffer[key].shape[-1]
     dims["action"] = buffer[dataset.action_key].shape[-1]
-    width_fields = {"action_dim": "action"}
-    if "state_dim" in cfg.agent:
-        width_fields["state_dim"] = cfg.agent.get("state_key", "joint_state")
-    for setting, field in width_fields.items():
-        if cfg.agent[setting] is None:
-            cfg.agent[setting] = dims[field]
-        elif cfg.agent[setting] != dims[field]:
-            raise ValueError(f"agent.{setting}={cfg.agent[setting]} does not match dataset {field} width {dims[field]}")
+    widths = [(cfg.agent, "action_dim", "action")]
+    if "state_dim" in encoder:
+        widths.append((encoder, "state_dim", encoder.get("state_key", "joint_state")))
+    for component, setting, field in widths:
+        if component[setting] is not None and component[setting] != dims[field]:
+            raise ValueError(f"{setting}={component[setting]} does not match dataset {field} width {dims[field]}")
+        component[setting] = dims[field]
     print(f"[Dataset] {dataset.training_summary()}")
     return dataset, dims, dt
+
+
+def training_windows(dataset):
+    store = dataset.episode_store
+    sources = store.episode_groups
+    if store.attrs.get("format") != "dexmani.real.canonical" and "episode_seeds" in store.meta:
+        sources = store.meta["episode_seeds"][:].tolist()
+    starts = dataset.sampler.episode_starts
+    episodes = [
+        [sources[i], int(starts[i]), int(store.episode_ends[i])]
+        for i in np.flatnonzero(dataset.train_mask)
+    ]
+    return {"episodes": episodes, "num_windows": len(dataset)}
 
 
 class EpochWindowSampler(Sampler[int | tuple[int, int]]):
@@ -142,6 +172,8 @@ def epoch_batch_groups(loader, step, updates_per_epoch, accumulation):
 def dataset_observation_processing(dataset, *, dexjoco=False):
     attrs = dataset.episode_store.attrs
     if dexjoco:
+        if attrs["observation_timing"] != "before_action":
+            raise ValueError("DexJoCo requires observations recorded before the corresponding action")
         return dexjoco_observation_processing(attrs["data_processing"], dataset.sensor_modalities)
     processing = attrs.get("data_processing") or {}
     return {key: processing[key] for key in dataset.consumed_fields if key in processing} or None

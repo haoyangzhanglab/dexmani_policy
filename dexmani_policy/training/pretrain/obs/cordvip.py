@@ -41,6 +41,7 @@ from dexmani_policy.training.data import (
     epoch_batch_groups,
     fit_observation_normalizer,
     record_dataset_path,
+    training_windows,
 )
 from dexmani_policy.training.logging import (
     ExperimentLogger,
@@ -214,6 +215,9 @@ def train(cfg: DictConfig, *, checkpoint: Checkpoint | None = None, max_updates:
         "train_source_episodes": sorted(dataset.episode_store.source_groups(dataset.train_mask)),
         "val_source_episodes": sorted(dataset.episode_store.source_groups(dataset.val_mask)),
     }
+    windows = training_windows(dataset)
+    if checkpoint is not None and windows != checkpoint.effective_config["training_windows"]:
+        raise ValueError("CordViP resume training windows differ in source order, episode boundaries or window count")
     if checkpoint is not None and training_data != checkpoint.effective_config["training_data"]:
         raise ValueError("CordViP pretraining source episodes changed on resume")
     if checkpoint is not None and data_processing != checkpoint.effective_config["data_processing"]:
@@ -221,6 +225,7 @@ def train(cfg: DictConfig, *, checkpoint: Checkpoint | None = None, max_updates:
     with open_dict(cfg):
         cfg.data_processing = data_processing
         cfg.training_data = training_data
+        cfg.training_windows = windows
     print(f"[Dataset] {dataset.training_summary()}")
     validation = dataset.get_validation_dataset()
     if validation is not None:

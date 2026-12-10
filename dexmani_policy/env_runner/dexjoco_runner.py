@@ -24,7 +24,7 @@ class DexJoCoRunner(EpisodeRunner):
 
         set_seed(eval_seed)
         env_kwargs = {
-            **self.env_kwargs, "sensor_modalities": self.sensor_modalities,
+            **self.env_kwargs, "sensor_modalities": tuple(self.observation_dims),
             "action_format": "rotvec", "seed": eval_seed, "record_video": video,
         }
         with closing(DexJoCoEnv(self.task_name, **env_kwargs)) as env:
@@ -44,7 +44,7 @@ class DexJoCoRunner(EpisodeRunner):
                 )
 
     def validate_env(self, env):
-        processing = dexjoco_observation_processing(env.data_processing, self.sensor_modalities)
+        processing = dexjoco_observation_processing(env.data_processing, self.observation_dims)
         if processing != self.data_processing:
             raise ValueError(f"DexJoCo observation mismatch: checkpoint={self.data_processing}, environment={processing}")
         super().validate_env(env)

@@ -19,18 +19,23 @@ dataset:
   sensor_modalities: [hand_pointcloud, object_pointcloud, joint_state]
   augmentation_cfg: null
 agent:
-  action_repeat: 1
-  action_dim: null
   _target_: dexmani_policy.agents.policies.cordvip.CordViP
-  down_dims: [512, 1024, 2048]
-  diffusion_step_embed_dim: 64
-  kernel_size: 5
-  n_groups: 8
-  cond_predict_scale: true
-  num_training_steps: 100
-  num_inference_steps: 10
-  prediction_type: sample
-  clip_sample: true
+  action_dim: null
+
+  backbone:
+    down_dims: [512, 1024, 2048]
+    diffusion_step_embed_dim: 64
+    kernel_size: 5
+    n_groups: 8
+    cond_predict_scale: true
+
+  decoder:
+    action_repeat: 1
+    num_training_steps: 100
+    num_inference_steps: 10
+    prediction_type: sample
+    clip_sample: true
+
 optimizer:
   lr: 1.0e-4
   weight_decay: 1.0e-6

@@ -19,7 +19,6 @@ dataloader:
   drop_last: true
 
 dataset:
-  pc_dim: ${agent.pc_dim}
   _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
   sensor_modalities: ["joint_state", "point_cloud", "rgb", "camera_intrinsic", "camera_extrinsic"]
 
@@ -29,45 +28,49 @@ dataset:
 
 agent:
   _target_: dexmani_policy.agents.policies.sat.SAT
-  action_dim: 19
-  pc_dim: 3
-  state_dim: 19
-  num_points: 1024
+  action_dim: null
 
-  fps_random_config:
-    use_random: true
-    use_random_start: true
-    use_shuffle_output: false
+  encoder:
+    pc_dim: 3
+    state_dim: null
+    num_points: 1024
 
-  pc_encoder_config:
-    channels: 192
-    local_hidden_dim: 32
-    num_patches: 128
-    group_size: 32
-    depth: 2
+    fps_random_config:
+      use_random: true
+      use_random_start: true
+      use_shuffle_output: false
+
+    pc_encoder_config:
+      channels: 192
+      local_hidden_dim: 32
+      num_patches: 128
+      group_size: 32
+      depth: 2
+      num_heads: 8
+      mlp_ratio: 2.0
+      geometry_scale: 0.10
+      rope_scale: 0.05
+      rope_base: 100.0
+
+    global_scene_token: false
+    rgb_backbone_name: dino
+    rgb_backbone_config:
+      tune_mode: freeze
+      image_size: [224, 224]
+
+  backbone:
+    hidden_dim: 768
+    depth: 6
     num_heads: 8
-    mlp_ratio: 2.0
-    geometry_scale: 0.10
-    rope_scale: 0.05
-    rope_base: 100.0
+    dim_head: 64
+    mlp_ratio: 4.0
+    softclamp_value: 50.0
 
-  global_scene_token: false
-  rgb_backbone_name: dino
-  rgb_backbone_config:
-    tune_mode: freeze
-    image_size: [224, 224]
-
-  hidden_dim: 768
-  depth: 6
-  num_heads: 8
-  dim_head: 64
-  mlp_ratio: 4.0
-  softclamp_value: 50.0
-
-  num_inference_steps: 10
-  time_sample_mode: uniform
-  action_repeat: 1
-  inference_init: zeros
+  decoder:
+    num_inference_steps: 10
+    time_sample_mode: uniform
+    action_repeat: 1
+    inference_init: zeros
 
 optimizer:
   lr: 1.0e-4

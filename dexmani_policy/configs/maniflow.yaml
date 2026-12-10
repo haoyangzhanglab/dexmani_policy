@@ -16,7 +16,6 @@ dataloader:
   drop_last: true
 
 dataset:
-  pc_dim: ${agent.pc_dim}
   _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
   sensor_modalities: ["joint_state", "point_cloud"]
 
@@ -29,44 +28,48 @@ dataset:
       noise:       {noise_std: 0.0002, prob: 1.0}
 
 agent:
-  action_repeat: 1
-  action_dim: null
   _target_: dexmani_policy.agents.policies.maniflow.ManiFlow
+  action_dim: null
 
-  pc_dim: 6
-  state_dim: 19
-  state_out_dim: 64
-  num_points: 256
+  encoder:
+    pc_dim: 6
+    state_dim: null
+    state_out_dim: 64
+    num_points: 256
 
-  # 输入点数超过 num_points 时才执行 FPS。
-  fps_random_config:
-    use_random: true
-    use_random_start: true
-    use_shuffle_output: true
+    # 输入点数超过 num_points 时才执行 FPS。
+    fps_random_config:
+      use_random: true
+      use_random_start: true
+      use_shuffle_output: true
 
-  # PointNetDense 保留逐点 token。
-  pc_encoder_config:
-    out_channels: 128
+    # PointNetDense 保留逐点 token。
+    pc_encoder_config:
+      out_channels: 128
 
-  n_layers: 12
-  hidden_dim: 768
-  n_head: 8
-  mlp_ratio: 4.0
-  p_drop_attn: 0.1
-  # qkv_bias 和 qk_norm 仅作用于交叉注意力。
-  qkv_bias: false
-  qk_norm: true
+  backbone:
+    n_layers: 12
+    hidden_dim: 768
+    n_head: 8
+    mlp_ratio: 4.0
+    p_drop_attn: 0.1
+    # qkv_bias 和 qk_norm 仅作用于交叉注意力。
+    qkv_bias: false
+    qk_norm: true
 
-  timestep_embed_dim: 128
-  target_t_embed_dim: 128
+    timestep_embed_dim: 128
+    target_t_embed_dim: 128
 
-  denoise_timesteps: 10
-  num_inference_steps: 10  # 默认 Euler 推理步数。
-  flow_batch_ratio: 0.75
-  t_sample_mode_for_flow: beta
-  t_sample_mode_for_consistency: discrete
-  dt_sample_mode_for_consistency: uniform
-  target_t_sample_mode: relative
+  decoder:
+    action_repeat: 1
+
+    denoise_timesteps: 10
+    num_inference_steps: 10  # 默认 Euler 推理步数。
+    flow_batch_ratio: 0.75
+    t_sample_mode_for_flow: beta
+    t_sample_mode_for_consistency: discrete
+    dt_sample_mode_for_consistency: uniform
+    target_t_sample_mode: relative
 
 optimizer:
   lr: 1.0e-4

@@ -54,79 +54,13 @@ class ManiFlow(Policy):
     supports_rtc = True
 
     def __init__(
-        self,
-        horizon: int,
-        n_obs_steps: int,
-        n_action_steps: int,
-        action_dim: int,
-        pc_dim: int,
-        state_dim: int,
-        num_points: int,
-        state_out_dim: int,
-        pc_encoder_config: dict | None,
-        fps_random_config: dict | None,
-        timestep_embed_dim: int,
-        target_t_embed_dim: int,
-        n_layers: int,
-        hidden_dim: int,
-        n_head: int,
-        mlp_ratio: float,
-        p_drop_attn: float,
-        qkv_bias: bool,
-        qk_norm: bool,
-        num_inference_steps: int,
-        denoise_timesteps: int,
-        flow_batch_ratio: float,
-        t_sample_mode_for_flow: str,
-        t_sample_mode_for_consistency: str,
-        dt_sample_mode_for_consistency: str,
-        target_t_sample_mode: str,
-        action_repeat: int,
+        self, horizon: int, n_obs_steps: int, n_action_steps: int, action_dim: int,
+        encoder: dict, backbone: dict, decoder: dict,
     ) -> None:
-
-        obs_encoder = ManiFlowEncoder(
-            pc_dim=pc_dim,
-            state_dim=state_dim,
-            num_points=num_points,
-            n_obs_steps=n_obs_steps,
-            state_out_dim=state_out_dim,
-            pc_encoder_config=pc_encoder_config,
-            fps_random_config=fps_random_config,
+        obs_encoder = ManiFlowEncoder(n_obs_steps=n_obs_steps, **encoder)
+        model = ConsistencyDiTX(
+            horizon=horizon, action_dim=action_dim, n_obs_steps=n_obs_steps, obs_token_dim=obs_encoder.out_dim,
+            **backbone,
         )
-
-        backbone = ConsistencyDiTX(
-            horizon=horizon,
-            action_dim=action_dim,
-            n_obs_steps=n_obs_steps,
-            obs_token_dim=obs_encoder.out_dim,
-            timestep_embed_dim=timestep_embed_dim,
-            target_t_embed_dim=target_t_embed_dim,
-            n_layers=n_layers,
-            hidden_dim=hidden_dim,
-            n_head=n_head,
-            mlp_ratio=mlp_ratio,
-            p_drop_attn=p_drop_attn,
-            qkv_bias=qkv_bias,
-            qk_norm=qk_norm,
-        )
-
-        action_decoder = ConsistencyFlow(
-            model=backbone,
-            num_inference_steps=num_inference_steps,
-            action_repeat=action_repeat,
-            denoise_timesteps=denoise_timesteps,
-            flow_batch_ratio=flow_batch_ratio,
-            t_sample_mode_for_flow=t_sample_mode_for_flow,
-            t_sample_mode_for_consistency=t_sample_mode_for_consistency,
-            dt_sample_mode_for_consistency=dt_sample_mode_for_consistency,
-            target_t_sample_mode=target_t_sample_mode,
-        )
-
-        super().__init__(
-            obs_encoder=obs_encoder,
-            action_decoder=action_decoder,
-            horizon=horizon,
-            n_obs_steps=n_obs_steps,
-            n_action_steps=n_action_steps,
-            action_dim=action_dim,
-        )
+        action_decoder = ConsistencyFlow(model, **decoder)
+        super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, n_action_steps, action_dim)

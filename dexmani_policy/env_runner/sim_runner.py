@@ -26,6 +26,7 @@ class EpisodeRunner:
         *,
         agent: Policy,
         action_steps: int | None,
+        observation_dims: dict[str, int],
         rgb_preprocessing: dict[str, Any],
         control_dt_s: float,
         env_kwargs: dict[str, Any] | None = None,
@@ -41,7 +42,7 @@ class EpisodeRunner:
             raise ValueError(f"action_steps must not exceed future_steps ({agent.future_steps})")
         self.action_steps = action_steps
         self.n_obs_steps = agent.n_obs_steps
-        self.sensor_modalities = [key for key in agent.normalization_dims if key != "action"]
+        self.observation_dims = observation_dims
         self.rgb_preprocessing = rgb_preprocessing
         self.skip_intermediate_observations = skip_intermediate_observations
 
@@ -49,12 +50,12 @@ class EpisodeRunner:
 
     def update_obs(self, observation: dict[str, np.ndarray]):
         # Environments can reuse their observation arrays on the next control step.
-        self.obs_buffer.append({name: observation[name].copy() for name in self.sensor_modalities})
+        self.obs_buffer.append({name: observation[name].copy() for name in self.observation_dims})
 
     def observation_history(self) -> dict[str, list[np.ndarray]]:
         history = list(self.obs_buffer)
         history = [history[0]] * (self.n_obs_steps - len(history)) + history
-        return {name: [obs[name] for obs in history] for name in self.sensor_modalities}
+        return {name: [obs[name] for obs in history] for name in self.observation_dims}
 
     def run_episode(self, env, initial_observation, episode_seed: int | None, actions: list[np.ndarray] | None):
         self.obs_buffer.clear()
@@ -69,11 +70,12 @@ class EpisodeRunner:
         if skip_observations:
             from dexmani_sim import TACTILE_OBSERVATION_KEYS
 
-            collect_tactile = not set(self.sensor_modalities).isdisjoint(TACTILE_OBSERVATION_KEYS)
+            collect_tactile = not self.observation_dims.keys().isdisjoint(TACTILE_OBSERVATION_KEYS)
 
         while True:
             action_chunk = predict_actions(
-                self.agent, self.observation_history(), rgb_preprocessing=self.rgb_preprocessing,
+                self.agent, self.observation_history(), observation_dims=self.observation_dims,
+                rgb_preprocessing=self.rgb_preprocessing,
                 generator=generator,
             )[:self.action_steps]
             skip_steps = len(action_chunk) - self.n_obs_steps if skip_observations else 0
@@ -156,7 +158,7 @@ class SimRunner(EpisodeRunner):
 
         set_seed(eval_seed)
         env_class = resolve_env_class(self.task_name)
-        env_kwargs = {**self.env_kwargs, "record_video": video, "observation_keys": tuple(self.sensor_modalities)}
+        env_kwargs = {**self.env_kwargs, "record_video": video, "observation_keys": tuple(self.observation_dims)}
         interval = self.env_rebuild_interval
         with ExitStack() as resources:
             def fresh_env():

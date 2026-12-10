@@ -10,7 +10,7 @@ from dexmani_policy.common.config import positive_float, positive_int
 
 from .backbones.ditx import DiTX
 from .sampling.rtc import rtc_flow_velocity
-from .sampling.time_sampling import TimeSampler
+from .sampling.time_sampling import sample_time
 
 
 def interpolate_flow(noise, target, timestep):
@@ -109,7 +109,6 @@ class RectifiedFlow(FlowDecoder):
         if inference_init not in {"gaussian", "zeros"}:
             raise ValueError(f"Unsupported RectifiedFlow inference initialization: {inference_init}")
 
-        self.time_sampler = TimeSampler()
         self.share_context_kv = share_context_kv
         self.time_sample_mode = time_sample_mode
         self.time_shift_alpha = time_shift_alpha
@@ -139,7 +138,7 @@ class RectifiedFlow(FlowDecoder):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         batch_size = actions.shape[0]
         noise = torch.randn_like(actions)
-        t = self.time_sampler.sample(
+        t = sample_time(
             batch_size,
             mode=self.time_sample_mode,
             device=actions.device,
@@ -153,20 +152,12 @@ class RectifiedFlow(FlowDecoder):
 
 def build_ditx_flow(
     *, horizon: int, action_dim: int, n_obs_steps: int, obs_token_dim: int,
-    hidden_dim: int, n_layers: int, n_head: int, mlp_ratio: float, p_drop_attn: float,
-    timestep_embed_dim: int, qkv_bias: bool, qk_norm: bool, factorized: bool,
-    num_inference_steps: int, action_repeat: int, time_sample_mode: str, time_shift_alpha: float,
+    backbone: dict, decoder: dict,
 ) -> RectifiedFlow:
-    backbone = DiTX(
-        horizon=horizon, action_dim=action_dim, n_obs_steps=n_obs_steps, obs_token_dim=obs_token_dim,
-        hidden_dim=hidden_dim, n_layers=n_layers, n_head=n_head, mlp_ratio=mlp_ratio,
-        p_drop_attn=p_drop_attn, timestep_embed_dim=timestep_embed_dim, qkv_bias=qkv_bias, qk_norm=qk_norm,
-        factorized=factorized,
+    model = DiTX(
+        horizon=horizon, action_dim=action_dim, n_obs_steps=n_obs_steps, obs_token_dim=obs_token_dim, **backbone,
     )
-    return RectifiedFlow(
-        model=backbone, num_inference_steps=num_inference_steps, action_repeat=action_repeat,
-        share_context_kv=True, time_sample_mode=time_sample_mode, time_shift_alpha=time_shift_alpha,
-    )
+    return RectifiedFlow(model, share_context_kv=True, **decoder)
 
 
 class ConsistencyFlow(FlowDecoder):
@@ -203,14 +194,14 @@ class ConsistencyFlow(FlowDecoder):
         self.dt_sample_mode_for_consistency = dt_sample_mode_for_consistency
         self.target_t_sample_mode = target_t_sample_mode
 
-        self.time_sampler = TimeSampler(num_steps=denoise_timesteps)
+        self.denoise_timesteps = positive_int(denoise_timesteps, "denoise_timesteps")
 
     def sample_flow_targets(self, actions: torch.Tensor) -> dict[str, torch.Tensor]:
         batch_size = actions.shape[0]
-        t = self.time_sampler.sample(
+        t = sample_time(
             batch_size,
             mode=self.t_sample_mode_for_flow,
-            device=actions.device,
+            device=actions.device, num_steps=self.denoise_timesteps,
         )
         t_view = t.view(batch_size, *([1] * (actions.ndim - 1)))
         target_t = torch.zeros_like(t) if self.target_t_sample_mode == "relative" else t
@@ -230,15 +221,15 @@ class ConsistencyFlow(FlowDecoder):
         ema_model: nn.Module,
     ) -> dict[str, torch.Tensor]:
         batch_size = actions.shape[0]
-        t = self.time_sampler.sample(
+        t = sample_time(
             batch_size,
             mode=self.t_sample_mode_for_consistency,
-            device=actions.device,
+            device=actions.device, num_steps=self.denoise_timesteps,
         )
-        dt = self.time_sampler.sample(
+        dt = sample_time(
             batch_size,
             mode=self.dt_sample_mode_for_consistency,
-            device=actions.device,
+            device=actions.device, num_steps=self.denoise_timesteps,
         )
         t_next = torch.clamp(t + dt, max=1.0)
 

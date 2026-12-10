@@ -11,8 +11,8 @@ dataset:
     state: null
 
 agent:
-  state_key: proprio
-  state_dim: null
+  encoder:
+    state_key: proprio
   center_rotvec: true
 
 env_runner:

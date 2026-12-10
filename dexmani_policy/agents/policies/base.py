@@ -1,19 +1,11 @@
 from __future__ import annotations
 
-import math
 from typing import Any
 
 import torch
 from torch import nn
 
-from dexmani_policy.common.config import (
-    POINT_CLOUD_FIELDS,
-    InvalidObservationError,
-    positive_int,
-    validate_action_window,
-    validate_observation_shape,
-    validate_point_cloud,
-)
+from dexmani_policy.common.config import positive_int, validate_action_window
 from dexmani_policy.common.normalizer import (
     LinearNormalizer,
     normalization_feature_shapes,
@@ -58,20 +50,6 @@ class Policy(nn.Module):
     supported_action_keys: tuple[str, ...] = ("action", "action_ee")
     supports_rtc: bool = False
 
-    @classmethod
-    def prepare_warm_start_config(cls, cfg, saved_agent) -> None:
-        """Restore policy-specific construction parameters derived during fresh training."""
-
-    @classmethod
-    def build_for_training(cls, cfg, dataset, field_dims):
-        """Build and initialize on CPU before the trainer binds optimizer/EMA parameters."""
-        from dexmani_policy.training.initialization import (
-            create_policy,
-            initialize_policy,
-        )
-
-        return initialize_policy(create_policy(cfg), cfg, dataset, field_dims)
-
     def __init__(
         self,
         obs_encoder: nn.Module,
@@ -98,7 +76,6 @@ class Policy(nn.Module):
         self.center_rotvec = center_rotvec
 
         self.normalizer = LinearNormalizer()
-        self.normalization_dims: dict[str, int] = {}
 
     @property
     def action_start_index(self) -> int:
@@ -112,7 +89,6 @@ class Policy(nn.Module):
         feature_shapes = normalization_feature_shapes(
             feature_dims, modes, required_identity_fields=self.required_identity_fields,
         )
-        self.normalization_dims = dict(feature_dims)
         self.normalizer = LinearNormalizer(feature_shapes)
 
     def load_weights(self, state_dict: dict, device: str | torch.device) -> None:
@@ -186,51 +162,14 @@ class Policy(nn.Module):
         delay_steps: int = 0,
         rtc_guidance_cap: float = 0.0,
     ) -> dict[str, torch.Tensor]:
-        device = next(self.parameters()).device
+        # Deployment supplies validated, device-local observations and physical actions.
         kwargs = {}
-        if rtc_prefix is not None or type(delay_steps) is not int or delay_steps or rtc_guidance_cap:
-            if not self.supports_rtc:
-                raise NotImplementedError(f"{type(self).__name__} does not support RTC")
-            if type(delay_steps) is not int or delay_steps < 0:
-                raise ValueError("delay_steps must be a nonnegative integer")
-            if not math.isfinite(rtc_guidance_cap) or rtc_guidance_cap < 0:
-                raise ValueError("RTC guidance cap must be finite and nonnegative")
-            if rtc_prefix is None and delay_steps:
-                raise ValueError("delay_steps must be zero without an RTC prefix")
         if rtc_prefix is not None:
-            batch = next(iter(obs_dict.values())).shape[0]
-            if rtc_prefix.ndim != 3 or rtc_prefix.shape[0] != batch or rtc_prefix.shape[-1] != self.action_dim:
-                raise ValueError(f"Physical RTC prefix must have shape [{batch}, L, {self.action_dim}]")
-            length = rtc_prefix.shape[1]
-            if length > self.future_steps:
-                raise ValueError("RTC prefix length exceeds the future action window")
-            if delay_steps > length:
-                raise ValueError("delay_steps exceeds the RTC prefix length")
-            if rtc_prefix.dtype == torch.bool or rtc_prefix.is_complex():
-                raise ValueError("Physical RTC prefix must contain real numeric actions")
-            rtc_prefix = rtc_prefix.float()
-            if not rtc_prefix.isfinite().all():
-                raise ValueError("Nonfinite physical RTC prefix")
-            if length and rtc_guidance_cap > 0:
-                kwargs = {
-                    "rtc_prefix": self.encode_actions(rtc_prefix.to(device)), "delay_steps": delay_steps,
-                    "history_offset": self.action_start_index, "rtc_guidance_cap": rtc_guidance_cap,
-                }
-
-        obs = {}
-        for key, value in obs_dict.items():
-            width = self.normalization_dims.get(key)
-            if key != "rgb":
-                validate_observation_shape(key, value.shape[2:], width=width)
-            if key in POINT_CLOUD_FIELDS:
-                if not value.shape[0]:
-                    raise InvalidObservationError(f"{key} requires a nonempty batch")
-                if value.is_complex():
-                    raise InvalidObservationError(f"{key} requires real XYZ coordinates")
-                value = value[..., :width].float()
-                validate_point_cloud(key, value)
-            obs[key] = value.to(device)
-        condition = self.encode_obs(obs)
+            kwargs = {
+                "rtc_prefix": self.encode_actions(rtc_prefix), "delay_steps": delay_steps,
+                "history_offset": self.action_start_index, "rtc_guidance_cap": rtc_guidance_cap,
+            }
+        condition = self.encode_obs(obs_dict)
         action_shape = (condition.shape[0], self.horizon, self.decoder_action_dim)
         prediction = self.action_decoder.predict_action(
             condition, action_shape, inference_steps=inference_steps, generator=generator, **kwargs

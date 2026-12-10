@@ -54,64 +54,12 @@ class DP(Policy):
     supported_action_keys = ("action", "action_ee", "action_rotvec")
 
     def __init__(
-        self,
-        horizon: int,
-        n_obs_steps: int,
-        n_action_steps: int,
-        action_dim: int,
-        rgb_backbone_name: Literal["resnet", "dino", "dinov3", "siglip"],
-        state_dim: int,
-        state_key: str,
-        state_out_dim: int,
-        rgb_backbone_config: dict | None,
-        diffusion_step_embed_dim: int,
-        down_dims: tuple[int, ...],
-        kernel_size: int,
-        n_groups: int,
-        num_training_steps: int,
-        num_inference_steps: int,
-        prediction_type: str,
-        cond_predict_scale: bool,
-        clip_sample: bool,
-        center_rotvec: bool = False,
-        *,
-        action_repeat: int,
+        self, horizon: int, n_obs_steps: int, n_action_steps: int, action_dim: int,
+        encoder: dict, backbone: dict, decoder: dict, center_rotvec: bool = False,
     ) -> None:
-        obs_encoder = DPEncoder(
-            rgb_backbone_name,
-            state_dim,
-            state_key,
-            n_obs_steps,
-            state_out_dim,
-            rgb_backbone_config=rgb_backbone_config,
-        )
-
-        backbone = ConditionalUNet1D(
-            horizon=horizon,
-            input_dim=action_dim,
-            context_dim=obs_encoder.out_dim,
-            diffusion_step_embed_dim=diffusion_step_embed_dim,
-            down_dims=down_dims,
-            kernel_size=kernel_size,
-            n_groups=n_groups,
-            cond_predict_scale=cond_predict_scale,
-        )
-
-        action_decoder = Diffusion(
-            backbone,
-            num_training_steps,
-            num_inference_steps,
-            prediction_type,
-            clip_sample=clip_sample,
-            action_repeat=action_repeat,
-        )
-
+        obs_encoder = DPEncoder(n_obs_steps=n_obs_steps, **encoder)
+        model = ConditionalUNet1D(horizon=horizon, input_dim=action_dim, context_dim=obs_encoder.out_dim, **backbone)
+        action_decoder = Diffusion(model, **decoder)
         super().__init__(
-            obs_encoder,
-            action_decoder,
-            horizon,
-            n_obs_steps,
-            n_action_steps,
-            action_dim,
-            center_rotvec=center_rotvec,
+            obs_encoder, action_decoder, horizon, n_obs_steps, n_action_steps, action_dim, center_rotvec=center_rotvec,
         )

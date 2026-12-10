@@ -72,8 +72,8 @@ class EpisodeStore:
         # An unpadded, contiguous window can go straight from Zarr into its final layout.
         first, stop = flat[0], int(flat[-1]) + 1
         if stop - int(first) == flat.size and np.all(np.diff(flat) == 1):
-            block = self.read_rows(key, first, stop, columns)
-            return np.asarray(block, dtype=self.read_dtype(key), order="C").reshape(rows.shape + block.shape[1:])
+            block = self.read_validated_chunk(key, first, stop, columns=columns)
+            return block.reshape(rows.shape + block.shape[1:])
 
         arr = self[key]
         frame_shape = arr.shape[1:]
@@ -89,6 +89,7 @@ class EpisodeStore:
             first = selected[0]
             block = self.read_rows(key, first, int(selected[-1]) + 1, columns)
             output[positions] = block[selected - first]
+        self.validate_rows(key, output, flat, columns)
         return output.reshape(rows.shape + frame_shape)
 
     def iter_validated_chunks(self, key, *, episode_mask, columns=None):
@@ -103,19 +104,24 @@ class EpisodeStore:
                 start = stop
 
     def read_validated_chunk(self, key: str, start: int, stop: int, *, columns: slice | None = None) -> np.ndarray:
-        values = np.asarray(self.read_rows(key, start, stop, columns), dtype=self.read_dtype(key))
+        values = np.asarray(self.read_rows(key, start, stop, columns), dtype=self.read_dtype(key), order="C")
+        self.validate_rows(key, values, range(start, stop), columns)
+        return values
 
+    def validate_rows(self, key, values, rows, columns):
         def describe_frame(frame):
-            row = start + frame
+            row = rows[frame]
             episode = self.episode_ends.searchsorted(row, side="right")
             return (
                 f"path={self.path}, episode={episode}, source={self.episode_groups[episode]!r}, "
-                f"row={row}, rows=[{start},{stop})"
+                f"row={row}"
             )
 
         if key in POINT_CLOUD_FIELDS:
             validate_point_cloud(key, values, describe_frame=describe_frame)
-            return values
+            return
+        if values.dtype.kind != "f":
+            return
         finite = np.isfinite(values)
         if not finite.all():
             frame, *channel = map(int, np.unravel_index(finite.argmin(), finite.shape))
@@ -124,7 +130,6 @@ class EpisodeStore:
             raise InvalidObservationError(
                 f"Nonfinite data: field={key}, {describe_frame(frame)}, channel={tuple(channel)}"
             )
-        return values
 
     @property
     def n_episodes(self):

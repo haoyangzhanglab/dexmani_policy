@@ -19,7 +19,7 @@ dataloader:
 
 dataset:
   _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
-  sensor_modalities: ["${agent.state_key}", "rgb"]
+  sensor_modalities: ["${agent.encoder.state_key}", "rgb"]
   rgb_preprocess_size: [84, 84]
   rgb_random_crop_size: [76, 76]
 
@@ -37,30 +37,35 @@ dataset:
       noise:       {noise_std: 0.0002, prob: 1.0}
 
 agent:
-  action_repeat: 1
-  action_dim: null
-  clip_sample: true
   _target_: dexmani_policy.agents.policies.dp.DP
+  action_dim: null
 
-  rgb_backbone_name: resnet
-  rgb_backbone_config:
-    model_name: resnet18
-    tune_mode: full
-    norm_mode: group_norm
-    image_size: [76, 76]
+  encoder:
+    rgb_backbone_name: resnet
+    rgb_backbone_config:
+      model_name: resnet18
+      tune_mode: full
+      norm_mode: group_norm
+      image_size: [76, 76]
 
-  state_key: joint_state
-  state_dim: 19
-  state_out_dim: 64
-  diffusion_step_embed_dim: 128
-  down_dims: [256, 512, 1024]
-  kernel_size: 5
-  n_groups: 8
-  cond_predict_scale: true
+    state_key: joint_state
+    state_dim: null
+    state_out_dim: 64
 
-  num_training_steps: 100
-  num_inference_steps: 10
-  prediction_type: sample
+  backbone:
+    diffusion_step_embed_dim: 128
+    down_dims: [256, 512, 1024]
+    kernel_size: 5
+    n_groups: 8
+    cond_predict_scale: true
+
+  decoder:
+    action_repeat: 1
+    clip_sample: true
+
+    num_training_steps: 100
+    num_inference_steps: 10
+    prediction_type: sample
 
 optimizer:
   lr: 1.0e-4
@@ -80,7 +85,8 @@ training:
 #   rgb_preprocess_size: [240, 240]
 #   rgb_random_crop_size: [224, 224]
 # agent:
-#   rgb_backbone_name: dino
-#   rgb_backbone_config:
-#     tune_mode: lora
-#     image_size: [224, 224]
+#   encoder:
+#     rgb_backbone_name: dino
+#     rgb_backbone_config:
+#       tune_mode: lora
+#       image_size: [224, 224]
