@@ -16,7 +16,11 @@ from dexmani_policy.deployment import restore_policy, select_inference_weights
 from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
 from dexmani_policy.env_runner.sim_runner import SimRunner
 from dexmani_policy.evaluation.metrics import summarize_episodes, summarize_seed_results
-from dexmani_policy.evaluation.seeds import EVAL_GROUP_SIZE, group_episode_seeds, validate_seeds
+from dexmani_policy.evaluation.seeds import (
+    EVAL_GROUP_SIZE,
+    group_episode_seeds,
+    validate_seeds,
+)
 
 
 def build_runner(cfg, agent, *, action_steps, skip_intermediate_observations,
@@ -28,22 +32,21 @@ def build_runner(cfg, agent, *, action_steps, skip_intermediate_observations,
     if issubclass(runner_class, DexJoCoRunner):
         if action_key != "action_rotvec":
             raise ValueError("DexJoCo requires action_key='action_rotvec'")
-        options["env_kwargs"] = dict(randomize=bool(randomize), randomize_dynamics=False, **env_kwargs)
+        options["env_kwargs"] = {**env_kwargs, "randomize": bool(randomize), "randomize_dynamics": False}
         options["data_processing"] = cfg["data_processing"]
     elif issubclass(runner_class, SimRunner):
         if action_key not in {"action", "action_ee"}:
             raise ValueError("DexManiSim requires action_key='action' or 'action_ee'")
         if randomize is not None:
             raise ValueError("--randomize/--no-randomize requires DexJoCo")
-        options["env_kwargs"] = dict(control_mode="ee" if action_key == "action_ee" else "joint", **env_kwargs)
+        options["env_kwargs"] = {**env_kwargs, "control_mode": "ee" if action_key == "action_ee" else "joint"}
     else:
         raise TypeError(f"Unsupported simulator runner in checkpoint: {runner_class.__name__}")
     if env_rebuild_interval is not None:
         options["env_rebuild_interval"] = env_rebuild_interval
     if skip_intermediate_observations is not None:
         options["skip_intermediate_observations"] = skip_intermediate_observations
-    runner_type = cast("type[SimRunner] | type[DexJoCoRunner]", runner_class)
-    return runner_type(
+    return cast(type[SimRunner | DexJoCoRunner], runner_class)(
         **options, task_name=cfg["task_name"], agent=agent, action_steps=action_steps,
         control_dt_s=cfg["control_dt_s"],
         rgb_preprocessing=rgb_preprocessing_kwargs(cfg["dataset"]) if "rgb" in agent.normalization_dims else {},

@@ -6,10 +6,8 @@ AUX_EE_DIM = 9
 
 
 class R3DDataset(DemonstrationDataset):
-    def __init__(self, zarr_path, *, use_aux_ee=False, **kwargs):
+    def __init__(self, zarr_path, *, use_aux_ee: bool, **kwargs):
         self.use_aux_ee = use_aux_ee
-        if use_aux_ee and kwargs.get("action_key", "action") != "action":
-            raise ValueError("R3D auxiliary targets require joint action")
         super().__init__(zarr_path, **kwargs)
         if use_aux_ee:
             shape = self.episode_store["action_ee"].shape
@@ -19,6 +17,8 @@ class R3DDataset(DemonstrationDataset):
     def _build_fields(self) -> dict[str, slice | None]:
         fields = super()._build_fields()
         if self.use_aux_ee:
+            if self.action_key != "action":
+                raise ValueError("R3D auxiliary targets require joint action")
             fields["action_ee"] = slice(0, AUX_EE_DIM)
         return fields
 

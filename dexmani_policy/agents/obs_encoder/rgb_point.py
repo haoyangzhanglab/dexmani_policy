@@ -7,7 +7,6 @@ from typing import Literal
 import torch
 from torch import nn
 
-from .pointcloud.ops import preprocess_point_cloud
 from .pointcloud.point_transformer import LocalPatchEncoder, SpatialContextEncoder
 from .pointcloud.rgb_patch_fusion import RGBPatchFusion, project_rgb_patches
 from .proprio import StateEncoder
@@ -34,7 +33,6 @@ class RGBPointObservationEncoder(nn.Module):
         if rgb_semantic_sampling not in ("center", "group_mean"):
             raise ValueError("rgb_semantic_sampling must be 'center' or 'group_mean'")
         self.rgb_semantic_sampling = rgb_semantic_sampling
-        self.num_points = num_points
         self.n_obs_steps = n_obs_steps
         self.state_key = state_key
 
@@ -50,7 +48,7 @@ class RGBPointObservationEncoder(nn.Module):
             **(fps_random_config or {}),
         }
         self.patch_encoder = LocalPatchEncoder(
-            input_channels=pc_dim, fps_random_config=fps_config, **patch_config,
+            input_channels=pc_dim, fps_random_config=fps_config, num_points=num_points, **patch_config,
         )
         self.rgb_encoder, self.image_processor = build_rgb_encoder(
             rgb_backbone_name, rgb_backbone_config,
@@ -66,18 +64,14 @@ class RGBPointObservationEncoder(nn.Module):
         self.token_norm = nn.LayerNorm(self.out_dim)
 
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-        points = preprocess_point_cloud(
-            obs["point_cloud"], self.num_points,
-            self.patch_encoder.fps_random_config, training=self.training,
-        )
-        patches = self.patch_encoder(points)
+        patches = self.patch_encoder(obs["point_cloud"])
 
         image_grid, projection = project_rgb_patches(
-            obs, points, patches, image_processor=self.image_processor,
+            obs, patches, image_processor=self.image_processor,
             rgb_encoder=self.rgb_encoder, sampling=self.rgb_semantic_sampling,
         )
         tokens = self.rgb_fusion(patches["tokens"], image_grid, projection)
-        spatial = self.spatial_encoder(tokens, patches["xyz"])
+        spatial = self.spatial_encoder(tokens, patches["centers"])
         joint = self.joint_encoder(obs[self.state_key]).unsqueeze(1)
         spatial = spatial + self.token_type_embedding[:, :1].to(spatial.dtype)
         joint = joint + self.token_type_embedding[:, 1:].to(joint.dtype)

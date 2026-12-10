@@ -23,11 +23,11 @@ class DexJoCoRunner(EpisodeRunner):
         from dexjoco.policy_env import DexJoCoEnv
 
         set_seed(eval_seed)
-        env = DexJoCoEnv(
-            self.task_name, sensor_modalities=self.sensor_modalities,
-            action_format="rotvec", seed=eval_seed,
-            record_video=video, **self.env_kwargs,
-        )
+        env_kwargs = {
+            **self.env_kwargs, "sensor_modalities": self.sensor_modalities,
+            "action_format": "rotvec", "seed": eval_seed, "record_video": video,
+        }
+        env = DexJoCoEnv(self.task_name, **env_kwargs)
         with cleanup_on_exit(env.close):
             self._validate_env(env)
             for index in range(episodes_per_seed):

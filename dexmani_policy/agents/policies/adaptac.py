@@ -14,7 +14,6 @@ from dexmani_policy.agents.obs_encoder.interaction.future_tactile import (
     ForceGuidedFusion,
     VisuoTactileAttention,
 )
-from dexmani_policy.agents.obs_encoder.pointcloud.ops import preprocess_point_cloud
 from dexmani_policy.agents.obs_encoder.pointcloud.point_transformer import (
     PointTransformerEncoder,
 )
@@ -35,9 +34,9 @@ class AdapTacEncoder(nn.Module):
         fps_random_config: dict | None = None,
     ) -> None:
         super().__init__()
-        self.num_points = num_points
         self.pc_encoder = PointTransformerEncoder(
-            input_channels=pc_dim, fps_random_config=fps_random_config, **(pc_encoder_config or {}),
+            input_channels=pc_dim, fps_random_config=fps_random_config, num_points=num_points,
+            **(pc_encoder_config or {}),
         )
         self.visual_projection = nn.Linear(self.pc_encoder.out_dim, feature_dim)
         self.tactile_encoder = tactile_encoder
@@ -52,14 +51,8 @@ class AdapTacEncoder(nn.Module):
         self.state_encoder = StateEncoder(19, state_out_dim)
 
     def forward(self, obs: dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        pc = preprocess_point_cloud(
-            obs["point_cloud"],
-            self.num_points,
-            self.pc_encoder.fps_random_config,
-            training=self.training,
-        )
         visual, tactile = self.interaction(
-            self.pc_encoder(pc), self.tactile_encoder(obs[self.tactile_encoder.input_key]),
+            self.pc_encoder(obs["point_cloud"]), self.tactile_encoder(obs[self.tactile_encoder.input_key]),
         )
         visual = self.visual_projection(visual.mean(dim=1))
         tactile = self.tactile_projection(tactile.flatten(1))

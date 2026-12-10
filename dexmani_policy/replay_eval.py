@@ -45,9 +45,11 @@ def replay_environment(protocol, state, *, eval_seed, episode_seed, width, heigh
     else:
         from dexjoco.policy_env import DexJoCoEnv
 
-        kwargs = {**protocol["env_kwargs"], "render_width": width, "render_height": height}
-        wrapper = DexJoCoEnv(protocol["task_name"], sensor_modalities=(),
-                             action_format="rotvec", seed=eval_seed, **kwargs)
+        kwargs = {
+            **protocol["env_kwargs"], "render_width": width, "render_height": height,
+            "sensor_modalities": (), "action_format": "rotvec", "seed": eval_seed, "record_video": False,
+        }
+        wrapper = DexJoCoEnv(protocol["task_name"], **kwargs)
         with cleanup_on_exit(wrapper.close):
             env = wrapper.unwrapped
             for name in DEXJOCO_RNG_NAMES:

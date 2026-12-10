@@ -10,10 +10,38 @@ import numpy as np
 
 from dexmani_policy.common.io_util import write_json
 from dexmani_policy.evaluation.artifact import save_artifact
+from dexmani_policy.evaluation.rollout import build_runner
 from dexmani_policy.replay_eval import replay_episode
 
 
 class ReplayTest(unittest.TestCase):
+    def test_runner_overrides_conflicting_environment_options(self):
+        agent = SimpleNamespace(n_obs_steps=2, n_action_steps=8, normalization_dims={})
+        cfg = {"task_name": "test", "control_dt_s": 0.05, "data_processing": {}}
+        options = {"action_steps": None, "skip_intermediate_observations": None, "env_rebuild_interval": None}
+        cfg["env_runner"] = {
+            "_target_": "dexmani_policy.env_runner.dexjoco_runner.DexJoCoRunner",
+            "env_kwargs": {"randomize": True, "randomize_dynamics": True, "render_width": 128},
+        }
+        cfg["action_key"] = "action_rotvec"
+        for randomize in (None, False, True):
+            with self.subTest(randomize=randomize):
+                runner = build_runner(cfg, agent, randomize=randomize, **options)
+                self.assertEqual(runner.env_kwargs, {
+                    "randomize": bool(randomize), "randomize_dynamics": False, "render_width": 128,
+                })
+
+        cfg["env_runner"] = {
+            "_target_": "dexmani_policy.env_runner.sim_runner.SimRunner",
+            "env_kwargs": {"control_mode": "unused", "randomize_table_height": False},
+        }
+        for action_key, control_mode in (("action", "joint"), ("action_ee", "ee")):
+            with self.subTest(action_key=action_key):
+                cfg["action_key"] = action_key
+                runner = build_runner(cfg, agent, randomize=None, **options)
+                self.assertEqual(runner.env_kwargs["control_mode"], control_mode)
+                self.assertIs(runner.env_kwargs["randomize_table_height"], False)
+
     def test_export_ends_at_actual_terminal_frame(self):
         camera = SimpleNamespace(camera=SimpleNamespace(near=0.1, far=10.0))
         env = SimpleNamespace(robot=SimpleNamespace(dof=2), camera=camera,
@@ -52,9 +80,11 @@ class ReplayTest(unittest.TestCase):
                 }]}],
             })
 
-            with patch("dexmani_policy.replay_eval.replay_environment", environment):
-                with self.assertWarnsRegex(UserWarning, "Replay outcome differs"):
-                    output = replay_episode(directory, 0, 0, width=2, height=2, modalities=("depth",), frame_stride=5)
+            with (
+                patch("dexmani_policy.replay_eval.replay_environment", environment),
+                self.assertWarnsRegex(UserWarning, "Replay outcome differs"),
+            ):
+                output = replay_episode(directory, 0, 0, width=2, height=2, modalities=("depth",), frame_stride=5)
 
             self.assertEqual(env.step_physics.call_count, 2)
             self.assertEqual(env.scene.update_render.call_count, 2)

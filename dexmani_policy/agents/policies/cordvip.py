@@ -42,15 +42,13 @@ class CordViP(Policy):
         )
 
         model = create_policy(cfg)
-        state, fields = None, ()
+        affines = None
         if cfg.initialization.encoder is not None:
-            state, fields = load_encoder_prior(
+            affines = load_encoder_prior(
                 cfg, model.obs_encoder.interaction_encoder,
                 ("hand_pointcloud", "object_pointcloud", "joint_state"),
             )
-        return initialize_policy(
-            model, cfg, dataset, field_dims, pretrained_state=state, inherited_fields=fields,
-        )
+        return initialize_policy(model, cfg, dataset, field_dims, inherited_affines=affines)
 
     def __init__(
         self,

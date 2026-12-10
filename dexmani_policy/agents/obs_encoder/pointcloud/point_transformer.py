@@ -7,9 +7,13 @@ import torch.nn.functional as F
 from torch import nn
 
 from dexmani_policy.agents.modules import build_mlp
-from dexmani_policy.common.config import positive_float, positive_int
+from dexmani_policy.common.config import (
+    InvalidObservationError,
+    positive_float,
+    positive_int,
+)
 
-from .ops import index_points, sample_point_patches
+from .ops import index_points, preprocess_point_cloud, sample_point_patches
 from .rope import RotaryPositionEmbedding3D
 
 
@@ -49,7 +53,7 @@ class LocalGeometryEmbedding(nn.Module):
 
 
 class LocalPatchEncoder(nn.Module):
-    """Encode local geometry and absolute position at FPS patch centers."""
+    """Downsample the cloud and encode local geometry and position at FPS patch centers."""
 
     def __init__(
         self,
@@ -60,6 +64,8 @@ class LocalPatchEncoder(nn.Module):
         geometry_scale: float = 0.10,
         fps_random_config: dict | None = None,
         local_hidden_dim: int = 32,
+        *,
+        num_points: int,
     ) -> None:
         super().__init__()
         if input_channels not in (3, 6):
@@ -68,6 +74,10 @@ class LocalPatchEncoder(nn.Module):
         self.out_dim = positive_int(channels, "channels")
         self.num_patches = positive_int(num_patches, "num_patches")
         self.group_size = positive_int(group_size, "group_size")
+        self.num_points = positive_int(num_points, "num_points")
+        required = max(self.num_patches, self.group_size)
+        if self.num_points < required:
+            raise ValueError(f"num_points ({num_points}) must be at least {required} for point patch sampling")
         positive_int(local_hidden_dim, "local_hidden_dim")
         self.fps_random_config = dict(fps_random_config or {})
 
@@ -77,15 +87,12 @@ class LocalPatchEncoder(nn.Module):
         self.position_embedding = build_mlp([3, 128, channels], normalize=False)
 
     def forward(self, pointcloud: torch.Tensor) -> dict[str, torch.Tensor]:
-        if pointcloud.ndim != 3:
-            raise ValueError(f"Expected point cloud [B,N,C], got {tuple(pointcloud.shape)}")
-        batch_size, _, channels = pointcloud.shape
-        if batch_size == 0 or channels < self.input_channels:
-            raise ValueError(
-                f"Invalid point cloud shape {tuple(pointcloud.shape)}: require B > 0, "
-                f"C >= {self.input_channels}"
+        if pointcloud.ndim != 3 or pointcloud.shape[0] == 0 or pointcloud.shape[-1] < self.input_channels:
+            raise InvalidObservationError(
+                f"Expected point cloud [B>0,N,C>={self.input_channels}], got {tuple(pointcloud.shape)}"
             )
-        points = pointcloud[..., : self.input_channels].float().contiguous()
+        points = preprocess_point_cloud(pointcloud, self.num_points, self.fps_random_config, training=self.training)
+        points = points[..., : self.input_channels].contiguous()
         xyz = points[..., :3].contiguous()
         with torch.autocast(device_type=pointcloud.device.type, enabled=False):
             centers, neighbors = sample_point_patches(
@@ -100,7 +107,7 @@ class LocalPatchEncoder(nn.Module):
         # Preserve absolute metric position alongside relative geometry.
         position = self.position_embedding(centers.to(self.position_embedding[0].weight.dtype))
         tokens = tokens + position.to(tokens.dtype)
-        return {"tokens": tokens, "xyz": centers, "neighbor_idx": neighbors}
+        return {"tokens": tokens, "centers": centers, "point_xyz": xyz, "neighbor_idx": neighbors}
 
 
 class SpatialTransformerBlock(nn.Module):
@@ -187,12 +194,14 @@ class PointTransformerEncoder(nn.Module):
         rope_base: float = 100.0,
         fps_random_config: dict | None = None,
         local_hidden_dim: int = 32,
+        *,
+        num_points: int,
     ) -> None:
         super().__init__()
         self.patch_encoder = LocalPatchEncoder(
             input_channels=input_channels, channels=channels, num_patches=num_patches,
             group_size=group_size, geometry_scale=geometry_scale,
-            fps_random_config=fps_random_config, local_hidden_dim=local_hidden_dim,
+            fps_random_config=fps_random_config, local_hidden_dim=local_hidden_dim, num_points=num_points,
         )
         self.spatial_encoder = SpatialContextEncoder(
             channels=channels, depth=depth, num_heads=num_heads,
@@ -200,16 +209,12 @@ class PointTransformerEncoder(nn.Module):
         )
         self.out_dim = self.spatial_encoder.out_dim
 
-    @property
-    def fps_random_config(self) -> dict:
-        return self.patch_encoder.fps_random_config
-
     def forward_features(self, pointcloud: torch.Tensor) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
         """Return normalized patch and block features in order, with their shared XYZ centers."""
         patches = self.patch_encoder(pointcloud)
-        xyz = patches["xyz"]
+        xyz = patches["centers"]
         return self.spatial_encoder.forward_layers(patches["tokens"], xyz), xyz
 
     def forward(self, pointcloud: torch.Tensor) -> torch.Tensor:
         patches = self.patch_encoder(pointcloud)
-        return self.spatial_encoder(patches["tokens"], patches["xyz"])
+        return self.spatial_encoder(patches["tokens"], patches["centers"])

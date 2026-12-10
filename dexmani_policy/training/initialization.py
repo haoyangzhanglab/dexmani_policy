@@ -71,15 +71,19 @@ def create_policy(cfg):
     return model
 
 
-def load_encoder_prior(cfg, encoder, fields):
+def load_encoder_prior(cfg, encoder, fields) -> dict[str, dict[str, torch.Tensor]]:
     source = cfg.initialization.encoder
     payload = torch.load(Path(source).expanduser(), map_location="cpu", weights_only=True)
     encoder.load_state_dict(payload["encoder_state"], strict=True)
+    state = payload["normalizer_state"]
+    affines = {}
     with open_dict(cfg.normalization):
         for key in fields:
-            cfg.normalization[key] = payload["normalization"][key]
-    inherited_fields = tuple(key for key in fields if cfg.normalization[key] != "identity")
-    return payload["normalizer_state"], inherited_fields
+            mode = payload["normalization"][key]
+            cfg.normalization[key] = mode
+            if mode != "identity":
+                affines[key] = {name: state[f"fields.{key}.{name}"] for name in ("scale", "offset")}
+    return affines
 
 
 def configure_normalizer(model, cfg, dataset, field_dims):
@@ -89,12 +93,9 @@ def configure_normalizer(model, cfg, dataset, field_dims):
 
 
 def initialize_policy(model, cfg, dataset, field_dims, *,
-                      hand_affine=None, encode_hand=None, pretrained_state=None, inherited_fields=()):
+                      hand_affine=None, encode_hand=None, inherited_affines=None):
     configure_normalizer(model, cfg, dataset, field_dims)
-    fit_observation_normalizer(
-        dataset, model.normalizer, cfg.normalization,
-        initial_state=pretrained_state, inherited_fields=inherited_fields,
-    )
+    fit_observation_normalizer(dataset, model.normalizer, cfg.normalization, inherited_affines=inherited_affines)
     fit_action_normalizer(
         dataset, model.normalizer, hand_affine=hand_affine, encode_hand=encode_hand, center_rotvec=model.center_rotvec,
     )

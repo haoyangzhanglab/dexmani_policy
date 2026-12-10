@@ -25,10 +25,9 @@ class InvalidObservationError(ValueError):
 def instantiate_policy(cfg):
     from hydra.utils import instantiate
 
-    options = {"use_aux_ee": cfg["use_aux_ee"]} if "use_aux_ee" in cfg else {}
     return instantiate(
         cfg["agent"], horizon=cfg["horizon"], n_obs_steps=cfg["n_obs_steps"],
-        n_action_steps=cfg["n_action_steps"], _convert_="all", **options,
+        n_action_steps=cfg["n_action_steps"], _convert_="all",
     )
 
 

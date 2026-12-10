@@ -4,7 +4,7 @@
 
 ## 1. 连接服务器，确定路径
 
-本地需要 SSH 和 rsync，并能访问跳板机。训练服务器需要 Bash、rsync 3.1.3 或更新版本、tmux、GPU 和已安装训练依赖的 Python 环境。[训练依赖](README.md#安装与数据准备)
+本地需要 SSH 和 rsync，并能访问跳板机。训练服务器需要 Bash、GNU `realpath`、rsync 3.1.3 或更新版本、tmux、GPU 和已安装训练依赖的 Python 环境。[训练依赖](README.md#安装与数据准备)
 
 当前工作站已配置两跳公钥登录，运行 `ssh dexserver` 即可以 `zjuri` 身份进入训练服务器。SSH、rsync 和远程训练脚本都使用 `dexserver`，由本机通过 `dexjump` 建立连接。
 
@@ -53,7 +53,9 @@ ssh "$HOST" 'id -un && hostname'
 
 ## 2. 同步源码和训练数据
 
-使用 rsync 更新固定项目目录中的源码。脚本只在 `dexmani_policy/`、`scripts/` 和 `tests/` 内删除远端残留源码，并保护数据、实验产物和远端符号链接。先用 `--dry-run` 通过 SSH 只读检查接收端，预览变更和 `*deleting` 条目。等使用该项目目录的训练退出后再同步。
+使用 rsync 镜像远程项目中的 `dexmani_policy/`、`scripts/` 和 `tests/`，并更新根目录的 `pyproject.toml`、`requirements.txt` 和 `README.md`。三个镜像路径专用于源码、脚本和测试，已存在的路径必须为实际目录。示教、权重、结果和日志可放在项目根目录下的 `robot_data/`、`data/`、`experiments/` 和 `logs/`。
+
+先用 `--dry-run` 预览变更及 `*deleting` 条目。等使用该源码目录的训练退出后再同步。
 
 ```bash
 bash scripts/remote/sync_code.sh --dry-run "$HOST" "$REPO"
@@ -106,7 +108,7 @@ ssh "$HOST" "tmux -L dexmani_policy send-keys -t '=$SESSION:' C-c"
 bash scripts/remote/train_remote.sh "${REMOTE[@]}" --resume
 ```
 
-训练完成或停止后，将实验目录同步回本地。同步后的 `$LOCAL_RUN` 可直接传给[闭环评测](README.md#闭环评测与回放)脚本。
+训练完成或停止后，将实验目录同步回本地，再用 `python -m dexmani_policy.evaluate "$LOCAL_RUN"` 运行闭环评测。需要取回 W&B 日志时加 `--with-wandb`。在无显示器的环境中评测 DexJoCo 时，先执行 `export MUJOCO_GL=egl`。[闭环评测与回放](README.md#闭环评测与回放)
 
 ```bash
 bash scripts/remote/sync_down.sh --host "$HOST" --remote-run "$RUN" --local-run "$LOCAL_RUN"

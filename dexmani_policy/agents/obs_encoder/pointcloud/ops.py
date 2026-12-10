@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import torch
 
+from dexmani_policy.common.config import InvalidObservationError
+
 
 def farthest_point_sample(
     pointcloud: torch.Tensor,
@@ -71,8 +73,9 @@ def sample_point_patches(
     torch_knn: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return FPS centers and kNN member indices."""
-    if xyz.shape[1] < max(num_patches, group_size):
-        raise ValueError("N must be at least max(num_patches, group_size)")
+    required = max(num_patches, group_size)
+    if xyz.shape[1] < required:
+        raise InvalidObservationError(f"Point patch sampling requires at least {required} points, got {xyz.shape[1]}")
     centers = farthest_point_sample(
         xyz, num_patches, training=training, **(fps_random_config or {}),
     )

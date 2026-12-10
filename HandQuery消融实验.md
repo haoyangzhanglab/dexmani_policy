@@ -97,7 +97,7 @@
 - 历史主评测使用基于 `1daab1c` 的策略工作区，`dexmani_sim` 为 `01669fc`，`dexjoco` 为 `53356f2`。独立组使用历史协议中的 `confirmation_seeds`。[历史评测协议][protocol]
 - **复用权重。** 归档包含普通基线与 E8 的 50k 训练 checkpoint，以及供普通推理入口使用的 E8 导出权重。历史导出校验显示，raw 和 EMA 各 263 个主干状态张量逐值一致，独立组前 4 个场景的成功标记与步数也与原记录一致。[普通基线权重][base-ckpt] · [E8 训练权重][e8-full] · [E8 推理权重][e8-export] · [导出校验][export-check] · [4 回合复测][smoke]
 
-当前可用 `--config-name=hand_query_foresight agent.foresight_enabled=false` 启动关闭 Foresight 的消融，两组共享同一采样窗口约束。[训练入口](README.md#训练)
+当前可用 `python -m dexmani_policy.train --config-name=hand_query_foresight task_name=pour agent.foresight_enabled=false` 启动关闭 Foresight 的消融。两组都使用 `hand_query_foresight` 配方共享同一采样窗口约束。[训练入口](README.md#训练)
 
 [fresh-verify]: experiments/train/hand_query/pour/seed42_100demos_50k_current_default_20261206/verification.json
 [analysis]: experiments/train/hand_query_foresight/pour/ablation_seed42_100demos_50k_20261207/analysis.json

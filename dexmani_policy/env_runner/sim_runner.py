@@ -174,13 +174,12 @@ class SimRunner(EpisodeRunner):
 
         set_seed(eval_seed)
         env_class = resolve_env_class(self.task_name)
+        env_kwargs = {**self.env_kwargs, "record_video": video, "observation_keys": tuple(self.sensor_modalities)}
         interval = self.env_rebuild_interval
         with ExitStack() as resources:
             def fresh_env():
                 resources.close()
-                env = resources.enter_context(open_env(
-                    env_class, record_video=video, observation_keys=tuple(self.sensor_modalities), **self.env_kwargs,
-                ))
+                env = resources.enter_context(open_env(env_class, **env_kwargs))
                 self._validate_env(env)
                 return env
 

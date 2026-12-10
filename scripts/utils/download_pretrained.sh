@@ -16,11 +16,10 @@ case "$METHOD" in
     *) usage >&2; exit 2 ;;
 esac
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+PROJECT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 TARGET_DIR="$PROJECT_DIR/data/pretrained"
 
-conda run --no-capture-output -n policy python -c '
+exec python -c '
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory

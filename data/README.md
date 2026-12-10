@@ -14,9 +14,15 @@
 
 AdapTac 的 `tactile=force` 读取每指合力 `finger_tactile_force`，`tactile=taxel` 需要示教中记录的逐触点力 `taxel_tactile_force`。
 
+R3D 设置 `agent.use_aux_ee=true` 时，使用 `action_key=action`，并从示教的 `action_ee` 读取前 9 维作为辅助目标。部署仍输出 19 维关节动作。
+
 ## 外部权重
 
-外部权重保存在 `data/pretrained/`，策略通过配方的 `initialization` 引用所需模型。[下载入口](../scripts/utils/download_pretrained.sh)
+外部权重保存在 `data/pretrained/`，策略通过配方的 `initialization` 引用权重。激活已安装依赖的 Python 环境后，在仓库根目录运行以下命令准备默认权重。[下载入口](../scripts/utils/download_pretrained.sh)
+
+```bash
+bash scripts/utils/download_pretrained.sh
+```
 
 | 模型 | 用途与对应配方 |
 | --- | --- |
@@ -26,11 +32,19 @@ AdapTac 的 `tactile=force` 读取每指合力 `finger_tactile_force`，`tactile
 
 ## 从示教预训练
 
-| 下游配方 | 预训练输入与入口 | 产物与初始化配置 |
+| 下游配方 | 预训练输入 | 产物与初始化配置 |
 | --- | --- | --- |
-| AFRO | 从任务示教学习场景动力学表征。[预训练入口](../scripts/pretrain/afro.sh) | `encoder.pt` → `initialization.encoder` |
-| CordViP | 从手与物体点云、关节状态学习交互表征。启用接触损失时还需 `contact_map` 标签。[接触标签生成](../dexmani_policy/datasets/preprocess/contact_map.py) · [预训练入口](../scripts/pretrain/cordvip.sh) | `encoder.pt` → `initialization.encoder` |
-| DQ-RISE | 从示教中的 XHand 关节目标学习离散手姿码本。[VQ-VAE 预训练入口](../scripts/pretrain/vqvae.sh) | `codebook.npz` → `initialization.codebook` |
+| AFRO | 从任务示教学习场景动力学表征。 | `encoder.pt` → `initialization.encoder` |
+| CordViP | 从手与物体点云、关节状态学习交互表征。启用接触损失时还需 `contact_map` 标签。[接触标签生成](../dexmani_policy/datasets/preprocess/contact_map.py) | `encoder.pt` → `initialization.encoder` |
+| DQ-RISE | 从示教中的 XHand 关节目标学习离散手姿码本。 | `codebook.npz` → `initialization.codebook` |
+
+在已安装依赖的 Python 环境中，从仓库根目录运行对应模块。
+
+```bash
+python -m dexmani_policy.training.pretrain.obs.afro
+python -m dexmani_policy.training.pretrain.obs.cordvip
+python -m dexmani_policy.training.pretrain.hand_prior.vqvae
+```
 
 AFRO 和 CordViP 用 `--resume-from RUN_DIR` 续训，移动原有示教后可同时指定 `--zarr-path NEW_PATH`。
 

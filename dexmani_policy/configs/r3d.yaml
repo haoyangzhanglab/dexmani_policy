@@ -9,8 +9,6 @@ policy_name: r3d
 initialization:
   uni3d: data/pretrained/uni3d
 
-use_aux_ee: false  # 启用时要求 action_key=action，末端姿态仅作辅助预测。
-
 normalization:
   point_cloud: limits
   joint_state: limits
@@ -36,6 +34,7 @@ agent:
   action_dim: null
   clip_sample: true
   _target_: dexmani_policy.agents.policies.r3d.R3D
+  use_aux_ee: false  # 启用时要求 action_key=action，末端姿态仅作辅助预测。
   aux_loss_weight: 1.0  # 启用辅助预测时须为有限非负值，0 关闭辅助损失。
 
   state_dim: 19

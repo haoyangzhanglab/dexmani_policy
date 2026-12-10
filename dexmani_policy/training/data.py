@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from math import isfinite, prod
 
 import hydra
@@ -23,20 +23,20 @@ def record_dataset_path(cfg, store):
 
 
 def fit_observation_normalizer(
-    dataset, normalizer: LinearNormalizer, modes, *, fields=None, initial_state=None, inherited_fields=(),
+    dataset, normalizer: LinearNormalizer, modes, *, fields=None,
+    inherited_affines: Mapping[str, Mapping[str, torch.Tensor]] | None = None,
 ) -> None:
     """Validate selected fields and fit observation affines that were not inherited."""
-    if initial_state is not None:
-        inherited = LinearNormalizer()
-        for key in inherited_fields:
-            inherited.fields[key] = normalizer[key]
-        inherited.load_state_dict(initial_state, strict=True)
-        inherited.validate()
+    affines = inherited_affines or {}
+    for key, state in affines.items():
+        field = normalizer[key]
+        field.load_state_dict(state, strict=True)
+        field.validate(key)
     if fields is None:
         fields = dataset.sensor_modalities
     for key in fields:
         chunks = dataset.iter_normalization_data(key)
-        if key in normalizer.fields and key not in inherited_fields:
+        if key in normalizer.fields and key not in affines:
             normalizer.fit_field(key, chunks, mode=modes[key])
         else:
             for _ in chunks:
@@ -86,8 +86,8 @@ def build_dataset(cfg):
         options["pc_dim"] = cfg.agent.pc_dim
     if "foresight_enabled" in cfg.agent:
         options.update(future_horizon=cfg.n_action_steps, foresight_enabled=cfg.agent.foresight_enabled)
-    if "use_aux_ee" in cfg:
-        options["use_aux_ee"] = cfg.use_aux_ee
+    if "use_aux_ee" in cfg.agent:
+        options["use_aux_ee"] = cfg.agent.use_aux_ee
     dataset = hydra.utils.instantiate(
         cfg.dataset, zarr_path=cfg.zarr_path, action_key=cfg.action_key, horizon=cfg.horizon,
         obs_horizon=cfg.n_obs_steps, pad_before=cfg.n_obs_steps - 1,

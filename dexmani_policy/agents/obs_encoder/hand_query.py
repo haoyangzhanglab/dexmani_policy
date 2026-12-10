@@ -10,7 +10,6 @@ import torch.nn.functional as F
 from torch import nn
 
 from dexmani_policy.agents.modules import build_mlp
-from dexmani_policy.agents.obs_encoder.pointcloud.ops import preprocess_point_cloud
 from dexmani_policy.agents.obs_encoder.pointcloud.point_transformer import (
     PointTransformerEncoder,
 )
@@ -227,7 +226,6 @@ class GeometryAwareHandQueryObservationEncoder(nn.Module):
         geometry_hidden_dim: int = 64,
     ) -> None:
         super().__init__()
-        self.num_points = positive_int(num_points, "num_points")
         self.n_obs_steps = positive_int(n_obs_steps, "n_obs_steps")
         fps_config = {
             "use_random": True,
@@ -239,6 +237,7 @@ class GeometryAwareHandQueryObservationEncoder(nn.Module):
         self.scene_encoder = PointTransformerEncoder(
             input_channels=pc_dim,
             fps_random_config=fps_config,
+            num_points=num_points,
             **pc_config,
         )
         channels = self.scene_encoder.out_dim
@@ -265,15 +264,8 @@ class GeometryAwareHandQueryObservationEncoder(nn.Module):
         )
         self.out_dim = channels
 
-
     def encode_frames(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-        points = preprocess_point_cloud(
-            obs["point_cloud"],
-            self.num_points,
-            self.scene_encoder.fps_random_config,
-            training=self.training,
-        )
-        scene_features, scene_xyz = self.scene_encoder.forward_features(points)
+        scene_features, scene_xyz = self.scene_encoder.forward_features(obs["point_cloud"])
         hand_queries, hand_xyz = self.hand_encoder(obs["eef_pose"], obs["fingertip_xyz"])
         hand_queries = self.tactile_gate(hand_queries, obs["finger_tactile_force"])
         return self.geometry_attention(hand_queries, hand_xyz, scene_features, scene_xyz)

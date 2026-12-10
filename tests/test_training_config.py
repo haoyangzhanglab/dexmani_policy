@@ -1,18 +1,49 @@
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 import numpy as np
 import torch
 import zarr
 from hydra.errors import InstantiationException
 
+from dexmani_policy.agents.obs_encoder.pointcloud.ops import sample_point_patches
+from dexmani_policy.agents.obs_encoder.pointcloud.point_transformer import (
+    LocalPatchEncoder,
+)
+from dexmani_policy.common.config import InvalidObservationError
 from dexmani_policy.deployment import load_policy
 from dexmani_policy.training.config import load_config
+from dexmani_policy.training.data import build_dataset
 from dexmani_policy.training.trainer import build_trainer
 
 
 class TrainingConfigTest(unittest.TestCase):
+    def test_r3d_auxiliary_targets_use_agent_config(self):
+        with TemporaryDirectory() as directory:
+            store = zarr.open_group(directory, mode="w")
+            store.attrs.update(task_name="pick_apple_messy", action_space="joint", dt=0.05)
+            store["meta/episode_ends"] = [16]
+            store["data/action"] = np.ones((16, 19), dtype=np.float32)
+            store["data/action_ee"] = np.full((16, 10), 2, dtype=np.float32)
+            store["data/joint_state"] = np.ones((16, 19), dtype=np.float32)
+            store["data/point_cloud"] = np.ones((16, 32, 6), dtype=np.float32)
+            for enabled in (False, True):
+                with self.subTest(enabled=enabled):
+                    cfg = load_config("r3d", [f"zarr_path={directory}", f"agent.use_aux_ee={str(enabled).lower()}"])
+                    self.assertNotIn("use_aux_ee", cfg)
+                    dataset, dims, _ = build_dataset(cfg)
+                    expected = [1] * 19 + ([2] * 9 if enabled else [])
+                    self.assertEqual((cfg.agent.action_dim, dims["action"]), (len(expected), len(expected)))
+                    np.testing.assert_array_equal(dataset[0]["action"][0], expected)
+                    np.testing.assert_array_equal(next(dataset.iter_normalization_data("action"))[0], expected)
+
+    def test_patch_sampling_distinguishes_configuration_and_observation_errors(self):
+        with self.assertRaisesRegex(ValueError, r"num_points \(3\) must be at least 4"):
+            LocalPatchEncoder(num_points=3, num_patches=2, group_size=4)
+        with self.assertRaisesRegex(InvalidObservationError, "requires at least 4 points, got 3"):
+            sample_point_patches(torch.ones(1, 3, 3), num_patches=4, group_size=2)
+
     def test_shared_window_and_rgb_architecture_survive_checkpoint(self):
         with TemporaryDirectory() as directory:
             run = Path(directory) / "run"
@@ -30,9 +61,11 @@ class TrainingConfigTest(unittest.TestCase):
                 "dataloader.batch_size=2", "horizon=8", "n_obs_steps=3", "n_action_steps=2",
                 "agent.down_dims=[16,32]", "agent.diffusion_step_embed_dim=16", "agent.num_inference_steps=2",
                 "agent.rgb_backbone_name=dino", "~agent.rgb_backbone_config",
-                "+agent.rgb_backbone_config={tune_mode:full,image_size:[28,28],architecture:"
-                "{model_type:dinov2,hidden_size:16,intermediate_size:32,num_hidden_layers:1,"
-                "num_attention_heads:2,image_size:28,patch_size:14}}",
+                (
+                    "+agent.rgb_backbone_config={tune_mode:full,image_size:[28,28],architecture:"
+                    "{model_type:dinov2,hidden_size:16,intermediate_size:32,num_hidden_layers:1,"
+                    "num_attention_heads:2,image_size:28,patch_size:14}}"
+                ),
             ])
             trainer = build_trainer(cfg)
             try:

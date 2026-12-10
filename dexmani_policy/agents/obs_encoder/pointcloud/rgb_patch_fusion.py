@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 
 def project_rgb_patches(
-    obs: dict[str, torch.Tensor], points: torch.Tensor, patches: dict[str, torch.Tensor],
+    obs: dict[str, torch.Tensor], patches: dict[str, torch.Tensor],
     *, image_processor: ImageProcessor, rgb_encoder: ViTEncoder,
     sampling: Literal["center", "group_mean"],
 ) -> tuple[torch.Tensor, ImageProjection]:
@@ -30,7 +30,7 @@ def project_rgb_patches(
         raise ValueError("RGB input height and width must be divisible by the encoder patch_size")
     patch_grid = (height // patch_size, width // patch_size)
     projection = project_to_image(
-        points=points[..., :3] if sampling == "group_mean" else patches["xyz"],
+        points=patches["point_xyz"] if sampling == "group_mean" else patches["centers"],
         intrinsics=obs["camera_intrinsic"].unflatten(-1, (3, 3)),
         extrinsics=obs["camera_extrinsic"].unflatten(-1, (3, 4)),
         image_transform=image_transform,

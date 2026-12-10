@@ -17,10 +17,9 @@ DexMani Policy 是面向 RAL/IROS 论文的个人研究代码库，从仿真和�
 
 ### 安装与数据准备
 
-训练和双仿真评测共用 Python 3.10 环境。准备好与 CUDA 匹配的 PyTorch、torchvision 和 PyTorch3D 后，将 `DexMani_Policy`、`DexMani_Sim` 和 `dexjoco` 放在同一父目录，在本仓库根目录安装依赖。[验证过的依赖版本](requirements.txt)
+训练和双仿真评测共用 Python 3.10 环境，环境名称自定。激活环境并准备好与 CUDA 匹配的 PyTorch、torchvision 和 PyTorch3D 后，将 `DexMani_Policy`、`DexMani_Sim` 和 `dexjoco` 放在同一父目录，在本仓库根目录安装依赖。[验证过的依赖版本](requirements.txt)
 
 ```bash
-conda activate policy
 python -m pip install -r requirements.txt -e . -e ../DexMani_Sim -e '../dexjoco/dexjoco[policy]'
 python -m pip check
 ```
@@ -45,11 +44,11 @@ python -m dexmani_policy.training.resume --run "$RUN" \
     --zarr-path /new/data/pick_apple_messy.zarr --device cuda:0
 ```
 
-从头训练时按配方加载所需的预训练权重并拟合 Normalizer。`initialization.policy` 用兼容的动作表示和模型结构加载 checkpoint 的模型权重与 Normalizer，以当前 seed 和新的 Optimizer、Scheduler 从第 0 步开始。Resume 使用 checkpoint 中的生效配置，恢复模型、EMA、Optimizer、Scheduler、训练步数、采样位置和训练进程 RNG。Warm Start、Resume 和部署所需的模型参数与归一化状态已包含在 checkpoint 中。移动数据目录后可用 `--zarr-path` 指定新位置，保留原数据内容、回合顺序和划分。DexJoCo 续训也会校验训练数据的随机化分组。更换数据时使用 Warm Start。[本地训练入口](scripts/training/train.sh) · [远程训练与续训](SSH服务器训练部署.md)
+从头训练时按配方加载所需的预训练权重并拟合 Normalizer。`initialization.policy` 用兼容的动作表示和模型结构加载 checkpoint 的模型权重与 Normalizer，以当前 seed 和新的 Optimizer、Scheduler 从第 0 步开始。Resume 使用 checkpoint 中的生效配置，恢复模型、EMA、Optimizer、Scheduler、训练步数、采样位置和训练进程 RNG。Warm Start、Resume 和部署所需的模型参数与归一化状态已包含在 checkpoint 中。移动数据目录后可用 `--zarr-path` 指定新位置，保留原数据内容、回合顺序和划分。DexJoCo 续训也会校验训练数据的随机化分组。更换数据时使用 Warm Start。[远程训练与续训](SSH服务器训练部署.md)
 
 ### 闭环评测与回放
 
-评测和部署默认根据 checkpoint 的 `training.use_ema` 选择 EMA 或原始权重，并使用 `agent.num_inference_steps` 设置采样步数。评测可用 `--weights ema`、`--weights raw` 和 `--inference-steps N` 覆盖。策略用最近 `n_obs_steps` 帧观测预测一段动作，环境默认执行其中的 `n_action_steps` 步，再用更新后的观测重新预测。[评测入口](scripts/eval/evaluate.sh)
+评测和部署默认根据 checkpoint 的 `training.use_ema` 选择 EMA 或原始权重，并使用 `agent.num_inference_steps` 设置采样步数。评测可用 `--weights ema`、`--weights raw` 和 `--inference-steps N` 覆盖。策略用最近 `n_obs_steps` 帧观测预测一段动作，环境默认执行其中的 `n_action_steps` 步，再用更新后的观测重新预测。
 
 默认评测 3 组，每组 50 个回合，报告各组成功率的均值与样本标准差。DexManiSim 用固定场景种子池划分评测组，DexJoCo 用各组的种子初始化环境。每完成一组就在 `eval/<eval_run>/result_details.json` 保存结果。进程中断时，当前组可能丢失。`--video` 与 `--save-replay` 分别开启视频和动作回放，可独立使用或同时开启。
 
@@ -72,7 +71,7 @@ Replay 使用当前模拟器重建场景并执行记录的动作，报告实际�
 | [dp3](dexmani_policy/configs/dp3.yaml) | 用 XYZ 点云和机器人状态作为条件，通过扩散模型生成动作序列。 | [3D Diffusion Policy](https://arxiv.org/abs/2403.03954) | [YanjieZe/3D-Diffusion-Policy](https://github.com/YanjieZe/3D-Diffusion-Policy) |
 | [flowmatch](dexmani_policy/configs/flowmatch.yaml) | 本仓库的流匹配基线，融合 RGB 与点云特征。`agent.factorized=true` 时采用 DeCAL 的手臂与手部动作分解。 | [Flow Matching（基础方法）](https://arxiv.org/abs/2210.02747) · [DeCAL（动作分解）](https://arxiv.org/abs/2609.09119) | [flow_matching（方法库）](https://github.com/facebookresearch/flow_matching) · [DeCAL（动作分解）](https://github.com/AureleoPKU/DeCAL) |
 | [maniflow](dexmani_policy/configs/maniflow.yaml) | 结合流匹配与一致性训练生成动作。 | [ManiFlow](https://arxiv.org/abs/2509.01819) | [geyan21/ManiFlow_Policy](https://github.com/geyan21/ManiFlow_Policy) |
-| [r3d](dexmani_policy/configs/r3d.yaml) | 用预训练的 Uni3D 编码场景点云。 | [R3D](https://arxiv.org/abs/2604.15281) | [Wushr-Lance/R3D-Policy](https://github.com/Wushr-Lance/R3D-Policy) |
+| [r3d](dexmani_policy/configs/r3d.yaml) | 用预训练的 Uni3D 编码场景点云。`agent.use_aux_ee=true` 启用末端姿态辅助预测。 | [R3D](https://arxiv.org/abs/2604.15281) | [Wushr-Lance/R3D-Policy](https://github.com/Wushr-Lance/R3D-Policy) |
 | [sat](dexmani_policy/configs/sat.yaml) | 融合 RGB、点云和关节状态，用 Rectified Flow 预测 xArm7 与 XHand 的关节动作。 | [Structural Action Transformer](https://arxiv.org/abs/2603.03960) | [XiaohanLei/SAT](https://github.com/XiaohanLei/SAT) |
 | [dqrise](dexmani_policy/configs/dqrise.yaml) | 预测 7 维手臂动作和一个连续的手姿排序值，推理时将排序值量化为码本中的手姿。 | [Learning Dexterous Manipulation with Quantized Hand State](https://arxiv.org/abs/2509.17450) | [rise-policy/DQ-RISE](https://github.com/rise-policy/DQ-RISE) |
 | [dexlatent](dexmani_policy/configs/dexlatent.yaml) | 采用 XL-VLA 的 DexLatent 手姿表示，在连续潜空间预测手部动作，同时预测手臂动作。 | [XL-VLA](https://arxiv.org/abs/2603.10158) | [EmptyBlueBox/DexLatent（手姿模型）](https://github.com/EmptyBlueBox/DexLatent) |

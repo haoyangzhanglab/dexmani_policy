@@ -19,12 +19,10 @@ class AFRO(Policy):
         )
 
         model = create_policy(cfg)
-        state, fields = None, ()
+        affines = None
         if cfg.initialization.encoder is not None:
-            state, fields = load_encoder_prior(cfg, model.obs_encoder.pc_encoder, ("point_cloud",))
-        return initialize_policy(
-            model, cfg, dataset, field_dims, pretrained_state=state, inherited_fields=fields,
-        )
+            affines = load_encoder_prior(cfg, model.obs_encoder.pc_encoder, ("point_cloud",))
+        return initialize_policy(model, cfg, dataset, field_dims, inherited_affines=affines)
 
     def __init__(
         self,
