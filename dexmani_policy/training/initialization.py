@@ -1,6 +1,5 @@
 from pathlib import Path
 
-import torch
 from omegaconf import open_dict
 
 from dexmani_policy.agents.obs_encoder.rgb.build import resolve_rgb_config
@@ -69,21 +68,6 @@ def create_policy(cfg):
             "agent.rgb_backbone_config.tune_mode=full to train from scratch"
         )
     return model
-
-
-def load_encoder_prior(cfg, encoder, fields) -> dict[str, dict[str, torch.Tensor]]:
-    source = cfg.initialization.encoder
-    payload = torch.load(Path(source).expanduser(), map_location="cpu", weights_only=True)
-    encoder.load_state_dict(payload["encoder_state"], strict=True)
-    state = payload["normalizer_state"]
-    affines = {}
-    with open_dict(cfg.normalization):
-        for key in fields:
-            mode = payload["normalization"][key]
-            cfg.normalization[key] = mode
-            if mode != "identity":
-                affines[key] = {name: state[f"fields.{key}.{name}"] for name in ("scale", "offset")}
-    return affines
 
 
 def configure_normalizer(model, cfg, dataset, field_dims):

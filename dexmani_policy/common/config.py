@@ -2,12 +2,8 @@ import math
 
 import numpy as np
 
-TACTILE_FEATURE_SHAPES = {
-    "finger_tactile_force": (5, 3),
-    "taxel_tactile_force": (5, 120, 3),
-}
 FIXED_OBSERVATION_SHAPES: dict[str, tuple[int, ...]] = {
-    **TACTILE_FEATURE_SHAPES,
+    "finger_tactile_force": (5, 3),
     "joint_state": (19,),
     "eef_pose": (9,),
     "fingertip_xyz": (5, 3),
@@ -98,11 +94,6 @@ def positive_int(value: int, name: str) -> int:
     if type(value) is not int or value <= 0:
         raise ValueError(f"{name} must be a positive integer, got {value!r}")
     return value
-
-
-def validate_loss_weights(weights: tuple[float, ...]) -> None:
-    if not all(0 <= weight < math.inf for weight in weights) or not any(weights):
-        raise ValueError("Loss weights must be finite, nonnegative, and at least one positive")
 
 
 def validate_action_window(horizon: int, n_obs_steps: int, n_action_steps: int) -> None:

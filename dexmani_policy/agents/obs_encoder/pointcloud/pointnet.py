@@ -1,5 +1,5 @@
 import torch
-import torch.nn as nn
+from torch import nn
 
 from dexmani_policy.agents.modules import build_mlp
 
@@ -20,13 +20,9 @@ class PointNet(nn.Module):
         self,
         input_channels: int = 3,
         output_channels: int = 256,
-        pooling: str = "amax",
     ):
         super().__init__()
         self.out_dim = output_channels
-        if pooling not in {"amax", "max"}:
-            raise ValueError("pooling must be 'amax' or 'max'")
-        self.pooling = pooling
 
         self.mlp = build_point_mlp(input_channels)
         self.output_projection = nn.Sequential(
@@ -36,9 +32,7 @@ class PointNet(nn.Module):
 
     def forward(self, pointcloud: torch.Tensor) -> torch.Tensor:
         point_feature = self.mlp(pointcloud)
-        global_token = point_feature.max(dim=1).values if self.pooling == "max" else point_feature.amax(dim=1)
-        global_token = self.output_projection(global_token)
-        return global_token
+        return self.output_projection(point_feature.max(dim=1).values)
 
 
 class PointNetDense(nn.Module):

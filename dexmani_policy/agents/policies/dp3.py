@@ -6,7 +6,10 @@ from torch import nn
 from dexmani_policy.agents.action_decoders.backbones.unet1d import ConditionalUNet1D
 from dexmani_policy.agents.action_decoders.diffusion import Diffusion
 from dexmani_policy.agents.obs_encoder.pointcloud.ops import preprocess_point_cloud
-from dexmani_policy.agents.obs_encoder.pointcloud.pointnet import MultiStagePointNet, PointNet
+from dexmani_policy.agents.obs_encoder.pointcloud.pointnet import (
+    MultiStagePointNet,
+    PointNet,
+)
 from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
 from dexmani_policy.agents.policies.base import Policy
 
@@ -27,7 +30,7 @@ class DP3Encoder(nn.Module):
         super().__init__()
         self.pc_encoder: PointNet | MultiStagePointNet
         if encoder_type == "dp3":
-            self.pc_encoder = PointNet(input_channels=pc_dim, output_channels=pc_out_dim, pooling="max")
+            self.pc_encoder = PointNet(input_channels=pc_dim, output_channels=pc_out_dim)
         elif encoder_type == "idp3":
             self.pc_encoder = MultiStagePointNet(input_channels=pc_dim, output_channels=pc_out_dim)
         else:

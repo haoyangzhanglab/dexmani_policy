@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from dexmani_policy.common.config import positive_int
 
-from .sampling.rtc import rtc_enabled, rtc_flow_velocity
+from .sampling.rtc import rtc_flow_velocity
 from .sampling.time_sampling import TimeSampler, euler_time_grid
 
 
@@ -55,19 +55,20 @@ class _FlowDecoder(nn.Module):
         inference_steps: int | None = None,
         *,
         generator: torch.Generator | None = None,
-        rtc_prefix=None,
-        delay_steps=0,
-        history_offset=0,
-        rtc_guidance_cap=0.0,
+        rtc_prefix: torch.Tensor | None = None,
+        delay_steps: int = 0,
+        history_offset: int = 0,
+        rtc_guidance_cap: float = 0.0,
     ) -> torch.Tensor:
         steps = (
             self.num_inference_steps if inference_steps is None
             else positive_int(inference_steps, "inference_steps")
         )
-        guided = rtc_enabled(rtc_prefix, action_shape, history_offset, delay_steps, rtc_guidance_cap)
-        rtc_context: torch.inference_mode | nullcontext = torch.inference_mode(False) if guided else nullcontext()
+        rtc_context: torch.inference_mode | nullcontext[None] = (
+            torch.inference_mode(False) if rtc_prefix is not None else nullcontext()
+        )
         with rtc_context, torch.no_grad():
-            if guided:
+            if rtc_prefix is not None:
                 # RTC differentiates through x, and autograd may need to save the condition.
                 cond = cond.detach().clone()
             if self.inference_init == "zeros":
@@ -76,7 +77,7 @@ class _FlowDecoder(nn.Module):
                 sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
             timesteps = euler_time_grid(steps, sample)
             velocity = self._sampling_velocity(cond, timesteps)
-            if guided:
+            if rtc_prefix is not None:
                 velocity = rtc_flow_velocity(
                     velocity, timesteps, rtc_prefix, delay_steps, history_offset, rtc_guidance_cap,
                 )

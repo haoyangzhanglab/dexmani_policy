@@ -9,7 +9,6 @@ import numpy as np
 import torch
 
 from dexmani_policy.common.config import (
-    TACTILE_FEATURE_SHAPES,
     InvalidObservationError,
     positive_int,
 )
@@ -155,9 +154,6 @@ class SimRunner(EpisodeRunner):
             raise ValueError("env_rebuild_interval must be a non-negative integer")
         self.env_rebuild_interval = env_rebuild_interval
         self.env_kwargs = {"render_mode": "rgb_array", **self.env_kwargs}
-        unsupported = (TACTILE_FEATURE_SHAPES.keys() & set(self.sensor_modalities)) - {"finger_tactile_force"}
-        if unsupported:
-            raise ValueError(f"Sim has no dense tactile producer for: {sorted(unsupported)}")
 
     @staticmethod
     def load_seed_pool(task_name: str) -> list[int]:

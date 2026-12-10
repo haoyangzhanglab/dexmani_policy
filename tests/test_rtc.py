@@ -34,7 +34,17 @@ class RTCPrefixTest(unittest.TestCase):
         )
         np.testing.assert_allclose(actions, result["future_actions"][0].numpy(), rtol=1e-5, atol=1e-6)
 
-    @patch.object(DP3, "_inference_condition", side_effect=AssertionError("Invalid RTC request reached the encoder"))
+    def test_inactive_prefix_matches_unguided_sampling(self):
+        expected = self.policy.predict_action(self.tensors, generator=torch.Generator().manual_seed(17))
+        for prefix, cap in ((torch.ones(1, 1, 4), 0.0), (torch.empty(1, 0, 4), 2.0)):
+            with self.subTest(length=prefix.shape[1], cap=cap):
+                result = self.policy.predict_action(
+                    self.tensors, generator=torch.Generator().manual_seed(17), rtc_prefix=prefix,
+                    rtc_guidance_cap=cap,
+                )
+                torch.testing.assert_close(result["future_actions"], expected["future_actions"], rtol=0, atol=0)
+
+    @patch.object(DP3, "_encode_obs", side_effect=AssertionError("Invalid RTC request reached the encoder"))
     def test_rejects_invalid_physical_prefix_even_with_guidance_off(self, condition):
         for prefix in (
             torch.ones(1, 1, 1), torch.ones(1, 4), torch.ones(2, 1, 4), torch.ones(1, 4, 4),

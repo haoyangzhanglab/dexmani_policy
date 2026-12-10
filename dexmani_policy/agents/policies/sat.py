@@ -27,7 +27,7 @@ class SATObservationEncoder(nn.Module):
         self.encoder = encoder
         self.projection = nn.Linear(encoder.out_dim, out_dim)
         self.frame_embedding = nn.Parameter(torch.zeros(1, encoder.n_obs_steps, 1, out_dim))
-        self.scene_pointnet = PointNet(3, out_dim, pooling="max") if global_scene_token else None
+        self.scene_pointnet = PointNet(3, out_dim) if global_scene_token else None
 
     @property
     def rgb_encoder(self):

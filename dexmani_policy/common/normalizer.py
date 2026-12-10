@@ -3,10 +3,7 @@ from collections.abc import Iterable
 import torch
 from torch import nn
 
-from dexmani_policy.common.config import (
-    FIXED_OBSERVATION_SHAPES,
-    TACTILE_FEATURE_SHAPES,
-)
+from dexmani_policy.common.config import FIXED_OBSERVATION_SHAPES
 
 
 def normalization_feature_shapes(dims, spec, *, required_identity_fields=(), required_limits_fields=()):
@@ -14,7 +11,7 @@ def normalization_feature_shapes(dims, spec, *, required_identity_fields=(), req
         if spec.get(key) != "limits":
             raise ValueError(f"normalization.{key} must use limits")
     shapes = {}
-    identity_fields = {"rgb", *TACTILE_FEATURE_SHAPES, *required_identity_fields}
+    identity_fields = {"rgb", *required_identity_fields}
     for key, width in dims.items():
         mode = spec[key]
         if key == "action" and mode != "limits":

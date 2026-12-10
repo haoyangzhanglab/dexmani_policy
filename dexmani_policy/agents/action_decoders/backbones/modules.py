@@ -1,4 +1,4 @@
-"""Shared initialization and conditioning layers for action backbones and pretraining."""
+"""Shared initialization and conditioning layers for action backbones."""
 
 import math
 
@@ -94,29 +94,3 @@ class TimestepMLP(nn.Module):
     def forward(self, t: torch.Tensor) -> torch.Tensor:
         features = self.net[0](t).to(self.net[1].weight.dtype)
         return self.net[3](self.net[2](self.net[1](features)))
-
-
-class DiTTimestepEmbedding(nn.Module):
-    """Cos/sin timestep features with SiLU projection for AFRO dynamics."""
-
-    def __init__(self, hidden_size, frequency_embedding_size=256):
-        super().__init__()
-
-        self.mlp = nn.Sequential(
-            nn.Linear(frequency_embedding_size, hidden_size, bias=True),
-            nn.SiLU(),
-            nn.Linear(hidden_size, hidden_size, bias=True),
-        )
-        self.frequency_embedding_size = frequency_embedding_size
-        half = frequency_embedding_size // 2
-        freqs = torch.exp(
-            -math.log(POS_ENCODING_BASE) * torch.arange(start=0, end=half, dtype=torch.float32) / half
-        )
-        self.register_buffer("frequencies", freqs, persistent=False)
-
-    def forward(self, t):
-        args = t[:, None].float() * self.frequencies[None]
-        embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
-        if self.frequency_embedding_size % 2:
-            embedding = torch.cat([embedding, torch.zeros_like(embedding[:, :1])], dim=-1)
-        return self.mlp(embedding)

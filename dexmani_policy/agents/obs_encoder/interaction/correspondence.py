@@ -74,8 +74,8 @@ class MultiheadAttention(nn.Module):
 class ContactCoordinationEncoder(nn.Module):
     def __init__(self):
         super().__init__()
-        self.encoder_robot = PointNet(3, 1024, pooling="max")
-        self.encoder_object = PointNet(3, 1024, pooling="max")
+        self.encoder_robot = PointNet(3, 1024)
+        self.encoder_object = PointNet(3, 1024)
         self.transformer_robot = CrossAttentionTransformer(emb_dim=1024)
         self.transformer_object = CrossAttentionTransformer(emb_dim=1024)
         self.hand_projection = nn.Linear(12, 64)

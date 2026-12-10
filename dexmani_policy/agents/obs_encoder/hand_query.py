@@ -265,7 +265,7 @@ class GeometryAwareHandQueryObservationEncoder(nn.Module):
         self.out_dim = channels
 
     def encode_frames(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-        scene_features, scene_xyz = self.scene_encoder.forward_features(obs["point_cloud"])
+        scene_features, scene_xyz = self.scene_encoder(obs["point_cloud"])
         hand_queries, hand_xyz = self.hand_encoder(obs["eef_pose"], obs["fingertip_xyz"])
         hand_queries = self.tactile_gate(hand_queries, obs["finger_tactile_force"])
         return self.geometry_attention(hand_queries, hand_xyz, scene_features, scene_xyz)

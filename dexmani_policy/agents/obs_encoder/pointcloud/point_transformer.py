@@ -209,12 +209,8 @@ class PointTransformerEncoder(nn.Module):
         )
         self.out_dim = self.spatial_encoder.out_dim
 
-    def forward_features(self, pointcloud: torch.Tensor) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
+    def forward(self, pointcloud: torch.Tensor) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
         """Return normalized patch and block features in order, with their shared XYZ centers."""
         patches = self.patch_encoder(pointcloud)
         xyz = patches["centers"]
         return self.spatial_encoder.forward_layers(patches["tokens"], xyz), xyz
-
-    def forward(self, pointcloud: torch.Tensor) -> torch.Tensor:
-        patches = self.patch_encoder(pointcloud)
-        return self.spatial_encoder(patches["tokens"], patches["centers"])

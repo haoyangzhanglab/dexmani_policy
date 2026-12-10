@@ -9,7 +9,7 @@ from torch import nn
 
 from dexmani_policy.common.config import positive_int, validate_ddim_steps
 
-from .sampling.rtc import guided_ddim, rtc_enabled
+from .sampling.rtc import guided_ddim
 
 
 class Diffusion(nn.Module):
@@ -45,36 +45,6 @@ class Diffusion(nn.Module):
             prediction_type=prediction_type,
         )
 
-    def _training_prediction(
-        self, cond: torch.Tensor, samples: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        noise = torch.randn_like(samples)
-        timestep = torch.randint(
-            self.noise_scheduler.config.num_train_timesteps,
-            (samples.shape[0],),
-            device=samples.device,
-        )
-
-        self.noise_scheduler.alphas_cumprod = self.noise_scheduler.alphas_cumprod.to(samples.device)
-        # BF16 can round alpha_bar to one and erase low-noise training steps.
-        alpha_bar = self.noise_scheduler.alphas_cumprod[timestep].float().view(-1, 1, 1)
-        alpha, sigma = alpha_bar.sqrt(), (1 - alpha_bar).sqrt()
-        noisy_samples = (alpha * samples + sigma * noise).to(samples.dtype)
-        pred = self.model(
-            x=noisy_samples,
-            timestep=timestep,
-            context=cond,
-        )
-
-        pred_type = self.noise_scheduler.config.prediction_type
-        if pred_type == "epsilon":
-            target = noise
-        elif pred_type == "sample":
-            target = samples
-        else:
-            target = (alpha * noise - sigma * samples).to(samples.dtype)
-        return pred, target
-
     def compute_loss(
         self,
         cond: torch.Tensor,
@@ -86,7 +56,32 @@ class Diffusion(nn.Module):
         if self.action_repeat > 1:
             cond = cond.repeat_interleave(self.action_repeat, dim=0)
             actions = actions.repeat_interleave(self.action_repeat, dim=0)
-        pred, target = self._training_prediction(cond, actions)
+        noise = torch.randn_like(actions)
+        timestep = torch.randint(
+            self.noise_scheduler.config.num_train_timesteps,
+            (actions.shape[0],),
+            device=actions.device,
+        )
+
+        self.noise_scheduler.alphas_cumprod = self.noise_scheduler.alphas_cumprod.to(actions.device)
+        # BF16 can round alpha_bar to one and erase low-noise training steps.
+        alpha_bar = self.noise_scheduler.alphas_cumprod[timestep].float().view(-1, 1, 1)
+        alpha, sigma = alpha_bar.sqrt(), (1 - alpha_bar).sqrt()
+        noisy_samples = (alpha * actions + sigma * noise).to(actions.dtype)
+        pred = self.model(
+            x=noisy_samples,
+            timestep=timestep,
+            context=cond,
+        )
+
+        pred_type = self.noise_scheduler.config.prediction_type
+        if pred_type == "epsilon":
+            target = noise
+        elif pred_type == "sample":
+            target = actions
+        else:
+            target = (alpha * noise - sigma * actions).to(actions.dtype)
+
         loss_dict = {}
         # Each group retains its own mean before applying its explicit weight.
         if dim_groups is not None:
@@ -112,10 +107,10 @@ class Diffusion(nn.Module):
         inference_steps: int | None = None,
         *,
         generator: torch.Generator | None = None,
-        rtc_prefix=None,
-        delay_steps=0,
-        history_offset=0,
-        rtc_guidance_cap=0.0,
+        rtc_prefix: torch.Tensor | None = None,
+        delay_steps: int = 0,
+        history_offset: int = 0,
+        rtc_guidance_cap: float = 0.0,
     ) -> torch.Tensor:
         num_steps = self.num_inference_steps
         if inference_steps is not None:
@@ -130,7 +125,7 @@ class Diffusion(nn.Module):
         self.noise_scheduler.final_alpha_cumprod = self.noise_scheduler.final_alpha_cumprod.to(
             cond.device
         )
-        if rtc_enabled(rtc_prefix, action_shape, history_offset, delay_steps, rtc_guidance_cap):
+        if rtc_prefix is not None:
             return guided_ddim(
                 self,
                 cond,
@@ -150,28 +145,3 @@ class Diffusion(nn.Module):
             sample = self.noise_scheduler.step(output, timestep, sample, generator=generator).prev_sample
 
         return sample
-
-
-class ForceDiffusion(Diffusion):
-    """Standard Gaussian diffusion in dataset force coordinates and units."""
-
-    def __init__(
-        self,
-        model: nn.Module,
-        num_training_steps: int = 100,
-        num_inference_steps: int = 20,
-    ) -> None:
-        super().__init__(
-            model,
-            num_training_steps,
-            num_inference_steps,
-            prediction_type="sample",
-            clip_sample=False,  # Per-finger force stays in dataset units, without a universal [-1, 1] bound.
-        )
-
-    def compute_loss_and_prediction(
-        self, condition: torch.Tensor, force: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        prediction, target = self._training_prediction(condition, force.float())
-        prediction = prediction.float()
-        return F.mse_loss(prediction, target.float()), prediction

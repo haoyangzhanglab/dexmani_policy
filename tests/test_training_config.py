@@ -19,6 +19,40 @@ from dexmani_policy.training.trainer import build_trainer
 
 
 class TrainingConfigTest(unittest.TestCase):
+    def test_hand_query_foresight_keeps_future_observation_in_its_episode(self):
+        with TemporaryDirectory() as directory:
+            store = zarr.open_group(directory, mode="w")
+            store.attrs.update(task_name="pick_apple_messy", action_space="joint", dt=0.05)
+            store["meta/episode_ends"] = [4, 9]
+            frames = np.arange(1, 10, dtype=np.float32)
+            for field, shape in (
+                ("action", (19,)), ("point_cloud", (4, 6)), ("eef_pose", (9,)),
+                ("fingertip_xyz", (5, 3)), ("finger_tactile_force", (5, 3)),
+            ):
+                rows = frames.reshape((len(frames),) + (1,) * len(shape))
+                store[f"data/{field}"] = np.broadcast_to(rows, (len(frames), *shape))
+
+            for enabled in (False, True):
+                with self.subTest(foresight_enabled=enabled):
+                    cfg = load_config("hand_query_foresight", [
+                        f"zarr_path={directory}", "horizon=4", "n_action_steps=2",
+                        "dataset.augmentation_cfg=null", f"agent.foresight_enabled={str(enabled).lower()}",
+                    ])
+                    dataset, _, _ = build_dataset(cfg)
+                    self.assertEqual(len(dataset), 5)
+                    self.assertEqual(dataset.__getitems__([]), [])
+                    batch = dataset.__getitems__([2, 1, 2])
+                    second_episode = ([5, 5, 6, 7], 7)
+                    first_episode = ([1, 2, 3, 4], 4)
+                    for item, (actions, future_frame) in zip(batch, (second_episode, first_episode, second_episode)):
+                        self.assertEqual(item["action"][:, 0].tolist(), actions)
+                        self.assertEqual(item["obs"]["point_cloud"].shape, (2, 4, 3))
+                        self.assertEqual(item["obs"]["finger_tactile_force"][:, 0, 0].tolist(), actions[:2])
+                        if enabled:
+                            self.assertEqual(item["future_obs"]["finger_tactile_force"][0, 0].item(), future_frame)
+                        else:
+                            self.assertNotIn("future_obs", item)
+
     def test_r3d_auxiliary_targets_use_agent_config(self):
         with TemporaryDirectory() as directory:
             store = zarr.open_group(directory, mode="w")

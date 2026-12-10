@@ -71,21 +71,21 @@ class EpisodeStore:
         dtype = self[key].dtype
         return np.float32 if dtype.kind == "f" or key in POINT_CLOUD_FIELDS else dtype
 
-    def read_rows_by_chunk(self, key, rows, *, columns=None):
+    def read_rows_by_chunk(self, key: str, rows: np.ndarray, *, columns: slice | None = None) -> np.ndarray:
+        """Read nonempty window rows in chunk order and restore the original window layout."""
         arr = self[key]
         dtype = self._read_dtype(key)
         tail = () if columns is None else (Ellipsis, columns)
         flat = rows.ravel()
         # An unpadded, contiguous window can go straight from Zarr into its final layout.
-        if flat.size:
-            first, stop = flat[0], int(flat[-1]) + 1
-            if stop - int(first) == flat.size and np.all(np.diff(flat) == 1):
-                values = arr.get_orthogonal_selection((slice(first, stop), *tail))
-                return np.asarray(values, dtype=dtype, order="C").reshape(rows.shape + values.shape[1:])
+        first, stop = flat[0], int(flat[-1]) + 1
+        if stop - int(first) == flat.size and np.all(np.diff(flat) == 1):
+            values = arr.get_orthogonal_selection((slice(first, stop), *tail))
+            return np.asarray(values, dtype=dtype, order="C").reshape(rows.shape + values.shape[1:])
 
-        # Infer the selected frame shape without reading a Zarr chunk, including for empty batches.
-        template = np.empty((0, *arr.shape[1:]), dtype=dtype)
-        frame_shape = template[(slice(None), *tail)].shape[1:]
+        frame_shape = arr.shape[1:]
+        if columns is not None:
+            frame_shape = (*frame_shape[:-1], len(range(frame_shape[-1])[columns]))
         output = np.empty((rows.size, *frame_shape), dtype=dtype)
 
         order = flat.argsort()

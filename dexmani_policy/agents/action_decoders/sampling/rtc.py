@@ -5,25 +5,6 @@ import math
 import torch
 
 
-def rtc_enabled(prefix, action_shape, offset, delay, beta):
-    if type(delay) is not int or delay < 0:
-        raise ValueError("delay_steps must be a nonnegative integer")
-    if not math.isfinite(beta) or beta < 0:
-        raise ValueError("RTC guidance cap must be finite and nonnegative")
-    if prefix is None:
-        if delay:
-            raise ValueError("delay_steps must be zero without an RTC prefix")
-        return False
-    if prefix.ndim != 3 or prefix.shape[0] != action_shape[0]:
-        raise ValueError("RTC prefix must be (batch, length, control_dim)")
-    length, control_dim = prefix.shape[1:]
-    if delay > length:
-        raise ValueError("delay_steps exceeds the RTC prefix length")
-    if not 0 <= offset <= action_shape[1] - length or not 0 < control_dim <= action_shape[2]:
-        raise ValueError("Invalid RTC prefix horizon/control dimensions")
-    return length > 0 and beta > 0
-
-
 def soft_mask(length, delay, *, device):
     position = torch.arange(length, device=device, dtype=torch.float32)
     decay = ((length - position) / (length - delay + 1)).clamp(max=1)

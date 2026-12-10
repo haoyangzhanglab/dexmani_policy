@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import torch
+from omegaconf import open_dict
 from torch import nn
 
 from dexmani_policy.agents.action_decoders.backbones.unet1d import ConditionalUNet1D
@@ -38,16 +41,24 @@ class CordViP(Policy):
         from dexmani_policy.training.initialization import (
             create_policy,
             initialize_policy,
-            load_encoder_prior,
         )
 
         model = create_policy(cfg)
-        affines = None
-        if cfg.initialization.encoder is not None:
-            affines = load_encoder_prior(
-                cfg, model.obs_encoder.interaction_encoder,
-                ("hand_pointcloud", "object_pointcloud", "joint_state"),
-            )
+        source = cfg.initialization.encoder
+        if source is None:
+            return initialize_policy(model, cfg, dataset, field_dims)
+
+        prior = torch.load(Path(source).expanduser(), map_location="cpu", weights_only=True)
+        model.obs_encoder.interaction_encoder.load_state_dict(prior["encoder_state"], strict=True)
+        state = prior["normalizer_state"]
+        affines = {}
+        # Reuse the normalization coordinate system in which the encoder was trained.
+        with open_dict(cfg.normalization):
+            for key in ("hand_pointcloud", "object_pointcloud", "joint_state"):
+                mode = prior["normalization"][key]
+                cfg.normalization[key] = mode
+                if mode != "identity":
+                    affines[key] = {name: state[f"fields.{key}.{name}"] for name in ("scale", "offset")}
         return initialize_policy(model, cfg, dataset, field_dims, inherited_affines=affines)
 
     def __init__(

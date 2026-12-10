@@ -33,7 +33,7 @@ class FutureQueryPredictor(nn.Module):
 class HandQueryFlowMatch(Policy):
     """Flow-matching policy conditioned on geometry-aware, tactile-modulated hand queries."""
 
-    required_identity_fields = frozenset({"point_cloud", "eef_pose", "fingertip_xyz"})
+    required_identity_fields = frozenset({"point_cloud", "eef_pose", "fingertip_xyz", "finger_tactile_force"})
     supports_rtc = True
     supported_action_keys = ("action",)
 
