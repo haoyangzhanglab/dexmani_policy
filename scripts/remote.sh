@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -eu
+
+HOST=dexserver
+REPO=/home/zjuri/dexmani_policy
+PYTHON=/home/zjuri/miniconda3/envs/policy/bin/python
+GPU=${GPU:-0}
+
+CDPATH= cd -- "$(dirname -- "$0")/.."
+
+usage() {
+    echo 'Usage: bash scripts/remote.sh train POLICY TASK [OVERRIDES...]
+       bash scripts/remote.sh resume RUN [ARGS...]
+       bash scripts/remote.sh data PATH
+       bash scripts/remote.sh pull RUN [--all]
+       bash scripts/remote.sh log RUN' >&2
+    exit 2
+}
+
+# Quote each argument for the command string SSH passes to the remote shell.
+remote() {
+    local directory command
+    printf -v directory '%q' "$REPO/$1"
+    shift
+    printf -v command '%q ' "$@"
+    ssh "$HOST" "cd -- $directory && $command"
+}
+
+launch() {
+    local run=$1 redirect=$2 session command logfile
+    shift 2
+    session=${run#experiments/}
+    session=${session//[^a-zA-Z0-9_-]/_}
+    printf -v command '%q ' env "CUDA_VISIBLE_DEVICES=$GPU" "RUN=$run" "$PYTHON" -u -m "$@"
+    printf -v logfile '%q' "$run/train.log"
+    remote "$run" tmux -L dexmani_policy new-session -d -s "$session" -c "$REPO" \
+        bash -c "exec $command $redirect $logfile 2>&1"
+    printf 'Host: %s\nGPU: %s\nRun: %s\nSession: %s\n' "$HOST" "$GPU" "$run" "$session"
+}
+
+train() {
+    [[ $# -ge 2 && -n $2 ]] || usage
+    local policy=$1 task=$2
+    local name=${NAME:-$(date +%Y-%m-%d_%H-%M-%S)_gpu$GPU}
+    local run="experiments/$policy/$task/$name"
+    [[ /$run/ != */../* ]] || usage
+    shift 2
+    # Hide local bytecode but let --delete remove stale remote bytecode.
+    rsync -azs --delete --modify-window=-1 --filter='hide __pycache__/' \
+        dexmani_policy/ "$HOST:$REPO/dexmani_policy/"
+    # A fresh run gets its own directory before stdout is opened for writing.
+    remote . bash -c 'mkdir -p -- "${1%/*}" && mkdir -- "$1"' bash "$run"
+    launch "$run" '>' dexmani_policy.train "--config-name=$policy" "$@" "task_name=$task" \
+        'hydra.run.dir=${oc.env:RUN}' 'workspace.output_dir=${hydra:runtime.output_dir}' training.device=cuda:0
+}
+
+(( $# >= 2 )) || usage
+cmd=$1
+path=${2#./}
+path=${path%/}
+[[ -n $path && $path != /* && /$path/ != */../* ]] || usage
+shift 2
+case "$cmd" in
+    train) train "$path" "$@" ;;
+    resume)
+        launch "$path" '>>' dexmani_policy.training.resume "$@" --run "$path" --device cuda:0
+        ;;
+    data)
+        [[ $# == 0 && -d $path ]] || usage
+        remote . mkdir -p -- "$path"
+        rsync -as --modify-window=-1 --info=progress2 -- "./$path/" "$HOST:$REPO/$path/"
+        ;;
+    pull)
+        if (( $# == 0 )); then
+            filters=(-L --include='/config.yaml' --include='/metrics.jsonl' --include='/train.log'
+                --include='/checkpoints/' --include='/checkpoints/latest.pt' --exclude='*')
+        elif [[ $# == 1 && $1 == --all ]]; then
+            filters=(--exclude='.dexmani-publish-*')
+        else
+            usage
+        fi
+        mkdir -p -- "$path"
+        rsync -as --modify-window=-1 --info=progress2 "${filters[@]}" -- "$HOST:$REPO/$path/" "./$path/"
+        ;;
+    log)
+        (( $# == 0 )) || usage
+        remote "$path" tail -n 50 -F -- train.log
+        ;;
+    *) usage ;;
+esac

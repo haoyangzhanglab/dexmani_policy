@@ -37,10 +37,17 @@ python -m dexmani_policy.train --config-name=hand_query \
     hydra.run.dir="${RUN}_warm" initialization.policy="$RUN/checkpoints/latest.pt" training.seed=43
 ```
 
-Resume 恢复中断实验的生效配置、模型、EMA、Normalizer、Optimizer、Scheduler、步数、采样位置和 RNG。用 `--total-steps` 指定大于 checkpoint 步数的训练预算，学习率计划按新预算重算。示教搬迁时加 `--zarr-path /new/data/pick_apple_messy.zarr`，保留原数据内容、回合顺序和划分。DexJoCo 还会校验训练数据的随机化分组。[远程训练与续训](SSH服务器训练部署.md)
+Resume 恢复中断实验的生效配置、模型、EMA、Normalizer、Optimizer、Scheduler、步数、采样位置和 RNG。用 `--total-steps` 指定大于 checkpoint 步数的训练预算，学习率计划按新预算重算。示教搬迁时加 `--zarr-path /new/data/pick_apple_messy.zarr`，保留原数据内容、回合顺序和划分。DexJoCo 还会校验训练数据的随机化分组。
 
 ```bash
 python -m dexmani_policy.training.resume --run "$RUN"
+```
+
+使用远程 GPU 时，先按需上传示教和权重。此后每次 `train` 都会同步本地源码并启动后台训练。[SSH 部署、续训与结果回传](SSH服务器训练部署.md)
+
+```bash
+bash scripts/remote.sh data robot_data/dexmani_sim/pick_apple_messy.zarr
+GPU=2 bash scripts/remote.sh train hand_query pick_apple_messy
 ```
 
 ### 闭环评测与回放

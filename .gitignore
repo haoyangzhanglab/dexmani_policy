@@ -1,10 +1,9 @@
 # Data and experiment artifacts
 data/*
 !data/README.md
-robot_data/
-experiments/
+/robot_data
+/experiments
 bin/
-logs/
 outputs/
 results/
 wandb/
