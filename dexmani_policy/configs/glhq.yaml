@@ -1,71 +1,23 @@
 defaults:
-  - common
+  - hand_query
   - _self_
 
-# 3D scene points are expected in the robot base frame.
 policy_name: glhq
 
 initialization:
   rgb: data/pretrained/dinov2-small
 
 normalization:
-  point_cloud: identity
-  eef_pose: identity
-  fingertip_xyz: identity
-  finger_tactile_force: identity
   rgb: identity
   joint_state: limits
 
-dataloader:
-  batch_size: 128
-  drop_last: true
-
 dataset:
-  sensor_modalities: [point_cloud, eef_pose, fingertip_xyz, finger_tactile_force, rgb, joint_state]
-
-  augmentation_cfg:
-    pc:
-      coord_noise:
-        noise_std: 0.002
-        clip_range: 0.004
-        prob: 1.0
-
-      dropout:
-        max_dropout_ratio: 0.2
-        prob: 1.0
+  sensor_modalities: [point_cloud, eef_pose, fingertip_xyz, finger_tactile_force, rgb, "${agent.encoder.state_key}"]
 
 agent:
   _target_: dexmani_policy.agents.policies.glhq_flowmatch.GLHQFlowMatch
-  action_dim: null
 
   encoder:
-    pc_dim: 3
-    num_points: 1024
-    fps_random_config:
-      use_random: true
-      use_random_start: true
-      use_shuffle_output: false
-
-    # Local patch embedding + four global 3D point-transformer blocks.
-    pc_encoder_config:
-      channels: 192
-      local_hidden_dim: 48
-      num_patches: 128
-      group_size: 32
-      depth: 4
-      num_heads: 8
-      mlp_ratio: 2.0
-      geometry_scale: 0.10
-      rope_scale: 0.05
-      rope_base: 100.0
-
-    hand_position_num_bands: 4
-    hand_position_scale: 0.10
-
-    tactile_hidden_dim: 64
-    tactile_force_scale: [1.0, 1.0, 1.0]
-    tactile_residual_scale: 0.1
-
     state_key: joint_state
     state_dim: 19
     state_hidden_dims: [128]
@@ -78,49 +30,8 @@ agent:
       num_queries: 8
       depth: 2
       num_heads: 4
+      qk_norm: true
       mlp_ratio: 2.0
-
-    qk_norm: true
-    geometry_attention_config:
-      num_heads: 8
-      num_bands: 4
-      geometry_scale: 0.10
-      geometry_hidden_dim: 64
-      geometry_frame: base
-      mlp_ratio: 2.0
-
-    hand_coordination_config:
-      depth: 0
-      num_heads: 4
-      mlp_ratio: 2.0
-      residual_gain: 0.1
-
-  backbone:
-    n_layers: 6
-    hidden_dim: 768
-    n_head: 8
-    mlp_ratio: 4.0
-    p_drop_attn: 0.1
-    timestep_embed_dim: 128
-    qkv_bias: false
-    qk_norm: true
-    factorized: false
-
-  decoder:
-    action_repeat: 4
-    num_inference_steps: 10
-    time_sample_mode: beta
-
-optimizer:
-  lr: 1.0e-4
-  weight_decay: 1.0e-6
-  betas: [0.95, 0.999]
-  obs_lr: 1.0e-4
-  obs_weight_decay: 1.0e-6
 
 training:
-  use_compile: false
   use_bfloat16: false
-  lr_scheduler: cosine_with_min_lr
-  lr_min_ratio: 0.01
-  lr_warmup_steps: 1000

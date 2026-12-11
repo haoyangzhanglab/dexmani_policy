@@ -68,4 +68,4 @@ python -m dexmani_policy.replay_eval --eval-dir "$EVAL_DIR" --eval-seed 0 --epis
 | [hand_query](dexmani_policy/configs/hand_query.yaml) | 用腕部和五个指尖查询场景点云，各指尖查询由对应的触觉力调制。DiT-X 以提取的特征为条件，通过 Rectified Flow 预测 19 维关节动作序列。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |
 | [glhq](dexmani_policy/configs/glhq.yaml) | 每帧用 6 个手部、8 个 RGB 和 1 个关节状态 token 表示观测。两帧合成 30 个条件 token，DiT-X Rectified Flow 生成 16 步、19 维关节轨迹。 | — | [本仓库实现](dexmani_policy/agents/policies/glhq_flowmatch.py) |
 
-GLHQ 默认使用 FP32 训练。GLHQ 与 HandQuery 共用手部运动学编码和逐指触觉门控。腕部旋转参与手部查询的初始化。几何交叉注意力在机器人基座坐标系中计算场景点与手部关键点的相对 XYZ，将其与 Fourier 正余弦特征、归一化距离一起输入 MLP，得到各头的几何偏置。默认关闭 Hand Coordination，6 个手部 token 直接经过 `hand_norm`。将 `agent.encoder.hand_coordination_config.depth` 设为正整数即可启用该模块。
+GLHQ 直接复用 HandQuery 的点云编码、手部运动学查询、逐指触觉门控和几何交叉注意力。腕部旋转参与查询初始化。几何偏置 MLP 的输入是基座坐标系下的相对位移（场景点减手部关键点）、该位移的 Fourier 特征和归一化距离。每帧按顺序拼接 6 个手部 token、8 个 RGB token 和 1 个关节状态 token，后两种模态各有独立的类型嵌入。两种策略共用 FP32 训练配方。

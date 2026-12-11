@@ -18,7 +18,7 @@
 | [DexJoCo 示教导出](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md#1-在-dexjoco-导出示教) | `robot_data/dexjoco/<task>.zarr` | `dp`、`dp3`、`flowmatch` 可加 `+eval=dexjoco_env`，同时切换数据路径、状态 `proprio`、末端动作 `action_rotvec` 和评测环境。同一行的观测采集于动作执行前，根属性为 `observation_timing=before_action`。 |
 | 真机 | 用 `zarr_path` 指定 | 按同一 Zarr 结构保存配方所需的观测和动作。 |
 
-Hand Query 和默认 GLHQ 配方需要机器人基座坐标系下的场景点云、腕部位姿 `eef_pose`、指尖位置 `fingertip_xyz` 和五指触觉力 `finger_tactile_force`。每帧触觉力形状为 `(5, 3)`，DexManiSim 已完成传感器归一化，配方使用 `identity` 保留其数值。GLHQ 还读取 `rgb` 和 19 维 `joint_state`，分别生成全局图像和关节状态 token。FlowMatch、SAT 和 DQ-RISE 用 `camera_intrinsic`、`camera_extrinsic` 对齐点云和 RGB 特征，需提供与图像对应的相机标定。
+HandQuery 和 GLHQ 的场景点云、腕部位姿 `eef_pose` 和指尖位置 `fingertip_xyz` 都使用机器人基座坐标系。`finger_tactile_force` 每帧形状为 `(5, 3)`，每行是对应指尖局部坐标系下的三维力。DexManiSim 已对力做传感器归一化，两种配方均使用 `identity` 保留其数值。GLHQ 还读取 `rgb` 和 19 维 `joint_state`，分别生成全局图像和关节状态 token。FlowMatch、SAT 和 DQ-RISE 用 `camera_intrinsic`、`camera_extrinsic` 对齐点云和 RGB 特征，需提供与图像对应的相机标定。
 
 ## 外部视觉权重
 
