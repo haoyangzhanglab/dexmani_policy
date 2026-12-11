@@ -10,7 +10,7 @@ from dexmani_policy.agents.modules import build_mlp
 from dexmani_policy.common.config import positive_float, positive_int
 
 from .ops import index_points, preprocess_point_cloud, sample_point_patches
-from .rope import RotaryPositionEmbedding3D
+from .rope import RotaryPositionEmbedding3D, apply_rotary
 
 
 class LocalGeometryEmbedding(nn.Module):
@@ -122,8 +122,8 @@ class SpatialTransformerBlock(nn.Module):
         b, m, d = tokens.shape
         qkv = self.qkv(self.norm1(tokens)).reshape(b, m, 3, self.num_heads, self.head_dim)
         q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(0)
-        q = RotaryPositionEmbedding3D.apply_rotary(self.q_norm(q), cos, sin)
-        k = RotaryPositionEmbedding3D.apply_rotary(self.k_norm(k), cos, sin)
+        q = apply_rotary(self.q_norm(q), cos, sin)
+        k = apply_rotary(self.k_norm(k), cos, sin)
         update = F.scaled_dot_product_attention(q, k, v, dropout_p=0.0)
         update = update.transpose(1, 2).reshape(b, m, d)
 

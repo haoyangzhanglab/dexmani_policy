@@ -140,6 +140,10 @@ class Policy(nn.Module):
         actions = self.normalizer["action"].unnormalize(prediction)
         return rebase_eef_rotvec(actions) if self.center_rotvec else actions
 
+    def loss_weight(self, batch: dict) -> int:
+        """Denominator for combining microbatch means into one optimizer update."""
+        return batch["action"].shape[0]
+
     def forward(
         self, batch: dict, *, log_metrics: bool = True, ema_agent: Policy | None = None,
     ) -> tuple[torch.Tensor, dict]:

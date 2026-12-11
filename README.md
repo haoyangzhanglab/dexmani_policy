@@ -21,6 +21,12 @@ RUN=experiments/hand_query/pick_apple_messy/example
 python -m dexmani_policy.train --config-name=hand_query hydra.run.dir="$RUN"
 ```
 
+DexJoCo 单臂 Panda + Allegro 使用 HanToken 配方。将 `RUN` 设为训练生成的实验目录后，可使用下文的闭环评测命令。
+
+```bash
+python -m dexmani_policy.train --config-name=hantoken +eval=dexjoco_env task_name=water_plant
+```
+
 训练中断后，从原实验目录恢复进度和优化器状态。
 
 ```bash
@@ -44,6 +50,8 @@ python -m dexmani_policy.evaluate "$RUN"
 
 默认对同一 checkpoint 使用评测种子 0、1、2，每个种子运行 50 个回合。汇报时统一写作「平均成功率 ± 样本标准差」，两项均按各评测种子的成功率计算。逐回合结果保存在 `eval/<eval_run>/result_details.json`。
 
+DexJoCo 闭环评测固定使用 `rand_obj`。每回合随机采样物体布局和桌高，相机、光照、桌面纹理和动力学的额外随机化均关闭。
+
 要记录并回放一个回合，将 `EVAL_DIR` 指向新目录或空目录。
 
 ```bash
@@ -65,6 +73,7 @@ python -m dexmani_policy.replay_eval --eval-dir "$EVAL_DIR" --eval-seed 0 --epis
 | [sat](dexmani_policy/configs/sat.yaml) | 融合 RGB、点云和关节状态，用 Rectified Flow 预测 xArm7 与 XHand 的关节动作。 | [Structural Action Transformer](https://arxiv.org/abs/2603.03960) | [XiaohanLei/SAT](https://github.com/XiaohanLei/SAT) |
 | [dqrise](dexmani_policy/configs/dqrise.yaml) | 预测 7 维手臂动作和一个连续的手姿排序值，推理时将排序值量化为码本中的手姿。 | [Learning Dexterous Manipulation with Quantized Hand State](https://arxiv.org/abs/2509.17450) | [rise-policy/DQ-RISE](https://github.com/rise-policy/DQ-RISE) |
 | [cordvip](dexmani_policy/configs/cordvip.yaml) | 通过手与物体的接触和协调关系预训练观测编码器。 | [CordViP](https://arxiv.org/abs/2502.08449) | [xuanxuanzzzii/cordvip](https://github.com/xuanxuanzzzii/cordvip) |
+| [hantoken](dexmani_policy/configs/hantoken.yaml) | DexJoCo 单臂 Allegro 适配。由实测状态初始化 8 个腕部和 128 个手关节查询，联合注意力回归 32 步绝对位姿与关节目标。所有手关节和时间块共享四步读出。 | [HanToken](https://arxiv.org/html/2612.12561v1) | [官方项目](https://aus.bot/research/hantoken/) |
 | [hand_query](dexmani_policy/configs/hand_query.yaml) | 用腕部和五个指尖查询场景点云，各指尖查询由对应的触觉力调制。DiT-X 以提取的特征为条件，通过 Rectified Flow 预测 19 维关节动作序列。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |
 | [glhq](dexmani_policy/configs/glhq.yaml) | 每帧用 6 个手部、8 个 RGB 和 1 个关节状态 token 表示观测。两帧合成 30 个条件 token，DiT-X Rectified Flow 生成 16 步、19 维关节轨迹。 | — | [本仓库实现](dexmani_policy/agents/policies/glhq_flowmatch.py) |
 

@@ -5,6 +5,21 @@ from typing import Any
 import numpy as np
 
 
+def quaternion_to_rotvec(quaternion):
+    """Convert batched wxyz quaternions to principal rotation vectors."""
+    import torch
+
+    quat = quaternion.float()
+    quat = quat / quat.norm(dim=-1, keepdim=True)
+    w, xyz = quat[..., :1], quat[..., 1:]
+    # DexJoCo exports SciPy's principal rotvec: at pi, the first nonzero axis is positive.
+    first_axis = (xyz != 0).int().argmax(-1, keepdim=True)
+    sign_ref = torch.where(w == 0, xyz.gather(-1, first_axis), w)
+    xyz = torch.where(sign_ref < 0, -xyz, xyz)
+    half_angle = torch.atan2(xyz.norm(dim=-1, keepdim=True), w.abs())
+    return xyz * (2 / torch.sinc(half_angle / torch.pi))
+
+
 def rebase_eef_rotvec(actions):
     """Change the rotation reference by Rx(pi), its own inverse in SO(3)."""
     import torch

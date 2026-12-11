@@ -12,8 +12,10 @@ from dexmani_policy.evaluation.artifact import DEXJOCO_RNG_NAMES
 class DexJoCoRunner(EpisodeRunner):
     simulator = "dexjoco"
 
-    def __init__(self, *args, data_processing, env_rebuild_interval=0, **kwargs):
-        super().__init__(*args, **kwargs)
+    def __init__(self, *args, data_processing, env_kwargs=None, env_rebuild_interval=0, **kwargs):
+        # DexJoCo rand_obj samples the layout at reset with visual and dynamics randomization off.
+        env_kwargs = {**(env_kwargs or {}), "randomize": False, "randomize_dynamics": False}
+        super().__init__(*args, env_kwargs=env_kwargs, **kwargs)
         if env_rebuild_interval not in (None, 0):
             raise ValueError("DexJoCo uses one environment per eval_seed and requires env_rebuild_interval=0")
         if self.skip_intermediate_observations:

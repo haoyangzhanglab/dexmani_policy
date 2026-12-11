@@ -15,6 +15,8 @@ from .rgb.build import build_rgb_encoder
 
 
 class RGBPointObservationEncoder(nn.Module):
+    state_encoder_cls: type[nn.Module] = StateEncoder
+
     def __init__(
         self,
         pc_dim: int = 3,
@@ -60,7 +62,7 @@ class RGBPointObservationEncoder(nn.Module):
             channels=self.rgb_fusion.out_dim, **spatial_config,
         )
         self.out_dim = self.spatial_encoder.out_dim
-        self.joint_encoder = StateEncoder(state_dim, self.out_dim)
+        self.joint_encoder = self.state_encoder_cls(state_dim, self.out_dim)
         self.token_type_embedding = nn.Parameter(torch.empty(1, 2, self.out_dim))
         nn.init.normal_(self.token_type_embedding, std=0.02)
         self.token_norm = nn.LayerNorm(self.out_dim)

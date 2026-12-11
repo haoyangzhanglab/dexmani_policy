@@ -11,8 +11,8 @@ def normalization_feature_shapes(dims, spec, *, required_identity_fields=()):
     identity_fields = {"rgb", *required_identity_fields}
     for key, width in dims.items():
         mode = spec[key]
-        if key == "action" and mode != "limits":
-            raise ValueError("action must use limits")
+        if key == "action" and mode == "identity":
+            raise ValueError("action must use limits or mean_std")
         if mode == "identity":
             continue
         if key in identity_fields:
@@ -37,8 +37,10 @@ class FieldNormalizer(nn.Module):
         if not valid.all():
             raise ValueError(f"Invalid affine parameters for {key}: expected finite values and nonzero scale")
 
-    def normalize(self, value) -> torch.Tensor:
+    def normalize(self, value, *, channels: slice | None = None) -> torch.Tensor:
         scale, offset = self.scale, self.offset
+        if channels is not None:
+            scale, offset = scale[..., channels], offset[..., channels]
         value = torch.as_tensor(value, dtype=scale.dtype, device=scale.device)
         return torch.addcmul(offset, value, scale)
 

@@ -37,11 +37,11 @@ def fit_observation_normalizer(
             normalizer.fit_field(key, dataset.iter_normalization_data(key), mode=modes[key])
 
 
-def fit_action_normalizer(dataset, normalizer: LinearNormalizer, *, center_rotvec: bool = False) -> None:
+def fit_action_normalizer(dataset, normalizer: LinearNormalizer, *, mode: str, center_rotvec: bool) -> None:
     chunks = dataset.iter_normalization_data("action")
     if center_rotvec:
         chunks = (rebase_eef_rotvec(torch.as_tensor(values)) for values in chunks)
-    normalizer.fit_field("action", chunks)
+    normalizer.fit_field("action", chunks, mode=mode)
     if dataset.action_key == "action_ee":
         field = normalizer["action"]
         field.scale[3:9] = 1

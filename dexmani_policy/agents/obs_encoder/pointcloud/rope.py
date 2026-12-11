@@ -30,9 +30,9 @@ class RotaryPositionEmbedding3D(nn.Module):
         angles = (positions.unsqueeze(-1) * self.inv_freq.float()).flatten(-2).unsqueeze(1)
         return angles.cos(), angles.sin()
 
-    @staticmethod
-    def apply_rotary(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-        even, odd = x.float().unflatten(-1, (-1, 2)).unbind(-1)
-        real = torch.addcmul(even * cos, odd, sin, value=-1)
-        imag = torch.addcmul(odd * cos, even, sin)
-        return torch.stack((real, imag), dim=-1).flatten(-2).to(x.dtype)
+
+def apply_rotary(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    even, odd = x.float().unflatten(-1, (-1, 2)).unbind(-1)
+    real = torch.addcmul(even * cos, odd, sin, value=-1)
+    imag = torch.addcmul(odd * cos, even, sin)
+    return torch.stack((real, imag), dim=-1).flatten(-2).to(x.dtype)

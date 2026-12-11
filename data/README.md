@@ -15,10 +15,12 @@
 | 数据来源 | 示教位置 | 配方与动作 |
 | --- | --- | --- |
 | [DexManiSim](https://github.com/haoyangzhanglab/dexmani_sim) | `robot_data/dexmani_sim/<task>.zarr` | 默认读取关节动作 `action`。 |
-| [DexJoCo 示教导出](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md#1-在-dexjoco-导出示教) | `robot_data/dexjoco/<task>.zarr` | `dp`、`dp3`、`flowmatch` 可加 `+eval=dexjoco_env`，同时切换数据路径、状态 `proprio`、末端动作 `action_rotvec` 和评测环境。同一行的观测采集于动作执行前，根属性为 `observation_timing=before_action`。 |
+| [DexJoCo 示教导出](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md#1-在-dexjoco-导出示教) | `robot_data/dexjoco/<task>.zarr` | `dp`、`dp3`、`flowmatch` 可加 `+eval=dexjoco_env`，同时切换数据路径、状态 `proprio`、末端动作 `action_rotvec` 和评测环境。单臂 `hantoken` 使用同一环境配置。同一行的观测采集于动作执行前，根属性为 `observation_timing=before_action`。 |
 | 真机 | 用 `zarr_path` 指定 | 按同一 Zarr 结构保存配方所需的观测和动作。 |
 
-HandQuery 和 GLHQ 的场景点云、腕部位姿 `eef_pose` 和指尖位置 `fingertip_xyz` 都使用机器人基座坐标系。`finger_tactile_force` 每帧形状为 `(5, 3)`，每行是对应指尖局部坐标系下的三维力。DexManiSim 已对力做传感器归一化，两种配方均使用 `identity` 保留其数值。GLHQ 还读取 `rgb` 和 19 维 `joint_state`，分别生成全局图像和关节状态 token。FlowMatch、SAT 和 DQ-RISE 用 `camera_intrinsic`、`camera_extrinsic` 对齐点云和 RGB 特征，需提供与图像对应的相机标定。
+HanToken 读取右手单臂示范。23 维 `proprio` 依次为 XYZ、wxyz 四元数和 16 个 Allegro 实测关节角。22 维 `action_rotvec` 依次为绝对 XYZ、旋转向量和 16 个关节目标。两者的手部顺序均为食指、中指、无名指、拇指，每指四个关节。动作均值与标准差只从训练回合拟合，手部实测值和目标共用这些统计量。`action_valid` 由采样器按回合边界计算，无需写入 Zarr。
+
+HandQuery 和 GLHQ 的场景点云、腕部位姿 `eef_pose` 和指尖位置 `fingertip_xyz` 都使用机器人基座坐标系。`finger_tactile_force` 每帧形状为 `(5, 3)`，每行是对应指尖局部坐标系下的三维力。DexManiSim 已对力做传感器归一化，两种配方均使用 `identity` 保留其数值。GLHQ 还读取 `rgb` 和 19 维 `joint_state`，分别生成全局图像和关节状态 token。FlowMatch、HanToken、SAT 和 DQ-RISE 用 `camera_intrinsic`、`camera_extrinsic` 对齐点云和 RGB 特征，需提供与图像对应的相机标定。
 
 ## 外部视觉权重
 
@@ -26,7 +28,7 @@ HandQuery 和 GLHQ 的场景点云、腕部位姿 `eef_pose` 和指尖位置 `fi
 ./scripts/download_pretrained.sh
 ```
 
-默认将 DINOv2-small 下载到 `data/pretrained/dinov2-small/`，供 GLHQ、FlowMatch、SAT 和 DQ-RISE 使用。脚本也接受 `dinov3` 和 `siglip` 参数。更换模型时需同步修改配方的 RGB 编码器和 `initialization.rgb`。DP 默认使用 ResNet。[下载脚本](../scripts/download_pretrained.sh)
+默认将 DINOv2-small 下载到 `data/pretrained/dinov2-small/`，供 GLHQ、FlowMatch、HanToken、SAT 和 DQ-RISE 使用。脚本也接受 `dinov3` 和 `siglip` 参数。更换模型时需同步修改配方的 RGB 编码器和 `initialization.rgb`。DP 默认使用 ResNet。[下载脚本](../scripts/download_pretrained.sh)
 
 ## 本项目的预训练实验
 

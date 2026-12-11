@@ -123,7 +123,10 @@ class DemonstrationDataset(torch.utils.data.Dataset):
                     obs, resize_hw=self.rgb_preprocess_size, crop_hw=self.rgb_random_crop_size,
                     training=True, color_augmentation=self.rgb_color_aug,
                 )
-        return {"obs": obs, "action": torch.as_tensor(sample[self.action_key])}
+        return {
+            "obs": obs, "action": torch.as_tensor(sample[self.action_key]),
+            "action_valid": torch.from_numpy(sample["frame_valid"]),
+        }
 
     def build_augmentors(self, augmentation_cfg) -> None:
         self.augmentors: list[tuple[str, Augmentation]] = []

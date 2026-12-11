@@ -22,22 +22,20 @@ from dexmani_policy.evaluation.seeds import (
 )
 
 
-def build_runner(cfg, agent, *, action_steps, skip_intermediate_observations,
-                 randomize: bool | None, env_rebuild_interval) -> SimRunner | DexJoCoRunner:
+def build_runner(
+    cfg, agent, *, action_steps, skip_intermediate_observations, env_rebuild_interval,
+) -> SimRunner | DexJoCoRunner:
     options = dict(cfg["env_runner"])
     runner_class = get_class(options.pop("_target_"))
-    env_kwargs = options.get("env_kwargs") or {}
     action_key = cfg["action_key"]
     if issubclass(runner_class, DexJoCoRunner):
         if action_key != "action_rotvec":
             raise ValueError("DexJoCo requires action_key='action_rotvec'")
-        options["env_kwargs"] = {**env_kwargs, "randomize": bool(randomize), "randomize_dynamics": False}
         options["data_processing"] = cfg["data_processing"]
     elif issubclass(runner_class, SimRunner):
         if action_key not in {"action", "action_ee"}:
             raise ValueError("DexManiSim requires action_key='action' or 'action_ee'")
-        if randomize is not None:
-            raise ValueError("--randomize/--no-randomize requires DexJoCo")
+        env_kwargs = options.get("env_kwargs") or {}
         options["env_kwargs"] = {**env_kwargs, "control_mode": "ee" if action_key == "action_ee" else "joint"}
     else:
         raise TypeError(f"Unsupported simulator runner in checkpoint: {runner_class.__name__}")
@@ -70,7 +68,6 @@ def evaluate_policy(
     inference_steps: int | None = None, action_steps: int | None = None, device: str | torch.device = "cuda:0",
     video: bool = False, save_replay: bool = False, output_dir: str | Path | None = None,
     skip_intermediate_observations: bool | None = None, env_rebuild_interval: int | None = None,
-    randomize: bool | None = None,
 ) -> tuple[dict[str, Any], Path]:
     eval_seeds = list(eval_seeds)
     validate_seeds(eval_seeds, "eval_seeds")
@@ -86,7 +83,7 @@ def evaluate_policy(
     runner = build_runner(
         cfg, agent, action_steps=action_steps,
         skip_intermediate_observations=skip_intermediate_observations,
-        randomize=randomize, env_rebuild_interval=env_rebuild_interval,
+        env_rebuild_interval=env_rebuild_interval,
     )
     protocol = {
         "simulator": runner.simulator, "task_name": runner.task_name, "action_key": cfg["action_key"],

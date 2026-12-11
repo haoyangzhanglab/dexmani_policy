@@ -152,6 +152,8 @@ def initialize_fresh_policy(cfg, dataset, field_dims):
     if issubclass(policy_class, DQRISE):
         from dexmani_policy.training.pretrain.hand_prior.codebook import load_codebook
 
+        if cfg.normalization.action != "limits":
+            raise ValueError("DQ-RISE requires the codebook's limits normalization")
         if cfg.initialization.codebook is None:
             raise ValueError("Fresh DQ-RISE training requires initialization.codebook")
         store = dataset.episode_store
@@ -169,7 +171,10 @@ def initialize_fresh_policy(cfg, dataset, field_dims):
     model.configure_normalizer(field_dims, cfg.normalization)
     fit_observation_normalizer(dataset, model.normalizer, cfg.normalization, inherited_affines=affines)
     if codebook is None:
-        fit_action_normalizer(dataset, model.normalizer, center_rotvec=cfg.agent.get("center_rotvec", False))
+        fit_action_normalizer(
+            dataset, model.normalizer, mode=cfg.normalization.action,
+            center_rotvec=cfg.agent.get("center_rotvec", False),
+        )
     else:
         poses, hand_scale, hand_offset = codebook
         model.hand_codebook.hand_prototypes.copy_(poses)

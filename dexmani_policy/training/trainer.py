@@ -193,7 +193,7 @@ class PolicyTrainer:
         return grad_norm
 
     def forward_microbatch(self, batch, *, log_metrics: bool):
-        count = batch["action"].shape[0]
+        count = self.model.loss_weight(batch)
         batch = dict_apply(batch, lambda x: x.to(self.device, non_blocking=True))
         with torch.amp.autocast(
             device_type=self.device.type,

@@ -33,7 +33,7 @@ class SequenceSampler:
         return int(self.cum_counts[-1])
 
     def sample_batch(self, indices: list[int]) -> tuple[list[dict[str, np.ndarray]], dict[str, np.ndarray]]:
-        """Return samples and the physical frame rows used for each field [batch, time]."""
+        """Each sample carries its unclipped window validity; field rows index the padded data."""
         rows = np.asarray(indices)
         if rows.ndim != 1 or (rows.size and rows.dtype.kind not in "iu"):
             raise IndexError("Window indices must be a one-dimensional sequence of integers")
@@ -47,8 +47,10 @@ class SequenceSampler:
         previous_counts = self.cum_counts[episode_idx] - self.window_counts[episode_idx]
         local_idx = rows - previous_counts
         start, end = self.episode_starts[episode_idx], self.episode_ends[episode_idx]
-        frame_rows = np.clip(start + local_idx + self.frame_offsets, start, end - 1)
-        samples: list[dict[str, np.ndarray]] = [{} for _ in indices]
+        frame_rows = start + local_idx + self.frame_offsets
+        valid = (start <= frame_rows) & (frame_rows < end)
+        samples = [{"frame_valid": mask} for mask in valid]
+        frame_rows = np.clip(frame_rows, start, end - 1)
 
         field_rows = {}
         for key, (columns, horizon) in self.fields.items():
