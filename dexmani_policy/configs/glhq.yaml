@@ -1,0 +1,114 @@
+defaults:
+  - common
+  - _self_
+  - glhq_tactile: enabled
+  - glhq_rgb: enabled
+  - glhq_state: enabled
+
+# 3D scene points are expected in the robot base frame.
+policy_name: glhq
+glhq_observations: &glhq_hand
+  point_cloud: identity
+  eef_pose: identity
+  fingertip_xyz: identity
+normalization: *glhq_hand
+
+dataloader:
+  batch_size: 128
+  drop_last: true
+
+dataset:
+  sensor_modalities: ${oc.dict.keys:glhq_observations}
+
+  augmentation_cfg:
+    pc:
+      coord_noise:
+        noise_std: 0.002
+        clip_range: 0.004
+        prob: 1.0
+
+      dropout:
+        max_dropout_ratio: 0.2
+        prob: 1.0
+
+agent:
+  _target_: dexmani_policy.agents.policies.glhq_flowmatch.GLHQFlowMatch
+  action_dim: null
+
+  encoder:
+    pc_dim: 3
+    num_points: 1024
+    fps_random_config:
+      use_random: true
+      use_random_start: true
+      use_shuffle_output: false
+
+    # Local patch embedding + four global 3D point-transformer blocks.
+    pc_encoder_config:
+      channels: 192
+      local_hidden_dim: 48
+      num_patches: 128
+      group_size: 32
+      depth: 4
+      num_heads: 8
+      mlp_ratio: 2.0
+      geometry_scale: 0.10
+      rope_scale: 0.05
+      rope_base: 100.0
+
+    hand_position_num_bands: 4
+    hand_position_scale: 0.10
+
+    modality_embedding: true
+    qk_norm: true
+    geometry_attention_config:
+      num_heads: 8
+      qkv_bias: false
+      num_bands: 4
+      geometry_scale: 0.10
+      geometry_hidden_dim: 64
+      geometry_frame: wrist
+      local_heads: 4
+      local_scales: [0.05, 0.05, 0.12, 0.12]
+      distance_bias: log1p
+      wrist_locality: false
+      mlp_ratio: 2.0
+      dropout: 0.0
+
+    hand_coordination_config:
+      depth: 1
+      num_heads: 4
+      qkv_bias: false
+      mlp_ratio: 2.0
+      residual_gain: 0.1
+      dropout: 0.0
+
+  backbone:
+    n_layers: 6
+    hidden_dim: 768
+    n_head: 8
+    mlp_ratio: 4.0
+    p_drop_attn: 0.1
+    timestep_embed_dim: 128
+    qkv_bias: false
+    qk_norm: true
+    factorized: false
+
+  decoder:
+    action_repeat: 4
+    num_inference_steps: 10
+    time_sample_mode: beta
+
+optimizer:
+  lr: 1.0e-4
+  weight_decay: 1.0e-6
+  betas: [0.95, 0.999]
+  obs_lr: 1.0e-4
+  obs_weight_decay: 1.0e-6
+
+training:
+  use_compile: false
+  use_bfloat16: true
+  lr_scheduler: cosine_with_min_lr
+  lr_min_ratio: 0.01
+  lr_warmup_steps: 1000

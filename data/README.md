@@ -1,6 +1,12 @@
-# 示教数据与预训练权重
+# 示教数据、外部权重与预训练实验
 
-所有配方都需要任务示教。FlowMatch、SAT 和 DQ-RISE 默认加载 DINOv2 视觉权重。DQ-RISE 从头训练还需手姿码本，CordViP 可选用预训练观测编码器。以下命令均从仓库根目录运行。[策略配方](../README.md#策略配方)
+任务示教保存在 `robot_data/`，从外部下载的视觉权重保存在 `data/pretrained/`。本项目用示教训练得到的编码器和码本随各自的实验保存在 `experiments/pretrain/`。下表路径相对于仓库根目录。[策略配方](../README.md#策略配方)
+
+| 产物 | 来源与位置 | 策略加载参数 |
+| --- | --- | --- |
+| DINOv2-small 视觉权重 | 下载到 `data/pretrained/dinov2-small/` | `initialization.rgb` |
+| CordViP 观测编码器 | 编码器预训练导出到 `experiments/pretrain/cordvip/<task>/<run>/encoder.pt` | `initialization.encoder` |
+| DQ-RISE 手姿码本 | VQ-VAE 训练导出到 `experiments/pretrain/vqvae/<task>/<run>/codebook.npz` | `initialization.codebook` |
 
 ## 任务示教
 
@@ -12,7 +18,7 @@
 | [DexJoCo 示教导出](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md#1-在-dexjoco-导出示教) | `robot_data/dexjoco/<task>.zarr` | `dp`、`dp3`、`flowmatch` 可加 `+eval=dexjoco_env`，同时切换数据路径、状态 `proprio`、末端动作 `action_rotvec` 和评测环境。同一行的观测采集于动作执行前，根属性为 `observation_timing=before_action`。 |
 | 真机 | 用 `zarr_path` 指定 | 按同一 Zarr 结构保存配方所需的观测和动作。 |
 
-Hand Query 需要机器人基座坐标系下的场景点云、腕部位姿 `eef_pose`、指尖位置 `fingertip_xyz` 和五指触觉力 `finger_tactile_force`。每帧触觉力形状为 `(5, 3)`，DexManiSim 已完成传感器归一化，配方使用 `identity` 保留其数值。FlowMatch、SAT 和 DQ-RISE 用 `camera_intrinsic`、`camera_extrinsic` 对齐点云和 RGB 特征，需提供与图像对应的相机标定。
+Hand Query 和默认 GLHQ 配方需要机器人基座坐标系下的场景点云、腕部位姿 `eef_pose`、指尖位置 `fingertip_xyz` 和五指触觉力 `finger_tactile_force`。每帧触觉力形状为 `(5, 3)`，DexManiSim 已完成传感器归一化，配方使用 `identity` 保留其数值。GLHQ 还读取 `rgb` 和 19 维 `joint_state`，分别生成全局图像和关节状态 token。FlowMatch、SAT 和 DQ-RISE 用 `camera_intrinsic`、`camera_extrinsic` 对齐点云和 RGB 特征，需提供与图像对应的相机标定。
 
 ## 外部视觉权重
 
@@ -20,26 +26,36 @@ Hand Query 需要机器人基座坐标系下的场景点云、腕部位姿 `eef_
 ./scripts/download_pretrained.sh
 ```
 
-默认将 DINOv2-small 下载到 `data/pretrained/dinov2-small/`，供 FlowMatch、SAT 和 DQ-RISE 使用。脚本也接受 `dinov3` 和 `siglip` 参数。更换模型时需同步修改配方的 RGB 编码器和 `initialization.rgb`。DP 默认使用 ResNet。[下载脚本](../scripts/download_pretrained.sh)
+默认将 DINOv2-small 下载到 `data/pretrained/dinov2-small/`，供 GLHQ、FlowMatch、SAT 和 DQ-RISE 使用。脚本也接受 `dinov3` 和 `siglip` 参数。更换模型时需同步修改配方的 RGB 编码器和 `initialization.rgb`。DP 默认使用 ResNet。[下载脚本](../scripts/download_pretrained.sh)
 
-## CordViP 观测编码器
+## 本项目的预训练实验
 
-使用预训练编码器时，先从手与物体点云生成接触标签，再用带标签的示教预训练。生成的数据位于原 Zarr 旁的 `cordvip/<task>.zarr`。下游策略训练读取含动作的原始示教，并加载导出的编码器和观测归一化参数。
+### CordViP 观测编码器
+
+从手与物体点云生成接触标签，数据保存在原 Zarr 旁的 `cordvip/<task>.zarr`。已有带标签的示教可直接用于预训练。首次生成标签时执行以下命令。
 
 ```bash
-TASK=pick_apple_messy
-CORD_RUN="experiments/pretrain/cordvip/$TASK/example"
+TASK=pour
 python -m pip install -e '.[preprocess]'
 python -m dexmani_policy.datasets.preprocess.contact_map --zarr-path "robot_data/dexmani_sim/$TASK.zarr"
-python -m dexmani_policy.training.pretrain.obs.cordvip task_name="$TASK" workspace.output_dir="$CORD_RUN"
-python -m dexmani_policy.train --config-name=cordvip task_name="$TASK" initialization.encoder="$CORD_RUN/encoder.pt"
+```
+
+以 `pour` 的 100 条示教为例，两个阶段使用相同的回合顺序、划分种子和示教预算。第一阶段用接触标签和手臂、手部协调目标预训练编码器。第二阶段读取含动作的原始示教，加载第一阶段导出的编码器和观测归一化参数，再训练策略 50,000 步。[CordViP 官方训练流程](https://github.com/xuanxuanzzzii/cordvip#steps-to-train-a-policy-on-an-existing-environment)
+
+```bash
+TASK=pour
+CORD_RUN="experiments/pretrain/cordvip/$TASK/example"
+split=(dataset.seed=42 dataset.max_train_episodes=100)
+python -m dexmani_policy.training.pretrain.obs.cordvip task_name="$TASK" "${split[@]}" workspace.output_dir="$CORD_RUN"
+python -m dexmani_policy.train --config-name=cordvip task_name="$TASK" "${split[@]}" \
+  initialization.encoder="$CORD_RUN/encoder.pt" training.loop.total_train_steps=50000
 ```
 
 仅训练协调目标时，跳过标签生成，在编码器预训练命令中加 `model.contact_loss_weight=0` 和 `zarr_path="robot_data/dexmani_sim/$TASK.zarr"`。预训练中断后可用 `python -m dexmani_policy.training.pretrain.obs.cordvip --resume-from "$CORD_RUN"` 继续。若示教已搬迁，可用 `--zarr-path` 指定新位置。续训会核对划分、训练回合顺序、边界和窗口总数。策略加载编码器时会核对手与物体点云、关节状态的预处理方式。
 
-## DQ-RISE 手姿码本
+### DQ-RISE 手姿码本
 
-先下载上文的视觉权重，再用 VQ-VAE 从示教的 12 维 XHand 关节目标学习码本。策略沿用码本的手部归一化参数，用下游训练示教拟合 7 维手臂动作的归一化参数。
+VQ-VAE 直接从示教的 12 维 XHand 关节目标学习手姿码本。随后从头训练 DQ-RISE 策略时，`initialization.codebook` 指向该次实验的码本，`initialization.rgb` 使用上文下载的视觉权重。策略沿用码本的手部归一化参数，用下游训练示教拟合 7 维手臂动作的归一化参数。
 
 ```bash
 TASK=pick_apple_messy
@@ -56,4 +72,4 @@ python -m dexmani_policy.train --config-name=dqrise task_name="$TASK" initializa
 
 同任务实验中，若 CordViP 编码器训练、VQ-VAE 拟合或 XHand 码本选择使用了下游验证回合，策略加载产物时会报错。超出下游训练示教预算会告警。
 
-用完整策略 checkpoint 做 Warm Start 时，编码器或码本随策略一起加载，模型构建使用 checkpoint 中保存的配置、权重和归一化参数。外部预训练文件仅在从头训练时读取。[训练与续训](../README.md#训练)
+用完整策略 checkpoint 做 Warm Start 时，编码器或码本随策略一起加载，模型构建使用 checkpoint 中保存的配置、权重和归一化参数。[训练与续训](../README.md#训练)

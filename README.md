@@ -91,3 +91,20 @@ python -m dexmani_policy.replay_eval --eval-dir "$EVAL_DIR" --eval-seed 0 --epis
 | [dqrise](dexmani_policy/configs/dqrise.yaml) | 预测 7 维手臂动作和一个连续的手姿排序值，推理时将排序值量化为码本中的手姿。 | [Learning Dexterous Manipulation with Quantized Hand State](https://arxiv.org/abs/2509.17450) | [rise-policy/DQ-RISE](https://github.com/rise-policy/DQ-RISE) |
 | [cordvip](dexmani_policy/configs/cordvip.yaml) | 通过手与物体的接触和协调关系预训练观测编码器。 | [CordViP](https://arxiv.org/abs/2502.08449) | [xuanxuanzzzii/cordvip](https://github.com/xuanxuanzzzii/cordvip) |
 | [hand_query](dexmani_policy/configs/hand_query.yaml) | 用腕部和五个指尖查询场景点云，各指尖查询由对应的触觉力调制。DiT-X 以提取的特征为条件，通过 Rectified Flow 预测 19 维关节动作序列。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |
+| [glhq](dexmani_policy/configs/glhq.yaml) | 每帧用 6 个手部、8 个 RGB 和 1 个关节状态 token 表示观测。两帧合成 30 个条件 token，DiT-X Rectified Flow 生成 16 步、19 维关节轨迹。 | — | [本仓库实现](dexmani_policy/agents/policies/glhq_flowmatch.py) |
+
+GLHQ 默认从 `data/pretrained/dinov2-small` 加载冻结的 DINOv2，以 batch 128、BF16 训练。使用以下命令启动完整配方或 Hand + State 消融：
+
+```bash
+python -m dexmani_policy.train --config-name=glhq task_name=pick_apple_messy
+python -m dexmani_policy.train --config-name=glhq task_name=pick_apple_messy glhq_rgb=off
+```
+
+| 消融 | Hydra override |
+| --- | --- |
+| RGB query 数 | `agent.encoder.rgb_resampler_config.num_queries=4` 或 `16` |
+| 移除 state 或关闭触觉调制 | `glhq_state=off` 或 `glhq_tactile=off` |
+| 关闭指尖固定距离先验 | `agent.encoder.geometry_attention_config.distance_bias=none` |
+| 使用 base frame 几何特征 | `agent.encoder.geometry_attention_config.geometry_frame=base` |
+| 关闭 GLHQ 三个 attention 模块的 QK-Norm | `agent.encoder.qk_norm=false` |
+| 跳过手部协调层 | `agent.encoder.hand_coordination_config.depth=0` |
