@@ -93,18 +93,37 @@ python -m dexmani_policy.replay_eval --eval-dir "$EVAL_DIR" --eval-seed 0 --epis
 | [hand_query](dexmani_policy/configs/hand_query.yaml) | 用腕部和五个指尖查询场景点云，各指尖查询由对应的触觉力调制。DiT-X 以提取的特征为条件，通过 Rectified Flow 预测 19 维关节动作序列。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |
 | [glhq](dexmani_policy/configs/glhq.yaml) | 每帧用 6 个手部、8 个 RGB 和 1 个关节状态 token 表示观测。两帧合成 30 个条件 token，DiT-X Rectified Flow 生成 16 步、19 维关节轨迹。 | — | [本仓库实现](dexmani_policy/agents/policies/glhq_flowmatch.py) |
 
-GLHQ 默认从 `data/pretrained/dinov2-small` 加载冻结的 DINOv2，以 batch 128、BF16 训练。使用以下命令启动完整配方或 Hand + State 消融：
+GLHQ 从 `data/pretrained/dinov2-small` 加载冻结的 DINOv2 ViT-S/14，以 batch 128、BF16 训练。默认 16 步轨迹含 1 个历史动作位置，`predict_action` 返回 15 个未来动作，闭环每次执行前 8 步。以下 Bash 命令各自启动一次实验。
 
 ```bash
-python -m dexmani_policy.train --config-name=glhq task_name=pick_apple_messy
-python -m dexmani_policy.train --config-name=glhq task_name=pick_apple_messy glhq_rgb=off
+glhq() { python -m dexmani_policy.train --config-name=glhq "$@"; }
+
+glhq
+glhq agent.encoder.rgb_resampler_config.num_queries=4   # 双帧 22 个 token
+glhq agent.encoder.rgb_resampler_config.num_queries=16  # 双帧 46 个 token
+glhq agent.encoder.geometry_attention_config.distance_bias=none  # 仅关闭指尖固定距离先验
+glhq agent.encoder.geometry_attention_config.geometry_frame=base
+glhq agent.encoder.qk_norm=false  # 关闭 RGB Resampler、几何注意力和手部协调层的 QK-Norm
+glhq agent.encoder.hand_coordination_config.depth=0
 ```
 
-| 消融 | Hydra override |
-| --- | --- |
-| RGB query 数 | `agent.encoder.rgb_resampler_config.num_queries=4` 或 `16` |
-| 移除 state 或关闭触觉调制 | `glhq_state=off` 或 `glhq_tactile=off` |
-| 关闭指尖固定距离先验 | `agent.encoder.geometry_attention_config.distance_bias=none` |
-| 使用 base frame 几何特征 | `agent.encoder.geometry_attention_config.geometry_frame=base` |
-| 关闭 GLHQ 三个 attention 模块的 QK-Norm | `agent.encoder.qk_norm=false` |
-| 跳过手部协调层 | `agent.encoder.hand_coordination_config.depth=0` |
+关闭模态时同步删除对应的 encoder 和 normalization 配置，并指定数据集读取的字段。Hydra 1.3 删除值为 `null` 的键时会报错，因此关闭 state 时先给 `state_dim` 临时赋值，再删除该键以跳过维度推断。
+
+```bash
+# No-RGB GLHQ 保留关节状态、腕部相对几何注意力和手部协调层。
+glhq '~initialization.rgb' '~agent.encoder.rgb_backbone_name' \
+  '~agent.encoder.rgb_backbone_config' '~agent.encoder.rgb_resampler_config' '~normalization.rgb' \
+  'dataset.sensor_modalities=[point_cloud,eef_pose,fingertip_xyz,finger_tactile_force,joint_state]'
+
+# 关闭关节状态分支
+glhq '~agent.encoder.state_key' agent.encoder.state_dim=19 '~agent.encoder.state_dim' \
+  '~agent.encoder.state_hidden_dims' '~normalization.joint_state' \
+  'dataset.sensor_modalities=[point_cloud,eef_pose,fingertip_xyz,finger_tactile_force,rgb]'
+
+# 关闭逐指触觉调制
+glhq '~agent.encoder.tactile_hidden_dim' '~agent.encoder.tactile_force_scale' \
+  '~agent.encoder.tactile_residual_scale' '~normalization.finger_tactile_force' \
+  'dataset.sensor_modalities=[point_cloud,eef_pose,fingertip_xyz,rgb,joint_state]'
+```
+
+原始 Hand Query 基线使用独立配方 `python -m dexmani_policy.train --config-name=hand_query`。

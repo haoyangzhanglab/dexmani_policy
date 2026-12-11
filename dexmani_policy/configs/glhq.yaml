@@ -1,24 +1,27 @@
 defaults:
   - common
   - _self_
-  - glhq_tactile: enabled
-  - glhq_rgb: enabled
-  - glhq_state: enabled
 
 # 3D scene points are expected in the robot base frame.
 policy_name: glhq
-glhq_observations: &glhq_hand
+
+initialization:
+  rgb: data/pretrained/dinov2-small
+
+normalization:
   point_cloud: identity
   eef_pose: identity
   fingertip_xyz: identity
-normalization: *glhq_hand
+  finger_tactile_force: identity
+  rgb: identity
+  joint_state: limits
 
 dataloader:
   batch_size: 128
   drop_last: true
 
 dataset:
-  sensor_modalities: ${oc.dict.keys:glhq_observations}
+  sensor_modalities: [point_cloud, eef_pose, fingertip_xyz, finger_tactile_force, rgb, joint_state]
 
   augmentation_cfg:
     pc:
@@ -59,29 +62,40 @@ agent:
     hand_position_num_bands: 4
     hand_position_scale: 0.10
 
-    modality_embedding: true
+    tactile_hidden_dim: 64
+    tactile_force_scale: [1.0, 1.0, 1.0]
+    tactile_residual_scale: 0.1
+
+    state_key: joint_state
+    state_dim: null
+    state_hidden_dims: [128]
+
+    rgb_backbone_name: dino
+    rgb_backbone_config:
+      tune_mode: freeze
+      image_size: [224, 224]
+    rgb_resampler_config:
+      num_queries: 8
+      depth: 2
+      num_heads: 4
+      mlp_ratio: 2.0
+
     qk_norm: true
     geometry_attention_config:
       num_heads: 8
-      qkv_bias: false
       num_bands: 4
       geometry_scale: 0.10
       geometry_hidden_dim: 64
       geometry_frame: wrist
-      local_heads: 4
       local_scales: [0.05, 0.05, 0.12, 0.12]
       distance_bias: log1p
-      wrist_locality: false
       mlp_ratio: 2.0
-      dropout: 0.0
 
     hand_coordination_config:
       depth: 1
       num_heads: 4
-      qkv_bias: false
       mlp_ratio: 2.0
       residual_gain: 0.1
-      dropout: 0.0
 
   backbone:
     n_layers: 6

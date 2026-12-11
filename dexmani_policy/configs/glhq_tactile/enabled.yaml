@@ -1,9 +1,0 @@
-# @package _global_
-glhq_observations: &glhq_tactile
-  finger_tactile_force: identity
-normalization: *glhq_tactile
-agent:
-  encoder:
-    tactile_hidden_dim: 64
-    tactile_force_scale: [1.0, 1.0, 1.0]
-    tactile_residual_scale: 0.1

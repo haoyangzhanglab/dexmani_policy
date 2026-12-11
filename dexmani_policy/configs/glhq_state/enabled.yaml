@@ -1,9 +1,0 @@
-# @package _global_
-glhq_observations: &glhq_state
-  joint_state: limits
-normalization: *glhq_state
-agent:
-  encoder:
-    state_key: joint_state
-    state_dim: null
-    state_hidden_dims: [128]

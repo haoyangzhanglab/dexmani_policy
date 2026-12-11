@@ -5,7 +5,7 @@ from torch import nn
 from dexmani_policy.agents.action_decoders.backbones.modules import initialize_linear
 
 
-def feedforward(channels: int, mlp_ratio: float, dropout: float) -> nn.Sequential:
+def feedforward(channels: int, mlp_ratio: float, dropout: float = 0.0) -> nn.Sequential:
     hidden = int(channels * mlp_ratio)
     return nn.Sequential(
         nn.Linear(channels, hidden),
@@ -61,16 +61,14 @@ class SelfAttentionBlock(nn.Module):
         channels: int,
         num_heads: int,
         qk_norm: bool,
-        qkv_bias: bool,
         mlp_ratio: float,
-        dropout: float,
         residual_gain: float | None = None,
     ) -> None:
         super().__init__()
         self.norm = nn.LayerNorm(channels)
-        self.attention = QKNormAttention(channels, num_heads, qk_norm, qkv_bias, dropout)
+        self.attention = QKNormAttention(channels, num_heads, qk_norm)
         self.ffn_norm = nn.LayerNorm(channels)
-        self.ffn = feedforward(channels, mlp_ratio, dropout)
+        self.ffn = feedforward(channels, mlp_ratio)
         self.attn_gain = self.ffn_gain = None
         if residual_gain is not None:
             self.attn_gain = nn.Parameter(torch.full((channels,), residual_gain))
