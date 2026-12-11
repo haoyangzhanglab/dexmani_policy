@@ -1,6 +1,6 @@
 # SSH 服务器训练部署
 
-从本地仓库根目录使用 `scripts/remote.sh` 上传示教、启动训练和取回结果。训练在服务器的 tmux 会话中运行，断开 SSH 后仍会继续。
+从本地仓库根目录使用 `scripts/remote.sh` 同步代码、上传示教、启动训练和取回结果。新训练和续训都会先同步当前本地工作区，再在服务器的 tmux 会话中启动。断开 SSH 后训练仍会继续。
 
 ## Conda 环境
 
@@ -24,6 +24,7 @@
 └── experiments  -> /data_ssd/zhy/dexmani_policy/experiments
 
 /data_ssd/zhy/dexmani_policy/
+├── tmp/                          # 远程训练和续训进程的 TMPDIR
 ├── robot_data/
 │   ├── dexmani_sim/<task>.zarr/
 │   └── dexjoco/<task>.zarr/
@@ -73,18 +74,21 @@ done
 REMOTE
 ```
 
-随后从本地上传源码和安装文件。
+随后从本地同步项目。日后只更新服务器代码也使用同一命令。
 
 ```bash
-rsync -azs --exclude=__pycache__/ dexmani_policy pyproject.toml requirements.txt dexserver:/home/zjuri/zhy/dexmani_policy/
+./scripts/remote.sh sync
 ```
 
-训练账户 `zjuri` 使用 Conda 环境 `dex_policy`，其中已安装训练依赖。上传源码后，在服务器上从项目根目录执行 editable 安装，使训练入口加载该目录中的代码。
+`sync` 按文件内容镜像本地的 `dexmani_policy/` 和 `scripts/`，包括未提交的修改，清除远端这两个目录中的过时文件，并更新安装文件与项目文档。源码和配方统一在本地修改。项目下的所有实验共用同一份远程源码，切换到另一份实现前，应先结束依赖当前实现的训练。
+
+脚本会创建 `/data_ssd/zhy/dexmani_policy/tmp`，并显式传给 tmux 中的训练和续训进程。在服务器上手动运行 Python 或做首次 editable 安装时，可在当前 shell 设置相同的 `TMPDIR`。
 
 ```bash
 source /opt/conda/etc/profile.d/conda.sh
 conda activate dex_policy
 cd /home/zjuri/zhy/dexmani_policy
+export TMPDIR=/data_ssd/zhy/dexmani_policy/tmp
 python -m pip install -e .
 ```
 
@@ -101,7 +105,7 @@ GPU=2 ./scripts/remote.sh train hand_query pick_apple_messy
 
 按配方上传所需的额外目录。例如，默认 FlowMatch 还需执行 `./scripts/remote.sh data data/pretrained/dinov2-small`。[数据与预训练权重](data/README.md)
 
-`train POLICY TASK` 会先将本地 `dexmani_policy/` 镜像到远端，包括未提交的源码和配置。服务器上的实验共用这份源码。默认使用物理 GPU 0，可用 `GPU` 切换。Hydra 参数直接追加在任务名后。以下示例使用 DexJoCo 示教和评测环境。
+`train POLICY TASK` 默认使用物理 GPU 0，可用 `GPU` 切换。Hydra 参数直接追加在任务名后。以下示例使用 DexJoCo 示教和评测环境。
 
 ```bash
 ./scripts/remote.sh data robot_data/dexjoco/water_plant.zarr
@@ -122,7 +126,7 @@ GPU=1 ./scripts/remote.sh train dp3 water_plant +eval=dexjoco_env
 ssh "$HOST" "tmux -L dexmani_policy send-keys -t '=$SESSION:' C-c"
 ```
 
-`resume` 直接使用服务器当前源码，从原实验目录的 `checkpoints/latest.pt` 继续。要延长训练，可在末尾加 `--total-steps 150000` 指定新的总更新步数。
+`resume` 同步当前本地代码后，从原实验目录的 `checkpoints/latest.pt` 恢复训练状态。要延长训练，可在末尾加 `--total-steps 150000` 指定新的总更新步数。
 
 ```bash
 GPU="$GPU" ./scripts/remote.sh resume "$RUN"

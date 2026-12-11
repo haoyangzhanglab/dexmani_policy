@@ -4,12 +4,14 @@ set -eu
 HOST=dexserver
 REPO=/home/zjuri/zhy/dexmani_policy
 PYTHON=/home/zjuri/.conda/envs/dex_policy/bin/python
+REMOTE_TMPDIR=/data_ssd/zhy/dexmani_policy/tmp
 GPU=${GPU:-0}
 
 CDPATH= cd -- "$(dirname -- "$0")/.."
 
 usage() {
-    echo 'Usage: ./scripts/remote.sh train POLICY TASK [OVERRIDES...]
+    echo 'Usage: ./scripts/remote.sh sync
+       ./scripts/remote.sh train POLICY TASK [OVERRIDES...]
        ./scripts/remote.sh resume RUN [ARGS...]
        ./scripts/remote.sh data PATH
        ./scripts/remote.sh pull RUN [--all]
@@ -26,12 +28,21 @@ remote() {
     ssh "$HOST" "cd -- $directory && $command"
 }
 
+sync_code() {
+    remote . mkdir -p -- "$REMOTE_TMPDIR"
+    # Mirror the two code directories; select individual files elsewhere to protect data and runs.
+    rsync -azcs --relative --delete --itemize-changes --omit-dir-times --no-implied-dirs \
+        --filter='hide __pycache__/' -- dexmani_policy/ scripts/ pyproject.toml requirements.txt \
+        README.md data/README.md SSH服务器训练部署.md "$HOST:$REPO/"
+    printf 'Synced %s -> %s:%s\n' "$PWD" "$HOST" "$REPO"
+}
+
 launch() {
     local run=$1 redirect=$2 session command logfile
     shift 2
     session=${run#experiments/}
     session=${session//[^a-zA-Z0-9_-]/_}
-    printf -v command '%q ' env "CUDA_VISIBLE_DEVICES=$GPU" "RUN=$run" "$PYTHON" -u -m "$@"
+    printf -v command '%q ' env "TMPDIR=$REMOTE_TMPDIR" "CUDA_VISIBLE_DEVICES=$GPU" "RUN=$run" "$PYTHON" -u -m "$@"
     printf -v logfile '%q' "$run/train.log"
     remote "$run" tmux -L dexmani_policy new-session -d -s "$session" -c "$REPO" \
         bash -c "exec $command $redirect $logfile 2>&1"
@@ -49,15 +60,18 @@ train() {
     local run="experiments/$policy/$task/$name"
     [[ /$run/ != */../* ]] || usage
     shift 2
-    # Hide local bytecode but let --delete remove stale remote bytecode.
-    rsync -azs --delete --modify-window=-1 --filter='hide __pycache__/' \
-        dexmani_policy/ "$HOST:$REPO/dexmani_policy/"
+    sync_code
     # A fresh run gets its own directory before stdout is opened for writing.
     remote . bash -c 'mkdir -p -- "${1%/*}" && mkdir -- "$1"' bash "$run"
     launch "$run" '>' dexmani_policy.train "--config-name=$policy" "$@" "task_name=$task" \
         'hydra.run.dir=${oc.env:RUN}' 'workspace.output_dir=${hydra:runtime.output_dir}' training.device=cuda:0
 }
 
+if [[ ${1:-} == sync ]]; then
+    (( $# == 1 )) || usage
+    sync_code
+    exit
+fi
 (( $# >= 2 )) || usage
 cmd=$1
 path=${2#./}
@@ -67,6 +81,7 @@ shift 2
 case "$cmd" in
     train) train "$path" "$@" ;;
     resume)
+        sync_code
         launch "$path" '>>' dexmani_policy.training.resume "$@" --run "$path" --device cuda:0
         ;;
     data)
