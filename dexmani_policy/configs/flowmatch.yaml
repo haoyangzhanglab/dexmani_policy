@@ -2,7 +2,7 @@ defaults:
   - common_rgb_point
   - _self_
 
-# 默认在 19 维关节空间训练标准 flow；agent.backbone.factorized=true 启用 arm/hand 分解。
+# agent.backbone.factorized=true 按手臂和手指拆分动作：xArm/XHand 为 7+12，DexJoCo 单臂为 6+16。
 
 policy_name: flowmatch
 

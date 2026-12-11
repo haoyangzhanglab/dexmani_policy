@@ -1,0 +1,13 @@
+defaults:
+  - hand_query
+  - _self_
+
+policy_name: sar_hq
+
+agent:
+  _target_: dexmani_policy.agents.policies.sar_hq_flowmatch.SARHQFlowMatch
+  backbone:
+    retrieval_layers: [2, 4, 6]
+    retrieval_num_heads: 4
+    metric_scale: 0.2
+    metric_value: true

@@ -20,7 +20,9 @@
 
 HanToken 读取右手单臂示范。23 维 `proprio` 依次为 XYZ、wxyz 四元数和 16 个 Allegro 实测关节角。22 维 `action_rotvec` 依次为绝对 XYZ、旋转向量和 16 个关节目标。两者的手部顺序均为食指、中指、无名指、拇指，每指四个关节。动作均值与标准差只从训练回合拟合，手部实测值和目标共用这些统计量。`action_valid` 由采样器按回合边界计算，无需写入 Zarr。
 
-HandQuery 和 GLHQ 的场景点云、腕部位姿 `eef_pose` 和指尖位置 `fingertip_xyz` 都使用机器人基座坐标系。`finger_tactile_force` 每帧形状为 `(5, 3)`，每行是对应指尖局部坐标系下的三维力。DexManiSim 已对力做传感器归一化，两种配方均使用 `identity` 保留其数值。GLHQ 还读取 `rgb` 和 19 维 `joint_state`，分别生成全局图像和关节状态 token。FlowMatch、HanToken、SAT 和 DQ-RISE 用 `camera_intrinsic`、`camera_extrinsic` 对齐点云和 RGB 特征，需提供与图像对应的相机标定。
+HandQuery、SAR-HQ 和 GLHQ 的 `point_cloud`、腕部位姿 `eef_pose` 和指尖位置 `fingertip_xyz` 在所有观测帧中均使用同一机器人基座坐标系，长度单位为米。`finger_tactile_force` 每帧形状为 `(5, 3)`，每行是对应指尖局部坐标系下的三维力。DexManiSim 已对力做传感器归一化，三个配方对这四项观测均使用 `identity`。GLHQ 还读取 `rgb` 和 19 维 `joint_state`，分别生成全局图像和关节状态 token。
+
+FlowMatch、HanToken、SAT 和 DQ-RISE 用 `camera_intrinsic`、`camera_extrinsic` 对齐点云和 RGB 特征，需提供与图像对应的相机标定。
 
 ## 外部视觉权重
 

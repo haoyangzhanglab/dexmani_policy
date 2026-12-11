@@ -18,6 +18,15 @@ from .modules import (
 )
 
 
+def grouped_cross_attention(query, context_kv, q_norm):
+    """Attend all R action sequences of an observation to one set of keys and values."""
+    k, v = context_kv
+    batch, heads, _, head_dim = k.shape
+    q = query.reshape(batch, -1, heads, head_dim).transpose(1, 2)
+    update = F.scaled_dot_product_attention(q_norm(q), k, v)
+    return update.transpose(1, 2).reshape_as(query)
+
+
 class CrossAttention(nn.Module):
     def __init__(self, dim, num_heads=8, qkv_bias=False, qk_norm=False):
         super().__init__()
@@ -40,12 +49,7 @@ class CrossAttention(nn.Module):
         return self.k_norm(k), v
 
     def forward(self, x, context_kv):
-        batch, length, channels = x.shape
-        k, v = context_kv
-        # Group the independent queries of repeated actions against one observation's K/V.
-        q = self.q(x).reshape(k.shape[0], -1, self.num_heads, self.head_dim).transpose(1, 2)
-        x = F.scaled_dot_product_attention(self.q_norm(q), k, v)
-        return self.proj(x.transpose(1, 2).reshape(batch, length, channels))
+        return self.proj(grouped_cross_attention(self.q(x), context_kv, self.q_norm))
 
 
 class AdaLNModulation(nn.Module):
@@ -152,9 +156,7 @@ class DiTX(nn.Module):
     ) -> None:
         super().__init__()
 
-        if factorized and action_dim != 19:
-            raise ValueError("Factorized DiTX requires 7 arm and 12 hand action dimensions")
-        self.action_io = FactorizedActionIO(horizon, hidden_dim) if factorized else None
+        self.action_io = FactorizedActionIO(horizon, hidden_dim, action_dim) if factorized else None
         if self.action_io is None:
             self.input_embedder = nn.Linear(action_dim, hidden_dim)
             self.input_pos_embed = nn.Parameter(torch.zeros(1, horizon, hidden_dim))
@@ -209,6 +211,10 @@ class DiTX(nn.Module):
         memory = self.embed_context(context)
         return tuple(block.cross_attn.prepare_kv(memory) for block in self.ditx_blocks)
 
+    def forward_blocks(self, x, modulations, context, context_kv):
+        memory = self.embed_context(context) if context_kv is None else None
+        return run_ditx_blocks(self.ditx_blocks, x, modulations, memory, context_kv)
+
     def forward(
         self, x: torch.Tensor, timestep, context: torch.Tensor, *, context_kv=None, action_repeat=1,
     ) -> torch.Tensor:
@@ -216,14 +222,12 @@ class DiTX(nn.Module):
             raise ValueError("action batch size must equal context batch size times action_repeat")
         time = self.timestep_embedder(batch_timesteps(timestep, x, dtype=torch.float32))
         modulations = self.adaln_modulation(time)
-        memory = self.embed_context(context) if context_kv is None else None
-
         if self.action_io is None:
             x = self.input_embedder(x)
             x = x + self.input_pos_embed[:, :x.shape[1]].to(dtype=x.dtype)
         else:
             x = self.action_io.encode(x)
-        x = run_ditx_blocks(self.ditx_blocks, x, modulations, memory, context_kv)
+        x = self.forward_blocks(x, modulations, context, context_kv)
         if self.action_io is None:
             return self.final_layer(x)
         return self.action_io.decode_velocity(x)

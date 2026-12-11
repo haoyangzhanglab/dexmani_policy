@@ -264,12 +264,17 @@ class GeometryAwareHandQueryObservationEncoder(nn.Module):
         )
         self.out_dim = channels
 
-    def encode_frame_tokens(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-        """Return per-frame tokens before packing the observation history."""
+    def encode_hand_and_scene(
+        self, obs: dict[str, torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         scene_features, scene_xyz = self.scene_encoder(obs["point_cloud"])
         hand_queries, hand_xyz = self.hand_encoder(obs["eef_pose"], obs["fingertip_xyz"])
         hand_queries = self.tactile_gate(hand_queries, obs["finger_tactile_force"])
-        return self.geometry_attention(hand_queries, hand_xyz, scene_features, scene_xyz)
+        hand_tokens = self.geometry_attention(hand_queries, hand_xyz, scene_features, scene_xyz)
+        return hand_tokens, hand_xyz, scene_features[-1], scene_xyz
+
+    def encode_frame_tokens(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
+        return self.encode_hand_and_scene(obs)[0]
 
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
         return self.encode_frame_tokens(obs).unflatten(0, (-1, self.n_obs_steps)).flatten(1, 2)
