@@ -42,7 +42,7 @@ python -m dexmani_policy.train --config-name=hand_query \
 python -m dexmani_policy.evaluate "$RUN"
 ```
 
-默认对同一 checkpoint 使用评测种子 0、1、2，每个种子运行 50 个回合。报告的成功率为三个种子成功率的均值与样本标准差。逐回合结果保存在 `eval/<eval_run>/result_details.json`。
+默认对同一 checkpoint 使用评测种子 0、1、2，每个种子运行 50 个回合。汇报时统一写作「平均成功率 ± 样本标准差」，两项均按各评测种子的成功率计算。逐回合结果保存在 `eval/<eval_run>/result_details.json`。
 
 要记录并回放一个回合，将 `EVAL_DIR` 指向新目录或空目录。
 
@@ -68,12 +68,4 @@ python -m dexmani_policy.replay_eval --eval-dir "$EVAL_DIR" --eval-seed 0 --epis
 | [hand_query](dexmani_policy/configs/hand_query.yaml) | 用腕部和五个指尖查询场景点云，各指尖查询由对应的触觉力调制。DiT-X 以提取的特征为条件，通过 Rectified Flow 预测 19 维关节动作序列。 | — | [本仓库实现](dexmani_policy/agents/policies/hand_query_flowmatch.py) |
 | [glhq](dexmani_policy/configs/glhq.yaml) | 每帧用 6 个手部、8 个 RGB 和 1 个关节状态 token 表示观测。两帧合成 30 个条件 token，DiT-X Rectified Flow 生成 16 步、19 维关节轨迹。 | — | [本仓库实现](dexmani_policy/agents/policies/glhq_flowmatch.py) |
 
-### GLHQ 距离先验消融
-
-固定距离先验只作用于指尖查询。默认 8 个 head 中，2 个使用 0.05 m 尺度，2 个使用 0.12 m 尺度，其余 4 个为全局 head。将 `local_scales` 设为空列表可关闭固定距离先验，同时保留腕部相对几何编码和可学习的几何偏置。
-
-```bash
-python -m dexmani_policy.train \
-  --config-name=glhq \
-  'agent.encoder.geometry_attention_config.local_scales=[]'
-```
+GLHQ 默认使用 FP32 训练。GLHQ 与 HandQuery 共用手部运动学编码和逐指触觉门控。腕部旋转参与手部查询的初始化。几何交叉注意力在机器人基座坐标系中计算场景点与手部关键点的相对 XYZ，将其与 Fourier 正余弦特征、归一化距离一起输入 MLP，得到各头的几何偏置。默认关闭 Hand Coordination，6 个手部 token 直接经过 `hand_norm`。将 `agent.encoder.hand_coordination_config.depth` 设为正整数即可启用该模块。

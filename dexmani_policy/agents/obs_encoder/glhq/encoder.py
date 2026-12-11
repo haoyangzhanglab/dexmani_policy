@@ -5,6 +5,10 @@ import torch
 from torch import nn
 
 from dexmani_policy.agents.action_decoders.backbones.modules import initialize_linear
+from dexmani_policy.agents.obs_encoder.hand_query import (
+    HandKinematicQueryEncoder,
+    PerFingerForceGate,
+)
 from dexmani_policy.agents.obs_encoder.pointcloud.point_transformer import (
     PointTransformerEncoder,
 )
@@ -13,7 +17,6 @@ from dexmani_policy.agents.obs_encoder.rgb.build import build_rgb_encoder
 
 from .attention import SelfAttentionBlock
 from .geometry import GeometryCrossAttention
-from .hand import HandKinematicQueryEncoder, PerFingerForceGate
 from .resampler import GlobalRGBResampler
 
 
@@ -89,10 +92,10 @@ class GLHQObservationEncoder(nn.Module):
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
         layers, centers = self.scene_encoder(obs["point_cloud"])
         scene = self.scene_fusion(torch.cat(layers, dim=-1))
-        hand, xyz, rotation = self.kinematics(obs["eef_pose"], obs["fingertip_xyz"])
+        hand, hand_xyz = self.kinematics(obs["eef_pose"], obs["fingertip_xyz"])
         if self.tactile is not None:
             hand = self.tactile(hand, obs["finger_tactile_force"])
-        hand = self.geometry(hand, xyz, rotation, scene, centers)
+        hand = self.geometry(hand, hand_xyz, scene, centers)
         branches = [self.hand_norm(self.coordination(hand))]
         if self.rgb_encoder is not None:
             rgb = self.image_processor.process_images(obs["rgb"])

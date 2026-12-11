@@ -86,12 +86,11 @@ agent:
       num_bands: 4
       geometry_scale: 0.10
       geometry_hidden_dim: 64
-      geometry_frame: wrist
-      local_scales: [0.05, 0.05, 0.12, 0.12]
+      geometry_frame: base
       mlp_ratio: 2.0
 
     hand_coordination_config:
-      depth: 1
+      depth: 0
       num_heads: 4
       mlp_ratio: 2.0
       residual_gain: 0.1
@@ -121,7 +120,7 @@ optimizer:
 
 training:
   use_compile: false
-  use_bfloat16: true
+  use_bfloat16: false
   lr_scheduler: cosine_with_min_lr
   lr_min_ratio: 0.01
   lr_warmup_steps: 1000
