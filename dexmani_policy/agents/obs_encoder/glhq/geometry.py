@@ -30,9 +30,9 @@ class GeometryCrossAttention(nn.Module):
         if len(local_scales) > num_heads:
             raise ValueError("local_scales exceeds the number of geometry heads")
         self.geometry_frame = geometry_frame
+        self.use_prior = bool(local_scales)
         inv_variance = [positive_float(s, "local scale") ** -2 for s in local_scales]
-        if inv_variance:
-            inv_variance += [0.0] * (num_heads - len(local_scales))
+        inv_variance += [0.0] * (num_heads - len(local_scales))
         self.register_buffer("inv_variance", torch.tensor(inv_variance).view(1, -1, 1, 1), persistent=False)
         self.register_buffer("query_mask", torch.tensor([False] + [True] * 5).view(1, 1, 6, 1), persistent=False)
         self.position = FourierPositionEncoding(num_bands, geometry_scale)
@@ -59,7 +59,7 @@ class GeometryCrossAttention(nn.Module):
     ) -> torch.Tensor:
         with torch.autocast(device_type=hand.device.type, enabled=False):
             offset = scene_xyz.float()[:, None] - hand_xyz.float()[:, :, None]
-            prior = self.distance_prior(offset.square().sum(-1)) if self.inv_variance.numel() else None
+            prior = self.distance_prior(offset.square().sum(-1)) if self.use_prior else None
             if self.geometry_frame == "wrist":
                 offset = torch.bmm(offset.flatten(1, 2), rotation.float()).reshape_as(offset)
             features = torch.cat(

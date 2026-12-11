@@ -9,6 +9,7 @@ from math import isfinite
 from shutil import copyfile
 from typing import cast
 
+import numpy as np
 import torch
 from omegaconf import OmegaConf, open_dict
 from torch import Tensor
@@ -21,7 +22,6 @@ from dexmani_policy.common.io_util import atomic_path
 from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.common.pytorch_util import set_seed
 from dexmani_policy.datasets.episode_store import EpisodeStore
-from dexmani_policy.datasets.pretrain.hand import load_hand_array
 from dexmani_policy.datasets.split import format_split_summary, split_episodes
 from dexmani_policy.training.config import (
     check_fresh_output,
@@ -46,6 +46,19 @@ logger = logging.getLogger(__name__)
 def codebook_chunk_size(num_codes: int) -> int:
     """Budget 16 MiB for an FP32 distance matrix, always allowing at least one row."""
     return min(4096, max(1, (16 * 1024 * 1024) // (num_codes * 4)))
+
+
+def load_hand_array(store, episode_mask):
+    """Read each selected hand target once, independently of policy windows."""
+    if store["action"].shape[1:] != (19,):
+        raise ValueError("VQ pretraining requires action shape [T,19]")
+    count = np.diff(np.r_[0, store.episode_ends])[episode_mask].sum()
+    values = np.empty((count, 12), dtype=np.float32)
+    cursor = 0
+    for chunk in store.iter_validated_chunks("action", columns=slice(7, 19), episode_mask=episode_mask):
+        values[cursor:cursor + len(chunk)] = chunk
+        cursor += len(chunk)
+    return values
 
 
 def load_hand_splits(cfg) -> tuple[Tensor, Tensor | None]:
