@@ -10,8 +10,7 @@ from omegaconf import OmegaConf
 from dexmani_policy.agents.obs_encoder.glhq.attention import QKNormAttention
 from dexmani_policy.agents.obs_encoder.glhq.encoder import GLHQObservationEncoder
 from dexmani_policy.agents.obs_encoder.glhq.geometry import GeometryCrossAttention
-from dexmani_policy.agents.obs_encoder.glhq.hand import HandKinematicQueryEncoder
-from dexmani_policy.agents.obs_encoder.hand_query import PerFingerForceGate
+from dexmani_policy.agents.obs_encoder.glhq.hand import HandKinematicQueryEncoder, PerFingerForceGate
 from dexmani_policy.common.checkpoint import Checkpoint, save_checkpoint
 from dexmani_policy.common.config import instantiate_policy
 from dexmani_policy.deployment import load_policy
@@ -26,8 +25,7 @@ def without_modalities(*fields):
     deletions = {
         "rgb": ["~initialization.rgb", "~agent.encoder.rgb_backbone_name",
                 "~agent.encoder.rgb_backbone_config", "~agent.encoder.rgb_resampler_config"],
-        "joint_state": ["~agent.encoder.state_key", "agent.encoder.state_dim=19",
-                        "~agent.encoder.state_dim", "~agent.encoder.state_hidden_dims"],
+        "joint_state": ["~agent.encoder.state_key", "~agent.encoder.state_dim", "~agent.encoder.state_hidden_dims"],
         "finger_tactile_force": ["~agent.encoder.tactile_hidden_dim", "~agent.encoder.tactile_force_scale",
                                  "~agent.encoder.tactile_residual_scale"],
     }
@@ -41,8 +39,6 @@ def without_modalities(*fields):
 
 def small_encoder_config(cfg):
     config = OmegaConf.to_container(cfg.agent.encoder, resolve=True)
-    if "state_dim" in config:
-        config["state_dim"] = 19
     # A locally initialized tiny DINO keeps CPU regression tests independent of weight files.
     if "rgb_backbone_name" in config:
         config["rgb_backbone_config"].update(
@@ -114,6 +110,21 @@ class TestGLHQ(TestCase):
         forces[:, 2] = 1
         changed = (gate(queries, forces) != queries).any(-1)
         self.assertEqual(changed.tolist(), [[False, False, False, True, False, False]])
+
+    def test_geometry_without_distance_prior(self):
+        cfg = load_config("glhq", ["agent.encoder.geometry_attention_config.local_scales=[]"])
+        geom = GeometryCrossAttention(24, qk_norm=True, **cfg.agent.encoder.geometry_attention_config)
+        hand, scene = torch.randn(2, 6, 24), torch.randn(2, 8, 24)
+        xyz, centers = torch.randn(2, 6, 3), torch.randn(2, 8, 3)
+        with patch.object(geom, "distance_prior", wraps=geom.distance_prior) as prior:
+            actual = geom(hand, xyz, torch.eye(3).expand(2, -1, -1), scene, centers)
+            prior.assert_not_called()
+        # With the learned bias initialized to zero, all heads use plain cross-attention.
+        update = hand + geom.attention(geom.norm(hand), scene)
+        torch.testing.assert_close(actual, update + geom.ffn(geom.ffn_norm(update)))
+        actual.square().mean().backward()
+        grad = geom.bias_mlp[-1].weight.grad
+        self.assertTrue(grad.isfinite().all() and grad.abs().max() > 0)
 
     def test_modality_switches(self):
         for field in ("rgb", "joint_state", "finger_tactile_force"):

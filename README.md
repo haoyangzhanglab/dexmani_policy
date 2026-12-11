@@ -101,13 +101,13 @@ glhq() { python -m dexmani_policy.train --config-name=glhq "$@"; }
 glhq
 glhq agent.encoder.rgb_resampler_config.num_queries=4   # 双帧 22 个 token
 glhq agent.encoder.rgb_resampler_config.num_queries=16  # 双帧 46 个 token
-glhq agent.encoder.geometry_attention_config.distance_bias=none  # 仅关闭指尖固定距离先验
+glhq 'agent.encoder.geometry_attention_config.local_scales=[]'  # 仅关闭指尖固定距离先验
 glhq agent.encoder.geometry_attention_config.geometry_frame=base
 glhq agent.encoder.qk_norm=false  # 关闭 RGB Resampler、几何注意力和手部协调层的 QK-Norm
 glhq agent.encoder.hand_coordination_config.depth=0
 ```
 
-关闭模态时同步删除对应的 encoder 和 normalization 配置，并指定数据集读取的字段。Hydra 1.3 删除值为 `null` 的键时会报错，因此关闭 state 时先给 `state_dim` 临时赋值，再删除该键以跳过维度推断。
+关闭模态时同步删除对应的 encoder 和 normalization 配置，并指定数据集读取的字段。
 
 ```bash
 # No-RGB GLHQ 保留关节状态、腕部相对几何注意力和手部协调层。
@@ -116,7 +116,7 @@ glhq '~initialization.rgb' '~agent.encoder.rgb_backbone_name' \
   'dataset.sensor_modalities=[point_cloud,eef_pose,fingertip_xyz,finger_tactile_force,joint_state]'
 
 # 关闭关节状态分支
-glhq '~agent.encoder.state_key' agent.encoder.state_dim=19 '~agent.encoder.state_dim' \
+glhq '~agent.encoder.state_key' '~agent.encoder.state_dim' \
   '~agent.encoder.state_hidden_dims' '~normalization.joint_state' \
   'dataset.sensor_modalities=[point_cloud,eef_pose,fingertip_xyz,finger_tactile_force,rgb]'
 

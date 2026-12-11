@@ -67,7 +67,7 @@ agent:
     tactile_residual_scale: 0.1
 
     state_key: joint_state
-    state_dim: null
+    state_dim: 19
     state_hidden_dims: [128]
 
     rgb_backbone_name: dino
@@ -88,7 +88,6 @@ agent:
       geometry_hidden_dim: 64
       geometry_frame: wrist
       local_scales: [0.05, 0.05, 0.12, 0.12]
-      distance_bias: log1p
       mlp_ratio: 2.0
 
     hand_coordination_config:

@@ -3,17 +3,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from dexmani_policy.agents.action_decoders.backbones.modules import initialize_linear
-
-
-def feedforward(channels: int, mlp_ratio: float, dropout: float = 0.0) -> nn.Sequential:
-    hidden = int(channels * mlp_ratio)
-    return nn.Sequential(
-        nn.Linear(channels, hidden),
-        nn.GELU(),
-        nn.Dropout(dropout),
-        nn.Linear(hidden, channels),
-        nn.Dropout(dropout),
-    ).apply(initialize_linear)
+from dexmani_policy.agents.modules import build_mlp
 
 
 class QKNormAttention(nn.Module):
@@ -22,19 +12,16 @@ class QKNormAttention(nn.Module):
         channels: int,
         num_heads: int,
         qk_norm: bool = True,
-        qkv_bias: bool = False,
-        dropout: float = 0.0,
     ) -> None:
         super().__init__()
         if channels % num_heads:
             raise ValueError("channels must be divisible by num_heads")
         self.heads = (num_heads, channels // num_heads)
-        self.query = nn.Linear(channels, channels, bias=qkv_bias)
-        self.kv = nn.Linear(channels, 2 * channels, bias=qkv_bias)
+        self.query = nn.Linear(channels, channels, bias=False)
+        self.kv = nn.Linear(channels, 2 * channels, bias=False)
         self.q_norm = nn.LayerNorm(self.heads[1]) if qk_norm else nn.Identity()
         self.k_norm = nn.LayerNorm(self.heads[1]) if qk_norm else nn.Identity()
         self.output = nn.Linear(channels, channels)
-        self.dropout = dropout
         self.apply(initialize_linear)
 
     def forward(
@@ -50,7 +37,6 @@ class QKNormAttention(nn.Module):
             k,
             v,
             attn_mask=None if bias is None else bias.to(q).contiguous(),
-            dropout_p=self.dropout if self.training else 0.0,
         )
         return self.output(result.transpose(1, 2).flatten(2))
 
@@ -68,7 +54,7 @@ class SelfAttentionBlock(nn.Module):
         self.norm = nn.LayerNorm(channels)
         self.attention = QKNormAttention(channels, num_heads, qk_norm)
         self.ffn_norm = nn.LayerNorm(channels)
-        self.ffn = feedforward(channels, mlp_ratio)
+        self.ffn = build_mlp([channels, int(channels * mlp_ratio), channels], normalize=False).apply(initialize_linear)
         self.attn_gain = self.ffn_gain = None
         if residual_gain is not None:
             self.attn_gain = nn.Parameter(torch.full((channels,), residual_gain))

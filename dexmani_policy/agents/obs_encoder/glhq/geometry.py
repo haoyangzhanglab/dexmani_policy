@@ -7,7 +7,7 @@ from dexmani_policy.agents.action_decoders.backbones.modules import initialize_l
 from dexmani_policy.agents.modules import build_mlp
 from dexmani_policy.common.config import positive_float
 
-from .attention import QKNormAttention, feedforward
+from .attention import QKNormAttention
 from .hand import FourierPositionEncoding
 
 
@@ -22,20 +22,19 @@ class GeometryCrossAttention(nn.Module):
         geometry_hidden_dim: int,
         geometry_frame: str,
         local_scales: Sequence[float],
-        distance_bias: str,
         mlp_ratio: float,
     ) -> None:
         super().__init__()
-        if geometry_frame not in ("base", "wrist") or distance_bias not in ("none", "log1p"):
-            raise ValueError("Unsupported geometry frame or distance prior")
+        if geometry_frame not in ("base", "wrist"):
+            raise ValueError(f"Unsupported geometry frame: {geometry_frame!r}")
         if len(local_scales) > num_heads:
             raise ValueError("local_scales exceeds the number of geometry heads")
         self.geometry_frame = geometry_frame
-        self.use_prior = distance_bias == "log1p"
         inv_variance = [positive_float(s, "local scale") ** -2 for s in local_scales]
-        inv_variance += [0.0] * (num_heads - len(local_scales))
-        self.register_buffer("inv_variance", torch.tensor(inv_variance).view(1, -1, 1, 1))
-        self.register_buffer("query_mask", torch.tensor([False] + [True] * 5).view(1, 1, 6, 1))
+        if inv_variance:
+            inv_variance += [0.0] * (num_heads - len(local_scales))
+        self.register_buffer("inv_variance", torch.tensor(inv_variance).view(1, -1, 1, 1), persistent=False)
+        self.register_buffer("query_mask", torch.tensor([False] + [True] * 5).view(1, 1, 6, 1), persistent=False)
         self.position = FourierPositionEncoding(num_bands, geometry_scale)
         self.bias_mlp = build_mlp(
             [self.position.out_dim + 1, geometry_hidden_dim, num_heads], normalize=False
@@ -45,7 +44,7 @@ class GeometryCrossAttention(nn.Module):
         self.norm = nn.LayerNorm(channels)
         self.attention = QKNormAttention(channels, num_heads, qk_norm)
         self.ffn_norm = nn.LayerNorm(channels)
-        self.ffn = feedforward(channels, mlp_ratio)
+        self.ffn = build_mlp([channels, int(channels * mlp_ratio), channels], normalize=False).apply(initialize_linear)
 
     def distance_prior(self, squared: torch.Tensor) -> torch.Tensor:
         return -torch.log1p(squared.float().unsqueeze(1) * self.inv_variance.float()) * self.query_mask
@@ -60,7 +59,7 @@ class GeometryCrossAttention(nn.Module):
     ) -> torch.Tensor:
         with torch.autocast(device_type=hand.device.type, enabled=False):
             offset = scene_xyz.float()[:, None] - hand_xyz.float()[:, :, None]
-            prior = self.distance_prior(offset.square().sum(-1)) if self.use_prior else None
+            prior = self.distance_prior(offset.square().sum(-1)) if self.inv_variance.numel() else None
             if self.geometry_frame == "wrist":
                 offset = torch.bmm(offset.flatten(1, 2), rotation.float()).reshape_as(offset)
             features = torch.cat(

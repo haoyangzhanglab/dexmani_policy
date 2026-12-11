@@ -5,7 +5,6 @@ import torch
 from torch import nn
 
 from dexmani_policy.agents.action_decoders.backbones.modules import initialize_linear
-from dexmani_policy.agents.obs_encoder.hand_query import PerFingerForceGate
 from dexmani_policy.agents.obs_encoder.pointcloud.point_transformer import (
     PointTransformerEncoder,
 )
@@ -14,7 +13,7 @@ from dexmani_policy.agents.obs_encoder.rgb.build import build_rgb_encoder
 
 from .attention import SelfAttentionBlock
 from .geometry import GeometryCrossAttention
-from .hand import HandKinematicQueryEncoder
+from .hand import HandKinematicQueryEncoder, PerFingerForceGate
 from .resampler import GlobalRGBResampler
 
 
@@ -80,7 +79,7 @@ class GLHQObservationEncoder(nn.Module):
         self.state_key = state_key
         if state_key is not None:
             if state_dim is None:
-                raise ValueError(f"Missing inferred state_dim for {state_key}")
+                raise ValueError(f"Missing state_dim for {state_key}")
             self.state_encoder = StateEncoder(state_dim, channels, state_hidden_dims)
             self.state_norm = nn.LayerNorm(channels)
         count = 1 + int(rgb_backbone_name is not None) + int(state_key is not None)
