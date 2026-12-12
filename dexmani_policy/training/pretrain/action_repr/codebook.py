@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from dexmani_policy.agents.hand_prior.vqvae import HandVQVAE
+from dexmani_policy.agents.action_repr.vqvae import HandVQVAE
 from dexmani_policy.common.io_util import atomic_path
 
 DQ_RISE_EXPORT = "equal_weight_pc1_radians"
@@ -71,9 +71,10 @@ def build_hand_prototypes(
     """Directly decode all RVQ combinations in the VQ training coordinates."""
     device = hand_bounds.device
     embeddings = model.codebooks.to(device)
-    codes = torch.arange(model.codebook_size, device=embeddings.device)
-    indices = torch.cartesian_prod(*([codes] * model.num_groups)).reshape(-1, model.num_groups)
-    groups = torch.arange(model.num_groups, device=embeddings.device)
+    num_groups, codebook_size, _ = embeddings.shape
+    codes = torch.arange(codebook_size, device=device)
+    indices = torch.cartesian_prod(*([codes] * num_groups)).reshape(-1, num_groups)
+    groups = torch.arange(num_groups, device=device)
     combinations = embeddings[groups, indices]
     if use_learned_weights:
         weights = model.quantizer.layer_weights.to(device).softmax(0)

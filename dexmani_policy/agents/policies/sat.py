@@ -16,6 +16,7 @@ from dexmani_policy.agents.policies.base import (
     module_parameter_group,
     parameter_groups,
 )
+from dexmani_policy.common.config import CALIBRATED_POINT_CLOUD_FIELDS
 
 
 class SATObservationEncoder(nn.Module):
@@ -43,7 +44,7 @@ class SATObservationEncoder(nn.Module):
 
 
 class SAT(Policy):
-    required_identity_fields = frozenset({"point_cloud", "camera_intrinsic", "camera_extrinsic"})
+    required_identity_fields = CALIBRATED_POINT_CLOUD_FIELDS
     supported_action_keys = ("action", "action_rotvec")
 
     def __init__(

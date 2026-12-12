@@ -45,41 +45,32 @@ class EpisodeRunner:
             raise ValueError(f"action_steps must not exceed future_steps ({agent.future_steps})")
         self.action_steps = action_steps
         self.action_blender = action_blender
-        self.n_obs_steps = agent.n_obs_steps
         self.observation_dims = observation_dims
         self.rgb_preprocessing = rgb_preprocessing
         self.skip_intermediate_observations = skip_intermediate_observations
 
-        self.obs_buffer: deque[dict[str, np.ndarray]] = deque(maxlen=self.n_obs_steps)
-
-    def update_obs(self, observation: dict[str, np.ndarray]):
-        # Environments can reuse their observation arrays on the next control step.
-        self.obs_buffer.append({name: observation[name].copy() for name in self.observation_dims})
-
-    def observation_history(self) -> dict[str, list[np.ndarray]]:
-        history = list(self.obs_buffer)
-        history = [history[0]] * (self.n_obs_steps - len(history)) + history
-        return {name: [obs[name] for obs in history] for name in self.observation_dims}
-
-    def run_episode(self, env, initial_observation, episode_seed: int | None, actions: list[np.ndarray] | None):
-        self.obs_buffer.clear()
-        self.update_obs(initial_observation)
-        generator = None
-        if episode_seed is not None:
-            device = next(self.agent.parameters()).device
-            generator = torch.Generator(device=device).manual_seed(episode_seed)
+    def run_episode(self, env, initial_observation, episode_seed: int, actions: list[np.ndarray] | None):
+        n_obs_steps = self.agent.n_obs_steps
+        # Pad once at reset. Environments may overwrite their arrays on the next step.
+        history = {
+            name: deque([initial_observation[name].copy()] * n_obs_steps, maxlen=n_obs_steps)
+            for name in self.observation_dims
+        }
+        device = next(self.agent.parameters()).device
+        generator = torch.Generator(device=device).manual_seed(episode_seed)
 
         task_done_step = None
-        skip_observations = self.skip_intermediate_observations and self.action_steps > self.n_obs_steps
-        if skip_observations:
+        skip_steps = max(0, self.action_steps - n_obs_steps) if self.skip_intermediate_observations else 0
+        physics_kwargs = {}
+        if skip_steps and self.simulator == "dexmani_sim":
             from dexmani_sim import TACTILE_OBSERVATION_KEYS
 
-            collect_tactile = not self.observation_dims.keys().isdisjoint(TACTILE_OBSERVATION_KEYS)
+            physics_kwargs["collect_tactile"] = not self.observation_dims.keys().isdisjoint(TACTILE_OBSERVATION_KEYS)
 
         remaining = None
         while True:
             plan = predict_actions(
-                self.agent, self.observation_history(), observation_dims=self.observation_dims,
+                self.agent, history, observation_dims=self.observation_dims,
                 rgb_preprocessing=self.rgb_preprocessing,
                 generator=generator,
             )
@@ -87,17 +78,16 @@ class EpisodeRunner:
                 if remaining is not None:
                     self.action_blender(remaining, plan[:len(remaining)])
                 remaining = plan[self.action_steps:]
-            action_chunk = plan[:self.action_steps]
-            skip_steps = len(action_chunk) - self.n_obs_steps if skip_observations else 0
-            for index, action in enumerate(action_chunk):
+            for index, action in enumerate(plan[:self.action_steps]):
                 if index < skip_steps:
-                    obs, _, done, truncated, info = env.step_physics(action, collect_tactile=collect_tactile)
+                    _, _, done, truncated, info = env.step_physics(action, **physics_kwargs)
                 else:
                     obs, _, done, truncated, info = env.step(action)
+                    if not (done or truncated):
+                        for name, frames in history.items():
+                            frames.append(obs[name].copy())
                 if actions is not None:
                     actions.append(info["executed_joint_action"] if self.simulator == "dexmani_sim" else action.copy())
-                if index >= skip_steps and not (done or truncated):
-                    self.update_obs(obs)
                 if info["success_condition"] and task_done_step is None:
                     task_done_step = env.action_cnt
 
@@ -106,28 +96,27 @@ class EpisodeRunner:
 
     def episode_result(
         self, env, observation, *, eval_dir: Path, eval_seed: int, index: int, video: bool,
-        replay_state: dict | None, episode_seed: int | None = None,
+        replay_state: dict | None, episode_seed: int,
     ) -> dict[str, Any]:
-        result: dict[str, Any] = {"episode_index": index}
-        if episode_seed is not None:
-            result["episode_seed"] = episode_seed
         actions: list[np.ndarray] = []
         steps, info, terminated, truncated = self.run_episode(
             env, observation, episode_seed, actions if replay_state is not None else None,
         )
-        if self.simulator == "dexjoco":
+        result: dict[str, Any] = {
+            "episode_index": index, "episode_seed": episode_seed, "steps": steps, "total_steps": env.action_cnt,
+            "success": bool(info["success"]), "terminated": terminated, "truncated": truncated,
+        }
+        if self.simulator == "dexmani_sim":
+            result["failed"] = bool(info["failed"])
+        else:
             diagnostics = {k: v for k, v in info.items() if k not in {"success", "success_condition", "is_success"}}
             if diagnostics:
                 result["task_info"] = diagnostics
-        outcome = {"success": bool(info["success"]), "terminated": terminated, "truncated": truncated}
-        if self.simulator == "dexmani_sim":
-            outcome["failed"] = bool(info["failed"])
-        result.update(steps=steps, total_steps=env.action_cnt, **outcome)
         if video:
             from dexmani_policy.env_runner.video import save_episode_video
 
             path = Path("videos") / f"seed_{eval_seed}" / f"episode_{index}.mp4"
-            fps = getattr(env, "metadata", {}).get("render_fps", 1 / env.dt)
+            fps = 1 / env.dt if self.simulator == "dexmani_sim" else env.metadata["render_fps"]
             save_episode_video(env.get_video(), fps, eval_dir / path)
             result["video"] = path.as_posix()
         if replay_state is not None:
@@ -144,10 +133,8 @@ class EpisodeRunner:
 class SimRunner(EpisodeRunner):
     simulator = "dexmani_sim"
 
-    def __init__(self, *args, env_rebuild_interval=None, **kwargs):
+    def __init__(self, *args, env_rebuild_interval=25, **kwargs):
         super().__init__(*args, **kwargs)
-        if env_rebuild_interval is None:
-            env_rebuild_interval = 25
         if type(env_rebuild_interval) is not int or env_rebuild_interval < 0:
             raise ValueError("env_rebuild_interval must be a non-negative integer")
         self.env_rebuild_interval = env_rebuild_interval
@@ -155,8 +142,6 @@ class SimRunner(EpisodeRunner):
 
     def run(self, *, eval_dir: Path, eval_seed: int, episodes_per_seed: int,
             video: bool = False, save_replay: bool = False) -> Generator[dict[str, Any], None, None]:
-        if self.skip_intermediate_observations and video:
-            raise ValueError("--skip-intermediate-observations requires video=False")
         from dexmani_sim import DATA_DIR, EpisodeRejected, resolve_env_class
         from dexmani_sim.envs.lifecycle import open_env
 

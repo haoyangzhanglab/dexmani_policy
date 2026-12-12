@@ -40,15 +40,8 @@ def clip_gradients(parameters, finite_loss, max_grad_norm=0.0, *, step):
         norm = torch.nn.utils.clip_grad_norm_(parameters, max_grad_norm)
     else:
         # Clipping at infinity still writes every gradient in PyTorch 2.4.
-        if isinstance(parameters, torch.Tensor):
-            parameters = (parameters,)
         grads = [p.grad for p in parameters if p.grad is not None]
-        if grads:
-            device = grads[0].device
-            norms = torch._foreach_norm(grads)
-            norm = torch.linalg.vector_norm(torch.stack([n.to(device) for n in norms]))
-        else:
-            norm = finite_loss.new_zeros((), dtype=torch.float32)
+        norm = torch.linalg.vector_norm(torch.stack(torch._foreach_norm(grads)))
     if not (finite_loss & torch.isfinite(norm)):
         raise FloatingPointError(f"Non-finite loss or gradient norm at step {step}")
     return norm
@@ -58,13 +51,12 @@ def build_optimizer(
     model,
     lr: float,
     weight_decay: float,
-    obs_lr: float | None = None,
+    obs_lr: float,
+    betas: tuple[float, float],
     obs_weight_decay: float | None = None,
-    betas: tuple[float, float] = (0.95, 0.999),
     eps: float = 1e-8,
 ) -> torch.optim.AdamW:
     """Check trainable parameter coverage and retain parameter names for resume."""
-    obs_lr = obs_lr if obs_lr is not None else lr
     obs_weight_decay = obs_weight_decay if obs_weight_decay is not None else weight_decay
     groups = model.optimizer_groups(lr, obs_lr, weight_decay, obs_weight_decay)
     groups = [group for group in groups if group["params"]]
@@ -92,11 +84,11 @@ class EMA:
         self,
         model: torch.nn.Module,
         ema_model: torch.nn.Module,
-        update_after_step: int = 0,
-        inv_gamma: float = 1.0,
-        power: float = 2 / 3,
-        min_value: float = 0.0,
-        max_value: float = 0.9999,
+        update_after_step: int,
+        inv_gamma: float,
+        power: float,
+        min_value: float,
+        max_value: float,
     ) -> None:
         ema_model.eval()
         ema_model.requires_grad_(False)

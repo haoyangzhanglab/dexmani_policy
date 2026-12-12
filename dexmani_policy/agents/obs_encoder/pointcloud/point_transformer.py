@@ -13,6 +13,16 @@ from .ops import index_points, preprocess_point_cloud, sample_point_patches
 from .rope import RotaryPositionEmbedding3D, apply_rotary
 
 
+def split_point_config(config: dict) -> tuple[dict, dict]:
+    patch = dict(config)
+    spatial = {
+        key: patch.pop(key)
+        for key in ("depth", "num_heads", "mlp_ratio", "rope_scale", "rope_base")
+        if key in patch
+    }
+    return patch, spatial
+
+
 class LocalGeometryEmbedding(nn.Module):
     """Fuse point-wise features with max-pooled context within each patch."""
 
@@ -74,7 +84,7 @@ class LocalPatchEncoder(nn.Module):
         if self.num_points < required:
             raise ValueError(f"num_points ({num_points}) must be at least {required} for point patch sampling")
         positive_int(local_hidden_dim, "local_hidden_dim")
-        self.fps_random_config = dict(fps_random_config or {})
+        self.fps_random_config = {"use_shuffle_output": False, **(fps_random_config or {})}
 
         self.geometry_embedding = LocalGeometryEmbedding(
             input_channels, channels, geometry_scale, local_hidden_dim,
@@ -170,33 +180,11 @@ class SpatialContextEncoder(nn.Module):
 class PointTransformerEncoder(nn.Module):
     """Encode finite, unpadded metric point clouds into dense spatial tokens."""
 
-    def __init__(
-        self,
-        input_channels: int = 6,
-        channels: int = 192,
-        num_patches: int = 128,
-        group_size: int = 32,
-        depth: int = 2,
-        num_heads: int = 8,
-        mlp_ratio: float = 2.0,
-        geometry_scale: float = 0.10,
-        rope_scale: float = 0.05,
-        rope_base: float = 100.0,
-        fps_random_config: dict | None = None,
-        local_hidden_dim: int = 32,
-        *,
-        num_points: int,
-    ) -> None:
+    def __init__(self, *, num_points: int, **config) -> None:
         super().__init__()
-        self.patch_encoder = LocalPatchEncoder(
-            input_channels=input_channels, channels=channels, num_patches=num_patches,
-            group_size=group_size, geometry_scale=geometry_scale,
-            fps_random_config=fps_random_config, local_hidden_dim=local_hidden_dim, num_points=num_points,
-        )
-        self.spatial_encoder = SpatialContextEncoder(
-            channels=channels, depth=depth, num_heads=num_heads,
-            mlp_ratio=mlp_ratio, rope_scale=rope_scale, rope_base=rope_base,
-        )
+        patch, spatial = split_point_config(config)
+        self.patch_encoder = LocalPatchEncoder(num_points=num_points, **patch)
+        self.spatial_encoder = SpatialContextEncoder(channels=self.patch_encoder.out_dim, **spatial)
         self.out_dim = self.spatial_encoder.out_dim
 
     def forward(self, pointcloud: torch.Tensor) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:

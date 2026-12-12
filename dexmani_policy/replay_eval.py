@@ -67,17 +67,12 @@ def camera_views(simulator, task):
 
 
 def dexjoco_camera(env, camera, rgb, fields, far):
-    from dexjoco.policy_env import camera_intrinsic, depth_to_point_cloud
+    from dexjoco import policy_env
 
     cam_id = env.model.camera(camera).id
-    position = env.data.cam_xpos[cam_id]
-    rotation = env.data.cam_xmat[cam_id].reshape(3, 3)
-    world_to_cv = rotation.T.copy()
-    world_to_cv[1:] *= -1
-    data = {"rgb": rgb, "camera_extrinsic": np.column_stack((world_to_cv, -world_to_cv @ position))}
+    data = {"rgb": rgb, "camera_extrinsic": policy_env.camera_extrinsic(env.data, cam_id, origin=np.zeros(3))}
     if "camera_intrinsic" in fields or "point_cloud" in fields:
-        intrinsic = camera_intrinsic(*rgb.shape[:2], env.model.cam_fovy[cam_id])
-        data["camera_intrinsic"] = intrinsic
+        data["camera_intrinsic"] = policy_env.camera_intrinsic(*rgb.shape[:2], env.model.cam_fovy[cam_id])
     if "depth" in fields or "point_cloud" in fields:
         env.renderer.enable_depth_rendering()
         try:
@@ -85,11 +80,12 @@ def dexjoco_camera(env, camera, rgb, fields, far):
         finally:
             env.renderer.disable_depth_rendering()
         data["depth"] = depth
-        data["valid_mask"] = np.isfinite(depth) & (depth > 0) & (depth < far * (1 - 1e-5))
+        data["valid_mask"] = policy_env.valid_depth(depth, far)
         if "point_cloud" in fields:
             n = np.count_nonzero(data["valid_mask"])
-            data["point_cloud"] = depth_to_point_cloud(
-                rgb, depth, intrinsic=intrinsic, position=position, rotation=rotation, far=far, num_points=n,
+            data["point_cloud"] = policy_env.depth_to_point_cloud(
+                rgb, depth, intrinsic=data["camera_intrinsic"], position=env.data.cam_xpos[cam_id],
+                rotation=env.data.cam_xmat[cam_id].reshape(3, 3), far=far, num_points=n,
             ) if n else np.empty((0, 6), dtype=np.float32)
     return data
 
@@ -222,7 +218,7 @@ def replay_episode(
     sim = simulator == "dexmani_sim"
     action_space = "joint" if sim else "rotvec"
     actions, state = load_artifact(directory / episode["replay_artifact"])
-    episode_seed = episode["episode_seed"] if sim else None
+    episode_seed = episode["episode_seed"]
     task = protocol["task_name"]
     selected = set(modalities)
     if not selected or selected.difference(EXPORT_MODALITIES):
@@ -255,7 +251,7 @@ def replay_episode(
                     or actions.dtype.kind not in "fiu" or not np.isfinite(actions).all()):
                 raise ValueError(f"Replay requires finite actions of shape (steps>0, {action_dim}), got {actions.shape}")
             if fps is None:
-                fps = getattr(env, "metadata", {}).get("render_fps", 1 / dt)
+                fps = 1 / dt if sim else env.metadata["render_fps"]
             observations = replay_observations(env, obs, actions, sim)
             frames, outcome = export_frames(staging, env, observations, len(actions), sim=sim, dt=dt, fps=fps,
                                             width=width, height=height, views=views, modalities=selected,

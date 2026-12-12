@@ -4,20 +4,6 @@ import torch
 BT601_LUMA = (0.299, 0.587, 0.114)
 
 
-def noise_parameters(noise_std, clip_range):
-    std = float(noise_std)
-    limit = 2.0 * std if clip_range is None else float(clip_range)
-    if not np.isfinite((std, limit)).all() or min(std, limit) < 0:
-        raise ValueError("noise_std/clip_range must be finite and non-negative")
-    return std, limit
-
-
-def clipped_gaussian_noise(shape, std, clip_range, dtype, rng):
-    noise = rng.normal(0, std, shape)
-    np.clip(noise, -clip_range, clip_range, out=noise)
-    return noise.astype(dtype, copy=False)
-
-
 def sample_range(bounds, rng):
     return bounds[0] if bounds[0] == bounds[1] else rng.uniform(*bounds)
 
@@ -93,34 +79,30 @@ class PointDropout(Augmentation):
             frame[drop_mask] = frame[0]
 
 
-class PointCoordinateNoise(Augmentation):
-    """Clipped Gaussian noise on all XYZ coordinates, in raw coordinate units."""
+class GaussianNoise(Augmentation):
+    """Add clipped Gaussian noise in raw observation units."""
 
-    def __init__(self, noise_std=0.002, clip_range=None, prob=1.0):
+    def __init__(self, noise_std, clip_range=None, prob=1.0):
         super().__init__(prob=prob)
-        self.noise_std, self.clip_range = noise_parameters(noise_std, clip_range)
+        self.noise_std = noise_std
+        self.clip_range = 2 * noise_std if clip_range is None else clip_range
+        if not (0 <= noise_std < np.inf and 0 <= self.clip_range < np.inf):
+            raise ValueError("noise_std/clip_range must be finite and non-negative")
 
     def augment(self, x, rng):
-        if self.noise_std <= 0:
-            return
-
-        xyz = x[..., :3]
-        xyz += clipped_gaussian_noise(xyz.shape, self.noise_std, self.clip_range, x.dtype, rng)
+        noise = rng.normal(0, self.noise_std, x.shape)
+        np.clip(noise, -self.clip_range, self.clip_range, out=noise)
+        x += noise.astype(x.dtype, copy=False)
 
 
-class StateNoise(Augmentation):
-    """Noise is applied in raw state units."""
-
-    def __init__(self, noise_std=0.0002, clip_range=None, prob=1.0):
-        super().__init__(prob=prob)
-        self.noise_std, self.clip_range = noise_parameters(noise_std, clip_range)
-
+class PointCoordinateNoise(GaussianNoise):
     def augment(self, x, rng):
-        x += clipped_gaussian_noise(x.shape, self.noise_std, self.clip_range, x.dtype, rng)
+        if self.noise_std:
+            super().augment(x[..., :3], rng)
 
 
 def ImageAugmentation(brightness=0.6, contrast=0.3, saturation=0.3, hue=0.08,
-                      grayscale_prob=0.2, prob=1.0) -> torch.nn.Module:
+                      grayscale_prob=0.2, prob=1.0) -> torch.nn.Module | None:
     """Build the window-shared torchvision transform for uint8 TCHW images."""
     from torchvision.transforms import v2
 
@@ -135,7 +117,7 @@ def ImageAugmentation(brightness=0.6, contrast=0.3, saturation=0.3, hue=0.08,
     if grayscale_prob > 0:
         operations.append(v2.RandomGrayscale(p=grayscale_prob))
     if not operations or prob == 0:
-        return torch.nn.Identity()
+        return None
     operations = [v2.ToDtype(torch.float32, scale=True), *operations, v2.ToDtype(torch.uint8, scale=True)]
     return v2.Compose(operations) if prob == 1 else v2.RandomApply(operations, p=prob)
 
@@ -145,5 +127,5 @@ AUGMENTATION_SPECS = (
     ("pc", PointCoordinateNoise, "coord_noise", "point_cloud"),
     ("pc", PointColorJitter, "color", "point_cloud"),
     ("pc", PointDropout, "dropout", "point_cloud"),
-    ("state", StateNoise, "noise", "joint_state"),
+    ("state", GaussianNoise, "noise", "joint_state"),
 )

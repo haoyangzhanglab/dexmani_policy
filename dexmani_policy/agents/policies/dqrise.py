@@ -3,14 +3,14 @@ from __future__ import annotations
 import torch
 
 from dexmani_policy.agents.action_decoders.flow import build_ditx_flow
-from dexmani_policy.agents.hand_prior.codebook import HandStateCodebook
+from dexmani_policy.agents.action_repr.codebook import HandStateCodebook
 from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
 from dexmani_policy.agents.policies.base import Policy
-from dexmani_policy.common.config import arm_hand_dims
+from dexmani_policy.common.config import CALIBRATED_POINT_CLOUD_FIELDS, arm_hand_dims
 
 
 class DQRISE(Policy):
-    required_identity_fields = frozenset({"point_cloud", "camera_intrinsic", "camera_extrinsic"})
+    required_identity_fields = CALIBRATED_POINT_CLOUD_FIELDS
     supported_action_keys = ("action", "action_rotvec")
 
     def __init__(

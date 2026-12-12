@@ -52,7 +52,6 @@ class FlowDecoder(nn.Module):
         self,
         cond: torch.Tensor,
         action_shape: tuple[int, ...],
-        inference_steps: int | None = None,
         *,
         generator: torch.Generator | None = None,
         rtc_prefix: torch.Tensor | None = None,
@@ -60,10 +59,7 @@ class FlowDecoder(nn.Module):
         history_offset: int = 0,
         rtc_guidance_cap: float = 0.0,
     ) -> torch.Tensor:
-        steps = (
-            self.num_inference_steps if inference_steps is None
-            else positive_int(inference_steps, "inference_steps")
-        )
+        steps = self.num_inference_steps
         rtc_context: torch.inference_mode | nullcontext[None] = (
             torch.inference_mode(False) if rtc_prefix is not None else nullcontext()
         )
@@ -88,8 +84,6 @@ class FlowDecoder(nn.Module):
 
 
 class RectifiedFlow(FlowDecoder):
-    requires_ema_for_loss = False
-
     def __init__(
         self,
         model: nn.Module,
@@ -128,26 +122,16 @@ class RectifiedFlow(FlowDecoder):
                 model_kwargs["action_repeat"] = self.action_repeat
             else:
                 cond = cond.repeat_interleave(self.action_repeat, dim=0)
-        xt, t, target_v = self.sample_training_pair(actions)
+        noise = torch.randn_like(actions)
+        t = sample_time(
+            actions.shape[0], mode=self.time_sample_mode, device=actions.device,
+            time_shift_alpha=self.time_shift_alpha,
+        )
+        xt = interpolate_flow(noise, actions, t[:, None, None])
+        target_v = actions - noise
         pred_v = self.model(x=xt, timestep=t, context=cond, **model_kwargs)
         loss = F.mse_loss(pred_v.float(), target_v.float())
         return loss, {"loss": loss.detach()} if log_metrics else {}
-
-    def sample_training_pair(
-        self, actions: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        batch_size = actions.shape[0]
-        noise = torch.randn_like(actions)
-        t = sample_time(
-            batch_size,
-            mode=self.time_sample_mode,
-            device=actions.device,
-            time_shift_alpha=self.time_shift_alpha,
-        )
-        t_view = t.view(batch_size, *([1] * (actions.ndim - 1)))
-        xt = interpolate_flow(noise, actions, t_view)
-        target_v = actions - noise
-        return xt, t, target_v
 
 
 def build_ditx_flow(
@@ -161,8 +145,6 @@ def build_ditx_flow(
 
 
 class ConsistencyFlow(FlowDecoder):
-    requires_ema_for_loss = True
-
     def __init__(
         self,
         model: nn.Module,
@@ -203,12 +185,11 @@ class ConsistencyFlow(FlowDecoder):
             mode=self.t_sample_mode_for_flow,
             device=actions.device, num_steps=self.denoise_timesteps,
         )
-        t_view = t.view(batch_size, *([1] * (actions.ndim - 1)))
         target_t = torch.zeros_like(t) if self.target_t_sample_mode == "relative" else t
 
         x0 = torch.randn_like(actions)
         return {
-            "xt": interpolate_flow(x0, actions, t_view),
+            "xt": interpolate_flow(x0, actions, t[:, None, None]),
             "t": t,
             "target_t": target_t,
             "vt_target": actions - x0,
@@ -239,8 +220,7 @@ class ConsistencyFlow(FlowDecoder):
             target_t_next = t_next + dt
             target_t = t_next
 
-        t_view = t.view(batch_size, *([1] * (actions.ndim - 1)))
-        t_next_view = t_next.view(batch_size, *([1] * (actions.ndim - 1)))
+        t_view, t_next_view = t[:, None, None], t_next[:, None, None]
 
         x0 = torch.randn_like(actions)
         xt = interpolate_flow(x0, actions, t_view)
@@ -282,17 +262,14 @@ class ConsistencyFlow(FlowDecoder):
             )
 
         flow_batch_size = max(1, min(batch_size - 1, int(batch_size * self.flow_batch_ratio)))
-
-        flow_actions, consistency_actions = actions[:flow_batch_size], actions[flow_batch_size:]
         if self.action_repeat > 1:
-            flow_actions = flow_actions.repeat_interleave(self.action_repeat, dim=0)
-            consistency_actions = consistency_actions.repeat_interleave(self.action_repeat, dim=0)
-            # The flow group is already first, so one repeat serves student and teacher.
+            actions = actions.repeat_interleave(self.action_repeat, dim=0)
             cond = cond.repeat_interleave(self.action_repeat, dim=0)
+            flow_batch_size *= self.action_repeat
 
-        flow_targets = self.sample_flow_targets(flow_actions)
+        flow_targets = self.sample_flow_targets(actions[:flow_batch_size])
         consistency_targets = self.sample_consistency_targets(
-            consistency_actions, cond[len(flow_actions):], ema_decoder.model,
+            actions[flow_batch_size:], cond[flow_batch_size:], ema_decoder.model,
         )
 
         pred = self.model(
@@ -301,7 +278,7 @@ class ConsistencyFlow(FlowDecoder):
             target_t=torch.cat([flow_targets["target_t"], consistency_targets["target_t"]]),
             context=cond,
         )
-        pred_flow, pred_consistency = pred.split([len(flow_actions), len(consistency_actions)])
+        pred_flow, pred_consistency = pred.split([flow_batch_size, len(actions) - flow_batch_size])
 
         loss_flow = F.mse_loss(pred_flow.float(), flow_targets["vt_target"].float())
         loss_consistency = F.mse_loss(pred_consistency.float(), consistency_targets["vt_target"].float())

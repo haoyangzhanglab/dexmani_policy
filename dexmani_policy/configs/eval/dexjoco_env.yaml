@@ -7,6 +7,7 @@ normalization:
   proprio: limits
 
 dataset:
+  point_cloud_key: point_cloud
   augmentation_cfg:
     state: null
 

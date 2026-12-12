@@ -7,6 +7,8 @@ from collections.abc import Sequence
 import torch
 from torch import nn
 
+from dexmani_policy.agents.modules import build_mlp
+
 
 class StateEncoder(nn.Module):
     def __init__(
@@ -17,13 +19,7 @@ class StateEncoder(nn.Module):
     ):
         super().__init__()
         self.out_dim = out_dim
-        layers: list[nn.Module] = []
-        input_dim = state_dim
-        for hidden_dim in hidden_dims:
-            layers.extend((nn.Linear(input_dim, hidden_dim), nn.ReLU(inplace=True)))
-            input_dim = hidden_dim
-        layers.append(nn.Linear(input_dim, out_dim))
-        self.mlp = nn.Sequential(*layers)
+        self.mlp = build_mlp([state_dim, *hidden_dims, out_dim], activation=nn.ReLU, normalize=False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.mlp(x)

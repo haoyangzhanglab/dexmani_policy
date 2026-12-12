@@ -1,5 +1,5 @@
 defaults:
-  - common
+  - common_diffusion
   - _self_
 
 # DP3：基于点云观测的扩散策略。
@@ -7,12 +7,7 @@ defaults:
 policy_name: dp3
 
 normalization:
-  joint_state: limits
   point_cloud: limits
-
-dataloader:
-  batch_size: 128
-  drop_last: true
 
 dataset:
   sensor_modalities: ["${agent.encoder.state_key}", "point_cloud"]
@@ -20,7 +15,6 @@ dataset:
 
 agent:
   _target_: dexmani_policy.agents.policies.dp3.DP3
-  action_dim: null
 
   encoder:
     encoder_type: dp3  # dp3：MLP；idp3：Conv。
@@ -35,28 +29,3 @@ agent:
       use_random: false
       use_random_start: true
       use_shuffle_output: false
-
-  backbone:
-    diffusion_step_embed_dim: 128
-    down_dims: [256, 512, 1024]
-    kernel_size: 5
-    n_groups: 8
-    cond_predict_scale: true
-
-  decoder:
-    action_repeat: 1
-    clip_sample: true
-
-    num_training_steps: 100
-    num_inference_steps: 10
-    prediction_type: sample
-
-optimizer:
-  lr: 1.0e-4
-  weight_decay: 1.0e-6
-  betas: [0.95, 0.999]
-  obs_lr: 1.0e-4
-  obs_weight_decay: 1.0e-6
-
-training:
-  use_compile: false

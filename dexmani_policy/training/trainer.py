@@ -1,6 +1,7 @@
 import copy
 from contextlib import closing
-from typing import TYPE_CHECKING, cast
+from math import ceil
+from typing import cast
 
 import hydra
 import numpy as np
@@ -8,6 +9,7 @@ import torch
 from omegaconf import OmegaConf, open_dict
 from tqdm import tqdm
 
+from dexmani_policy.agents.policies.cola_flow import CoLAFlow
 from dexmani_policy.common.checkpoint import Checkpoint, save_checkpoint
 from dexmani_policy.common.config import instantiate_policy, positive_int
 from dexmani_policy.common.pytorch_util import (
@@ -45,10 +47,8 @@ from dexmani_policy.training.optimization import (
     clip_gradients,
     restore_optimizer,
 )
+from dexmani_policy.training.pretrain.action_repr.temporal_vae import CoLAPretrain
 from dexmani_policy.training.runtime import training_signals
-
-if TYPE_CHECKING:
-    from dexmani_policy.agents.policies.base import Policy
 
 
 def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTrainer":
@@ -60,7 +60,7 @@ def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTraine
         if cfg.initialization.policy is not None:
             model_checkpoint = initialization.prepare_warm_start(cfg)
         set_seed(cfg.training.seed)
-    policy_class = cast("type[Policy]", hydra.utils.get_class(cfg.agent._target_))
+    policy_class = hydra.utils.get_class(cfg.agent._target_)
     validate_config(cfg, policy_class)
     dexjoco = issubclass(hydra.utils.get_class(cfg.env_runner._target_), DexJoCoRunner)
     if dexjoco != (cfg.action_key == "action_rotvec"):
@@ -68,24 +68,24 @@ def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTraine
     torch.backends.cudnn.deterministic = False
     torch.backends.cudnn.benchmark = cfg.training.cudnn_benchmark
     dataset, field_dims, data_dt = build_dataset(cfg)
+    print(f"[Dataset] {dataset.training_summary()}")
     record_dataset_path(cfg, dataset.episode_store)
     with open_dict(cfg):
         cfg.data_processing = dataset_observation_processing(dataset, dexjoco=dexjoco)
         cfg.normalization_dims = field_dims
         cfg.control_dt_s = data_dt
-        cfg.training_windows = training_windows(dataset)
-        if checkpoint is not None and cfg.training_windows != checkpoint.effective_config["training_windows"]:
-            raise ValueError("Resume training windows differ in source order, episode boundaries or window count")
+        cfg.training_windows = training_windows(dataset, checkpoint=checkpoint)
         if dexjoco:
             train_group = "rand_full" if dataset.episode_store.attrs["randomize"] else "rand_obj"
             if checkpoint is not None and train_group != checkpoint.effective_config["train_group"]:
                 raise ValueError("Resume requires the same DexJoCo training randomization")
             cfg.train_group = train_group
     if model_checkpoint is None:
-        model = initialization.initialize_fresh_policy(cfg, dataset, field_dims)
-        model.to(device=cfg.training.device, dtype=torch.float32)
+        model = initialization.initialize_fresh_policy(cfg, dataset, policy_class)
     else:
         saved = model_checkpoint.effective_config
+        if checkpoint is None and issubclass(policy_class, (CoLAPretrain, CoLAFlow)):
+            initialization.inherit_vae_sources(cfg, dataset, saved)
         if field_dims != saved["normalization_dims"]:
             raise ValueError("Checkpoint data/model mismatch: normalization_dims")
         if cfg.data_processing != saved["data_processing"]:
@@ -106,12 +106,6 @@ def build_trainer(cfg, *, checkpoint: Checkpoint | None = None) -> "PolicyTraine
     return PolicyTrainer(cfg, model, dataset, checkpoint=checkpoint)
 
 
-def run_trainer(trainer: "PolicyTrainer", *, max_updates: int | None = None) -> None:
-    with closing(trainer):
-        trainer.compile_models()
-        trainer.train(max_updates=max_updates)
-
-
 class PolicyTrainer:
     def __init__(self, cfg, model, dataset, *, checkpoint=None):
         device = torch.device(cfg.training.device)
@@ -120,8 +114,10 @@ class PolicyTrainer:
             raise ValueError(f"{type(model).__name__} requires training.use_ema=true")
 
         self.model = model
-        obs_lr = cfg.optimizer.get("obs_lr")
-        self.freeze_obs_encoder = (cfg.optimizer.lr if obs_lr is None else obs_lr) == 0
+        optimizer_options = dict(cfg.optimizer)
+        if optimizer_options.get("obs_lr") is None:
+            optimizer_options["obs_lr"] = optimizer_options["lr"]
+        self.freeze_obs_encoder = optimizer_options["obs_lr"] == 0
         if self.freeze_obs_encoder:
             model.obs_encoder.requires_grad_(False)
         self.set_training_mode()
@@ -138,8 +134,12 @@ class PolicyTrainer:
 
         self.device = device
         self.ema_model, self.ema_updater = ema_model, ema_updater
-        self.dataset = dataset
-        self.optimizer = build_optimizer(model, **cfg.optimizer)
+        self.loader = build_train_loader(cfg, dataset)
+        self.accumulation = cfg.training.loop.gradient_accumulation_steps
+        self.updates_per_epoch = ceil(len(self.loader) / self.accumulation)
+        if cfg.training.loop.total_train_steps is None:
+            cfg.training.loop.total_train_steps = cfg.training.num_epochs * self.updates_per_epoch
+        self.optimizer = build_optimizer(model, **optimizer_options)
         self.cfg = cfg
         self.total_train_steps = cfg.training.loop.total_train_steps
         self.log_interval_steps = cfg.training.loop.log_interval_steps
@@ -162,23 +162,11 @@ class PolicyTrainer:
         self.save_interval_steps = cfg.training.save_interval_steps
 
         print_param_count(model)
-        self.logger = ExperimentLogger(cfg, resume_step=self.global_step if checkpoint is not None else None)
-        self.checkpoint_dir = self.logger.output_dir / "checkpoints"
 
     def set_training_mode(self):
         self.model.train()
         if self.freeze_obs_encoder:
             self.model.obs_encoder.eval()
-
-    def compile_models(self):
-        if self.cfg.training.use_compile:
-            mode = self.cfg.training.compile_mode
-            self.model.compile_backbone(mode=mode)
-            if self.ema_model is not None and self.model.requires_ema_for_loss:
-                self.ema_model.compile_backbone(mode=mode)
-
-    def close(self):
-        self.logger.close()
 
     def optimizer_step(self, finite_loss: torch.Tensor) -> torch.Tensor:
         grad_norm = clip_gradients(
@@ -203,7 +191,7 @@ class PolicyTrainer:
             loss, metrics = self.model(batch, log_metrics=log_metrics, ema_agent=self.ema_model)
         return loss, metrics, count
 
-    def save_checkpoint(self):
+    def save_checkpoint(self, output_dir):
         global_step = self.global_step
         checkpoint = Checkpoint(
             global_step=global_step,
@@ -215,11 +203,11 @@ class PolicyTrainer:
             rng_state=get_rng_state(self.device),
         )
         checkpoint_path = save_checkpoint(
-            self.checkpoint_dir / f"step_{global_step:08d}.pt", checkpoint, update_latest=True,
+            output_dir / "checkpoints" / f"step_{global_step:08d}.pt", checkpoint, update_latest=True,
         )
         print(f"Saved {checkpoint_path}")
 
-    def log_step(self, group_metrics, pbar, *, lr, epoch, grad_norm):
+    def log_step(self, group_metrics, logger, pbar, *, lr, epoch, grad_norm):
         metrics = {
             "train/lr": lr,
             "train/epoch": epoch,
@@ -235,7 +223,7 @@ class PolicyTrainer:
             lr=f"{metrics['train/lr']:.2e}",
             refresh=False,
         )
-        self.logger.log(metrics, step=self.global_step)
+        logger.log(metrics, step=self.global_step)
 
     def train(self, *, max_updates: int | None = None) -> None:
         if max_updates is not None:
@@ -250,37 +238,36 @@ class PolicyTrainer:
         if self.global_step >= self.total_train_steps:
             self.model.eval()
             return
-        loader = build_train_loader(self.cfg, self.dataset)
-        accumulation = self.cfg.training.loop.gradient_accumulation_steps
-        updates_per_epoch = (len(loader) + accumulation - 1) // accumulation
-        print_training_recipe(self.cfg, updates_per_epoch=updates_per_epoch)
+        if self.cfg.training.use_compile:
+            mode = self.cfg.training.compile_mode
+            self.model.compile_backbone(mode=mode)
+            if self.model.requires_ema_for_loss:
+                self.ema_model.compile_backbone(mode=mode)
+        print_training_recipe(self.cfg, updates_per_epoch=self.updates_per_epoch)
         if self.global_step:
-            print(f"Resuming at step {self.global_step}, logical epoch {self.global_step // updates_per_epoch}")
+            print(f"Resuming at step {self.global_step}, logical epoch {self.global_step // self.updates_per_epoch}")
 
         initial_step = self.global_step
-        action_group = next(
-            group for group in self.optimizer.param_groups
-            if any(name.startswith("action_decoder.") for name in group["param_names"])
-        )
         self.set_training_mode()
         self.optimizer.zero_grad(set_to_none=True)
-        with training_signals() as stop, tqdm(
-            initial=self.global_step,
-            total=self.total_train_steps,
-            desc="Steps",
-            position=0,
-            mininterval=5.0,
-            miniters=1,
-        ) as pbar:
+        resume_step = initial_step if self.resume_rng_state is not None else None
+        with (
+            closing(ExperimentLogger(self.cfg, resume_step=resume_step)) as logger,
+            training_signals() as stop,
+            tqdm(
+                initial=initial_step, total=self.total_train_steps, desc="Steps",
+                position=0, mininterval=5.0, miniters=1,
+            ) as pbar,
+        ):
             try:
                 if self.resume_rng_state is not None:
                     set_rng_state(self.resume_rng_state, self.device)
                     self.resume_rng_state = None
                 while self.global_step < stop_step:
                     epoch, groups = epoch_batch_groups(
-                        loader, self.global_step, updates_per_epoch, accumulation,
+                        self.loader, self.global_step, self.updates_per_epoch, self.accumulation,
                     )
-                    iterator = iter(loader)
+                    iterator = iter(self.loader)
                     for group_size in groups:
                         record_group = (
                             self.global_step == initial_step
@@ -291,15 +278,16 @@ class PolicyTrainer:
                             iterator, group_size, self.trainable_parameters, self.forward_microbatch,
                             device=self.device, log_metrics=record_group,
                         )
-                        lr = action_group["lr"]
+                        # All policies place action decoder groups first.
+                        lr = self.optimizer.param_groups[0]["lr"]
                         grad_norm = self.optimizer_step(finite_loss)
                         pbar.update(1)
                         if record_group:
-                            self.log_step(group_metrics, pbar, lr=lr, epoch=epoch, grad_norm=grad_norm)
+                            self.log_step(group_metrics, logger, pbar, lr=lr, epoch=epoch, grad_norm=grad_norm)
 
                         should_stop = stop.requested or self.global_step >= stop_step
                         if should_stop or self.global_step % self.save_interval_steps == 0:
-                            self.save_checkpoint()
+                            self.save_checkpoint(logger.output_dir)
                         if should_stop:
                             return
             finally:

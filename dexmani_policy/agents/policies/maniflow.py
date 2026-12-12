@@ -31,7 +31,7 @@ class ManiFlowEncoder(nn.Module):
         self.state_encoder = StateEncoder(state_dim, state_out_dim)
         self.num_points = num_points
         self.n_obs_steps = n_obs_steps
-        self.fps_random_config = fps_random_config or {}
+        self.fps_random_config = fps_random_config
 
         self.out_dim = self.pc_encoder.out_dim + self.state_encoder.out_dim
 
@@ -55,6 +55,7 @@ class ManiFlowEncoder(nn.Module):
 class ManiFlow(Policy):
     supported_action_keys = ("action", "action_ee", "action_rotvec")
     supports_rtc = True
+    requires_ema_for_loss = True
 
     def __init__(
         self, horizon: int, n_obs_steps: int, n_action_steps: int, action_dim: int,

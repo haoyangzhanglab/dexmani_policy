@@ -226,17 +226,11 @@ class GeometryAwareHandQueryObservationEncoder(nn.Module):
         geometry_hidden_dim: int = 64,
     ) -> None:
         super().__init__()
-        self.n_obs_steps = positive_int(n_obs_steps, "n_obs_steps")
-        fps_config = {
-            "use_random": True,
-            "use_random_start": True,
-            "use_shuffle_output": False,
-            **(fps_random_config or {}),
-        }
+        self.n_obs_steps = n_obs_steps
         pc_config = {"depth": 4, **(pc_encoder_config or {})}
         self.scene_encoder = PointTransformerEncoder(
             input_channels=pc_dim,
-            fps_random_config=fps_config,
+            fps_random_config=fps_random_config,
             num_points=num_points,
             **pc_config,
         )

@@ -64,11 +64,8 @@ def main(argv=None):
     options = vars(args)
     max_updates = options.pop("max_updates")
     trainer = prepare_resume(**options)
-    if trainer is None:
-        return
-    from dexmani_policy.training.trainer import run_trainer
-
-    run_trainer(trainer, max_updates=max_updates)
+    if trainer is not None:
+        trainer.train(max_updates=max_updates)
 
 
 if __name__ == "__main__":

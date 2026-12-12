@@ -9,10 +9,8 @@ DEXJOCO_RNG_NAMES = ("reset_rng", "dynamics_rng", "visual_rng")
 
 
 def numpy_json_value(value):
-    if isinstance(value, np.ndarray):
+    if isinstance(value, (np.ndarray, np.generic)):
         return value.tolist()
-    if isinstance(value, np.generic):
-        return value.item()
     raise TypeError(f"Cannot serialize {type(value).__name__} as JSON")
 
 

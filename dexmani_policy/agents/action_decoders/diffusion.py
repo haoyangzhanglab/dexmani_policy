@@ -7,7 +7,7 @@ import torch.nn.functional as F
 from diffusers.schedulers.scheduling_ddim import DDIMScheduler
 from torch import nn
 
-from dexmani_policy.common.config import positive_int, validate_ddim_steps
+from dexmani_policy.common.config import positive_int
 
 from .sampling.rtc import guided_ddim
 
@@ -24,9 +24,8 @@ class Diffusion(nn.Module):
     ) -> None:
         super().__init__()
         self.action_repeat = positive_int(action_repeat, "action_repeat")
-        self.num_inference_steps = validate_ddim_steps(
-            num_inference_steps, "num_inference_steps", num_training_steps=num_training_steps,
-        )
+        if positive_int(num_inference_steps, "num_inference_steps") == 1:
+            raise ValueError("num_inference_steps must be at least 2 for leading DDIM; 1 NFE starts at t=0")
         if type(clip_sample) is not bool:
             raise TypeError("agent.decoder.clip_sample must be a bool")
         if prediction_type not in ("epsilon", "sample", "v_prediction"):
@@ -44,6 +43,7 @@ class Diffusion(nn.Module):
             timestep_spacing="leading",
             prediction_type=prediction_type,
         )
+        self.noise_scheduler.set_timesteps(num_inference_steps)
 
     def compute_loss(
         self,
@@ -89,7 +89,6 @@ class Diffusion(nn.Module):
         self,
         cond: torch.Tensor,
         action_shape: tuple[int, ...],
-        inference_steps: int | None = None,
         *,
         generator: torch.Generator | None = None,
         rtc_prefix: torch.Tensor | None = None,
@@ -97,36 +96,19 @@ class Diffusion(nn.Module):
         history_offset: int = 0,
         rtc_guidance_cap: float = 0.0,
     ) -> torch.Tensor:
-        num_steps = self.num_inference_steps
-        if inference_steps is not None:
-            num_steps = validate_ddim_steps(
-                inference_steps, "inference_steps", num_training_steps=self.noise_scheduler.config.num_train_timesteps,
-            )
-
         # Scheduler tensors are not module buffers; restored and trained instances need the same device.
-        self.noise_scheduler.alphas_cumprod = self.noise_scheduler.alphas_cumprod.to(
-            cond.device
-        )
-        self.noise_scheduler.final_alpha_cumprod = self.noise_scheduler.final_alpha_cumprod.to(
-            cond.device
-        )
+        scheduler = self.noise_scheduler
+        scheduler.alphas_cumprod = scheduler.alphas_cumprod.to(cond.device)
+        scheduler.final_alpha_cumprod = scheduler.final_alpha_cumprod.to(cond.device)
         if rtc_prefix is not None:
             return guided_ddim(
-                self,
-                cond,
-                action_shape,
-                rtc_prefix,
-                delay=delay_steps,
-                offset=history_offset,
-                beta=rtc_guidance_cap,
-                steps=num_steps,
-                generator=generator,
+                self, cond, action_shape, rtc_prefix, delay=delay_steps, offset=history_offset,
+                beta=rtc_guidance_cap, generator=generator,
             )
-        self.noise_scheduler.set_timesteps(num_steps)
         sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
-        timesteps = self.noise_scheduler.timesteps.to(sample.device)
-        for index, timestep in enumerate(self.noise_scheduler.timesteps.tolist()):
+        timesteps = scheduler.timesteps.to(cond.device)
+        for index, timestep in enumerate(scheduler.timesteps.tolist()):
             output = self.model(x=sample, timestep=timesteps[index], context=cond)
-            sample = self.noise_scheduler.step(output, timestep, sample, generator=generator).prev_sample
+            sample = scheduler.step(output, timestep, sample, generator=generator).prev_sample
 
         return sample

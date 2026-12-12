@@ -40,7 +40,11 @@ def check_fresh_output(output_dir, *extra_files):
 def validate_config(cfg, policy_class):
     if not 0 <= cfg.training.max_grad_norm < float("inf"):
         raise ValueError("training.max_grad_norm must be finite and nonnegative")
-    for name in ("total_train_steps", "log_interval_steps", "gradient_accumulation_steps"):
+    if cfg.training.loop.total_train_steps is None:
+        positive_int(cfg.training.num_epochs, "training.num_epochs")
+    else:
+        positive_int(cfg.training.loop.total_train_steps, "training.loop.total_train_steps")
+    for name in ("log_interval_steps", "gradient_accumulation_steps"):
         positive_int(cfg.training.loop[name], f"training.loop.{name}")
     positive_int(cfg.training.save_interval_steps, "training.save_interval_steps")
 

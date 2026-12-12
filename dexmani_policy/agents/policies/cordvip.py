@@ -3,12 +3,11 @@ from __future__ import annotations
 import torch
 from torch import nn
 
-from dexmani_policy.agents.action_decoders.backbones.unet1d import ConditionalUNet1D
-from dexmani_policy.agents.action_decoders.diffusion import Diffusion
 from dexmani_policy.agents.obs_encoder.interaction.correspondence import (
     ContactCoordinationEncoder,
 )
-from dexmani_policy.agents.policies.base import Policy, module_parameter_group
+from dexmani_policy.agents.policies.base import module_parameter_group
+from dexmani_policy.agents.policies.dp import DP
 
 
 class CordViPEncoder(nn.Module):
@@ -16,10 +15,7 @@ class CordViPEncoder(nn.Module):
         super().__init__()
         self.interaction_encoder = ContactCoordinationEncoder()
         self.n_obs_steps = n_obs_steps
-
-    @property
-    def out_dim(self) -> int:
-        return self.n_obs_steps * self.interaction_encoder.out_dim
+        self.out_dim = n_obs_steps * self.interaction_encoder.out_dim
 
     def forward(self, obs):
         sequence = {
@@ -29,8 +25,8 @@ class CordViPEncoder(nn.Module):
         return torch.cat(self.interaction_encoder(sequence), dim=-1).flatten(1)
 
 
-class CordViP(Policy):
-    supports_rtc = True
+class CordViP(DP):
+    encoder_class = CordViPEncoder
     supported_action_keys = ("action",)
 
     def __init__(
@@ -40,10 +36,9 @@ class CordViP(Policy):
         if action_dim != 19:
             raise ValueError("CordViP uses XYZ and arm7+hand12 state/actions")
 
-        obs_encoder = CordViPEncoder(n_obs_steps)
-        model = ConditionalUNet1D(horizon=horizon, input_dim=action_dim, context_dim=obs_encoder.out_dim, **backbone)
-        action_decoder = Diffusion(model, **decoder)
-        super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, n_action_steps, action_dim)
+        super().__init__(
+            horizon, n_obs_steps, n_action_steps, action_dim, encoder={}, backbone=backbone, decoder=decoder,
+        )
 
     def optimizer_groups(self, lr, obs_lr, weight_decay, obs_weight_decay):
         return [

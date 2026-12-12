@@ -90,13 +90,15 @@ def generate(zarr_path, output=None, num_workers=1, *, device="cpu"):
             chunks=(CHUNK_ROWS, point_count), dtype="float32",
         )
         with ExitStack() as workers:
-            pool = None
             if num_workers > 1:
                 # Open3D's OpenMP runtime cannot safely be inherited by forked workers.
                 pool = workers.enter_context(ProcessPoolExecutor(
                     max_workers=num_workers, mp_context=get_context("spawn"),
                     initializer=torch.set_num_threads, initargs=(1,),
                 ))
+                map_frames = pool.map
+            else:
+                map_frames = map
             for start in range(0, rows, CHUNK_ROWS):
                 stop = min(start + CHUNK_ROWS, rows)
                 batch = {
@@ -106,21 +108,20 @@ def generate(zarr_path, output=None, num_workers=1, *, device="cpu"):
                 for key, values in batch.items():
                     outputs[key][start:stop] = values
                 objects, hand = batch["object_pointcloud"], batch["hand_pointcloud"]
-                normals = map(estimate_normals, objects) if pool is None else pool.map(estimate_normals, objects)
-                labels[start:stop] = batched_contact_maps(objects, np.stack(list(normals)), hand, device)
+                normals = np.stack(list(map_frames(estimate_normals, objects)))
+                labels[start:stop] = batched_contact_maps(objects, normals, hand, device)
                 print(f"Contact rows {stop}/{rows}", flush=True)
         temporary.rename(output)
     print(f"Saved {output}")
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, argument_default=argparse.SUPPRESS)
     parser.add_argument("--zarr-path", required=True)
     parser.add_argument("--output", help="Defaults to cordvip/<input name> alongside the input Zarr")
-    parser.add_argument("--num-workers", type=int, default=1)
-    parser.add_argument("--device", default="cpu", help="Point-pair computation device, e.g. cuda:0")
-    args = parser.parse_args()
-    generate(args.zarr_path, args.output, args.num_workers, device=args.device)
+    parser.add_argument("--num-workers", type=int)
+    parser.add_argument("--device", help="Point-pair computation device, e.g. cuda:0")
+    generate(**vars(parser.parse_args()))
 
 
 if __name__ == "__main__":

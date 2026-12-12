@@ -89,10 +89,13 @@ def evaluate_policy(
         skip_intermediate_observations=skip_intermediate_observations,
         env_rebuild_interval=env_rebuild_interval,
     )
+    if runner.skip_intermediate_observations and video:
+        raise ValueError("--skip-intermediate-observations requires video=False")
     protocol = {
         "simulator": runner.simulator, "task_name": runner.task_name, "action_key": cfg["action_key"],
         "control_dt_s": runner.control_dt_s, "inference_steps": cfg["agent"]["decoder"]["num_inference_steps"],
         "action_steps": runner.action_steps,
+        "skip_intermediate_observations": runner.skip_intermediate_observations,
         "deterministic_cudnn": deterministic_cudnn,
         "env_kwargs": runner.env_kwargs,
     }
@@ -106,8 +109,7 @@ def evaluate_policy(
     if isinstance(runner, SimRunner):
         if runner.env_kwargs["render_mode"] == "human" and not os.environ.get("DISPLAY"):
             raise RuntimeError("Viewer requires an X11/XWayland DISPLAY")
-        protocol.update(env_rebuild_interval=runner.env_rebuild_interval,
-                        skip_intermediate_observations=runner.skip_intermediate_observations)
+        protocol["env_rebuild_interval"] = runner.env_rebuild_interval
     else:
         protocol["train_group"] = cfg["train_group"]
         protocol["blend_actions"] = blend_actions

@@ -32,20 +32,13 @@ def prefix_correction(denoised, sample, prefix, weights, offset, clip_range=None
 
 @torch.inference_mode(False)
 @torch.no_grad()
-def guided_ddim(
-    decoder, cond, action_shape, prefix, *, delay, offset, beta, steps, generator=None
-):
+def guided_ddim(decoder, cond, action_shape, prefix, *, delay, offset, beta, generator=None):
     scheduler = decoder.noise_scheduler
     clip_range = scheduler.config.clip_sample_range if scheduler.config.clip_sample else None
-    scheduler.set_timesteps(steps)
-    alpha_bar = scheduler.alphas_cumprod[scheduler.timesteps]
     timesteps = scheduler.timesteps.to(cond.device)
-    previous = scheduler.timesteps - scheduler.config.num_train_timesteps // steps
-    alpha_bar_previous = torch.where(
-        previous.to(cond.device) >= 0,
-        scheduler.alphas_cumprod[previous.clamp(min=0)],
-        scheduler.final_alpha_cumprod,
-    )
+    alpha_bar = scheduler.alphas_cumprod[timesteps]
+    # Leading DDIM visits the previous noise level at the next entry of the grid.
+    alpha_bar_previous = torch.cat((alpha_bar[1:], scheduler.final_alpha_cumprod.view(1)))
     # Keep schedule coefficients in FP32; BF16 can round alpha_bar to one.
     alpha, sigma = alpha_bar.sqrt(), (1 - alpha_bar).sqrt()
     guidance = alpha_bar_previous.sqrt() * sigma - alpha * (1 - alpha_bar_previous).sqrt()

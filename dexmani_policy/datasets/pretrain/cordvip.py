@@ -13,9 +13,10 @@ from dexmani_policy.datasets.split import format_split_summary, split_episodes
 
 class CordViPPretrainDataset(Dataset):
     sensor_modalities = ("hand_pointcloud", "object_pointcloud", "joint_state")
+    has_random_augmentation = False
 
-    def __init__(self, zarr_path, *, contact_loss_weight, seed=42, val_episodes=0,
-                 max_train_episodes=None, obs_horizon=4, pad_before=None, pad_after=0) -> None:
+    def __init__(self, zarr_path, *, contact_loss_weight, obs_horizon, seed=42, val_episodes=0,
+                 max_train_episodes=None) -> None:
         self.consumed_fields: dict[str, slice | None] = {
             "hand_pointcloud": slice(0, 3), "object_pointcloud": slice(0, 3), "joint_state": None,
         }
@@ -23,8 +24,6 @@ class CordViPPretrainDataset(Dataset):
             self.consumed_fields["contact_map"] = None
         store = self.episode_store = EpisodeStore(zarr_path, keys=self.consumed_fields, pc_dim=3)
         self.obs_horizon = obs_horizon
-        self.pad_before = obs_horizon - 1 if pad_before is None else pad_before
-        self.pad_after = pad_after
         if contact_loss_weight > 0:
             contact_map = store["contact_map"]
             if contact_map.shape != store["object_pointcloud"].shape[:2]:
@@ -40,9 +39,8 @@ class CordViPPretrainDataset(Dataset):
 
     def build_sampler(self, mask: np.ndarray) -> SequenceSampler:
         return SequenceSampler(
-            self.episode_store, self.obs_horizon, self.pad_before, self.pad_after,
-            episode_mask=mask,
-            fields=self.consumed_fields,
+            self.episode_store, self.obs_horizon, pad_before=self.obs_horizon - 1,
+            episode_mask=mask, fields=self.consumed_fields,
         )
 
     def __len__(self) -> int:
@@ -53,10 +51,9 @@ class CordViPPretrainDataset(Dataset):
 
     def __getitems__(self, indices: list[int]):
         batch = []
-        samples, field_rows = self.sampler.sample_batch(indices)
-        for index, sample in enumerate(samples):
+        samples, frame_rows = self.sampler.sample_batch(indices)
+        for sample, rows in zip(samples, frame_rows):
             obs = {key: torch.as_tensor(sample[key]) for key in self.sensor_modalities}
-            rows = field_rows["joint_state"][index]
             item: dict[str, torch.Tensor | dict[str, torch.Tensor]] = {
                 "obs": obs, "joint_history_mask": torch.from_numpy(rows < rows[-1]),
             }
@@ -70,11 +67,6 @@ class CordViPPretrainDataset(Dataset):
         return (
             f"{store.path}: {format_split_summary(store, self.train_mask, self.val_mask)}; "
             f"train windows={len(self):,}"
-        )
-
-    def iter_normalization_data(self, key: str):
-        return self.episode_store.iter_validated_chunks(
-            key, columns=self.consumed_fields[key], episode_mask=self.train_mask,
         )
 
     def get_validation_dataset(self) -> CordViPPretrainDataset | None:

@@ -130,14 +130,26 @@ class DiTXBlock(nn.Module):
         return x
 
 
-def run_ditx_blocks(blocks, x, modulations, memory, context_kv):
-    for index, (block, modulation) in enumerate(zip(blocks, modulations.unbind(1))):
-        kv = block.cross_attn.prepare_kv(memory) if context_kv is None else context_kv[index]
-        x = block(x, modulation, kv)
-    return x
+class DiTXBackbone(nn.Module):
+    """Share observation conditioning across single-time and consistency flows."""
+
+    def embed_context(self, context):
+        tokens = self.context_embedder(context)
+        return add_temporal_embedding(tokens, self.context_frame_pos_embed.to(tokens.dtype))
+
+    def prepare_context_kv(self, context):
+        memory = self.embed_context(context)
+        return tuple(block.cross_attn.prepare_kv(memory) for block in self.ditx_blocks)
+
+    def forward_blocks(self, x, modulations, context, context_kv):
+        memory = self.embed_context(context) if context_kv is None else None
+        for index, (block, modulation) in enumerate(zip(self.ditx_blocks, modulations.unbind(1))):
+            kv = block.cross_attn.prepare_kv(memory) if context_kv is None else context_kv[index]
+            x = block(x, modulation, kv)
+        return x
 
 
-class DiTX(nn.Module):
+class DiTX(DiTXBackbone):
     def __init__(
         self,
         horizon: int,
@@ -188,8 +200,7 @@ class DiTX(nn.Module):
                 module.apply(initialize_linear)
         for block in self.ditx_blocks:
             nn.init.xavier_uniform_(block.self_attn.in_proj_weight)
-            if block.self_attn.in_proj_bias is not None:
-                nn.init.zeros_(block.self_attn.in_proj_bias)
+            nn.init.zeros_(block.self_attn.in_proj_bias)
         nn.init.zeros_(self.adaln_modulation.projection.weight)
 
         if self.action_io is None:
@@ -202,18 +213,6 @@ class DiTX(nn.Module):
                 nn.init.normal_(layer.weight, std=WEIGHT_INIT_STD)
         if self.action_io is None:
             nn.init.zeros_(self.final_layer.ffn_final.fc2.weight)
-
-    def embed_context(self, context):
-        tokens = self.context_embedder(context)
-        return add_temporal_embedding(tokens, self.context_frame_pos_embed.to(tokens.dtype))
-
-    def prepare_context_kv(self, context):
-        memory = self.embed_context(context)
-        return tuple(block.cross_attn.prepare_kv(memory) for block in self.ditx_blocks)
-
-    def forward_blocks(self, x, modulations, context, context_kv):
-        memory = self.embed_context(context) if context_kv is None else None
-        return run_ditx_blocks(self.ditx_blocks, x, modulations, memory, context_kv)
 
     def forward(
         self, x: torch.Tensor, timestep, context: torch.Tensor, *, context_kv=None, action_repeat=1,
@@ -233,7 +232,7 @@ class DiTX(nn.Module):
         return self.action_io.decode_velocity(x)
 
 
-class ConsistencyDiTX(nn.Module):
+class ConsistencyDiTX(DiTXBackbone):
     def __init__(
         self,
         horizon: int,
@@ -264,17 +263,15 @@ class ConsistencyDiTX(nn.Module):
         self.adaln_modulation = AdaLNModulation(hidden_dim, n_layers)
 
         self.ditx_blocks = nn.ModuleList(
-            [
-                DiTXBlock(
-                    hidden_size=hidden_dim,
-                    num_heads=n_head,
-                    mlp_ratio=mlp_ratio,
-                    p_drop_attn=p_drop_attn,
-                    qkv_bias=qkv_bias,
-                    qk_norm=qk_norm,
-                )
-                for _ in range(n_layers)
-            ]
+            DiTXBlock(
+                hidden_size=hidden_dim,
+                num_heads=n_head,
+                mlp_ratio=mlp_ratio,
+                p_drop_attn=p_drop_attn,
+                qkv_bias=qkv_bias,
+                qk_norm=qk_norm,
+            )
+            for _ in range(n_layers)
         )
         self.final_layer = DiTXOutput(hidden_dim, action_dim)
 
@@ -283,11 +280,8 @@ class ConsistencyDiTX(nn.Module):
     def initialize_weights(self):
         for block in self.ditx_blocks:
             nn.init.xavier_uniform_(block.self_attn.in_proj_weight)
-            if block.self_attn.in_proj_bias is not None:
-                nn.init.zeros_(block.self_attn.in_proj_bias)
+            nn.init.zeros_(block.self_attn.in_proj_bias)
             nn.init.xavier_uniform_(block.self_attn.out_proj.weight)
-            if block.self_attn.out_proj.bias is not None:
-                nn.init.zeros_(block.self_attn.out_proj.bias)
 
         self.apply(initialize_linear)
 
@@ -308,14 +302,6 @@ class ConsistencyDiTX(nn.Module):
 
         nn.init.zeros_(self.final_layer.ffn_final.fc2.weight)
 
-    def embed_context(self, context):
-        tokens = self.context_embedder(context)
-        return add_temporal_embedding(tokens, self.context_frame_pos_embed.to(tokens.dtype))
-
-    def prepare_context_kv(self, context):
-        context_c = self.embed_context(context)
-        return tuple(block.cross_attn.prepare_kv(context_c) for block in self.ditx_blocks)
-
     def forward(self, x, timestep, target_t, context, *, context_kv=None):
         x = self.input_embedder(x)
         x = x + self.input_pos_embed.to(dtype=x.dtype)
@@ -330,7 +316,6 @@ class ConsistencyDiTX(nn.Module):
             torch.cat([timestep_embed, target_t_embed], dim=-1)
         )
 
-        memory = self.embed_context(context) if context_kv is None else None
         modulations = self.adaln_modulation(time_c)
-        x = run_ditx_blocks(self.ditx_blocks, x, modulations, memory, context_kv)
+        x = self.forward_blocks(x, modulations, context, context_kv)
         return self.final_layer(x)

@@ -9,14 +9,13 @@ from math import isfinite
 from shutil import copyfile
 from typing import cast
 
-import numpy as np
 import torch
 from omegaconf import OmegaConf, open_dict
 from torch import Tensor
 from torch.utils.data import BatchSampler, DataLoader, Dataset, RandomSampler
 
-from dexmani_policy.agents.hand_prior.codebook import codebook_distances
-from dexmani_policy.agents.hand_prior.vqvae import HandVQVAE
+from dexmani_policy.agents.action_repr.codebook import codebook_distances
+from dexmani_policy.agents.action_repr.vqvae import HandVQVAE
 from dexmani_policy.common.config import arm_hand_dims, positive_int
 from dexmani_policy.common.io_util import atomic_path
 from dexmani_policy.common.normalizer import LinearNormalizer
@@ -32,7 +31,7 @@ from dexmani_policy.training.config import (
 from dexmani_policy.training.data import record_dataset_path
 from dexmani_policy.training.logging import to_log_scalars
 from dexmani_policy.training.optimization import build_scheduler, clip_gradients
-from dexmani_policy.training.pretrain.hand_prior.codebook import (
+from dexmani_policy.training.pretrain.action_repr.codebook import (
     XHAND_EXPORT,
     build_hand_prototypes,
     export_codebook,
@@ -46,19 +45,6 @@ logger = logging.getLogger(__name__)
 def codebook_chunk_size(num_codes: int) -> int:
     """Budget 16 MiB for an FP32 distance matrix, always allowing at least one row."""
     return min(4096, max(1, (16 * 1024 * 1024) // (num_codes * 4)))
-
-
-def load_hand_array(store, episode_mask, action_key):
-    """Read each selected hand target once, independently of policy windows."""
-    _, action_dim = store[action_key].shape
-    arm_dim, hand_dim = arm_hand_dims(action_dim)
-    count = np.diff(np.r_[0, store.episode_ends])[episode_mask].sum()
-    values = np.empty((count, hand_dim), dtype=np.float32)
-    cursor = 0
-    for chunk in store.iter_validated_chunks(action_key, columns=slice(arm_dim, None), episode_mask=episode_mask):
-        values[cursor:cursor + len(chunk)] = chunk
-        cursor += len(chunk)
-    return values
 
 
 def load_hand_splits(cfg) -> tuple[Tensor, Tensor | None]:
@@ -76,8 +62,9 @@ def load_hand_splits(cfg) -> tuple[Tensor, Tensor | None]:
             "val_source_episodes": sorted(buffer.source_groups(val)),
         }
 
-    train_hand = torch.from_numpy(load_hand_array(buffer, train, cfg.action_key))
-    val_hand = torch.from_numpy(load_hand_array(buffer, val, cfg.action_key)) if val.any() else None
+    arm_dim, _ = arm_hand_dims(buffer[cfg.action_key].shape[-1])
+    train_hand = torch.from_numpy(buffer.read_action_frames(cfg.action_key, train, start_dim=arm_dim))
+    val_hand = torch.from_numpy(buffer.read_action_frames(cfg.action_key, val, start_dim=arm_dim)) if val.any() else None
     logger.info(
         "VQ %s; train frames=%d", format_split_summary(buffer, train, val), len(train_hand),
     )
@@ -113,8 +100,8 @@ def train(cfg):
     recipe = cfg.vq_vae
     for name in ("num_epochs", "batch_size", "save_epochs"):
         positive_int(recipe[name], name)
-    if not 0 <= recipe.max_grad_norm < float("inf") or recipe.warmup_steps < 0:
-        raise ValueError("max_grad_norm and warmup_steps must be finite/nonnegative")
+    if not 0 <= recipe.max_grad_norm < float("inf"):
+        raise ValueError("max_grad_norm must be finite and nonnegative")
     export = validate_codebook_export(recipe.codebook_export)
     selecting = export == XHAND_EXPORT
     if selecting and not cfg.dataset.val_episodes:
@@ -144,17 +131,18 @@ def train(cfg):
     )
     if val_targets is not None and not selecting:
         val_targets = hand_affine.normalize(val_targets)
-    vqvae = HandVQVAE(
-        hand_dim=train_hand.shape[1],
-        latent_dim=recipe.latent_dim,
-        hidden_dim=recipe.hidden_dim,
-        num_groups=recipe.num_groups,
-        codebook_size=recipe.codebook_size,
-        num_layers=recipe.num_layers,
-        loss_weight=recipe.loss_weight,
-        vq_decay=recipe.vq_decay,
-        threshold_ema_dead_code=recipe.threshold_ema_dead_code,
-    ).to(device)
+    model_config = {
+        "hand_dim": train_hand.shape[1],
+        "latent_dim": recipe.latent_dim,
+        "hidden_dim": recipe.hidden_dim,
+        "num_groups": recipe.num_groups,
+        "codebook_size": recipe.codebook_size,
+        "num_layers": recipe.num_layers,
+        "loss_weight": list(recipe.loss_weight),
+        "vq_decay": recipe.vq_decay,
+        "threshold_ema_dead_code": recipe.threshold_ema_dead_code,
+    }
+    vqvae = HandVQVAE(**model_config).to(device)
 
     parameters = list(vqvae.parameters())
     optimizer = torch.optim.AdamW(
@@ -237,7 +225,7 @@ def train(cfg):
                 "epoch": int(epoch),
                 "model_state_dict": vqvae.state_dict(),
                 "normalizer_state_dict": normalizer.state_dict(),
-                "model_config": vqvae.model_config,
+                "model_config": model_config,
                 "codebook_export": export,
                 "hand_bounds": hand_bounds.cpu(),
                 "task_name": cfg.task_name,
@@ -261,7 +249,10 @@ def train(cfg):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", default="pretrain/hand_prior/vqvae", help="Config name or relative path under dexmani_policy/configs")
+    parser.add_argument(
+        "--config", default="pretrain/action_repr/vqvae",
+        help="Config name or relative path under dexmani_policy/configs",
+    )
     parser.add_argument("overrides", nargs="*", help="Hydra overrides, e.g. vq_vae.device=cpu")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")

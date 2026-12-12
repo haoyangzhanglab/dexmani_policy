@@ -49,10 +49,6 @@ class ResNetEncoder(nn.Module):
     ):
         super().__init__()
         norm_layers = {"batch_norm": nn.BatchNorm2d, "frozen_bn": FrozenBatchNorm2d, "group_norm": build_group_norm}
-        if norm_mode not in norm_layers:
-            raise ValueError(
-                f"Unsupported norm_mode: {norm_mode!r}; expected batch_norm, frozen_bn, or group_norm"
-            )
         self.tune_mode = tune_mode
         self.model_name = model_name
         self.norm_mode = norm_mode

@@ -19,8 +19,6 @@ IMAGE_DEFAULTS = {
 
 def resolve_rgb_config(name: str, config: dict | None = None) -> dict:
     config = dict(config or {})
-    if name != "resnet" and config.get("spatial_softmax_keypoints") is None:
-        config.pop("spatial_softmax_keypoints", None)
     if name == "dinov3":
         config["architecture"] = {
             "model_name": "vit_small_patch16_dinov3", **(config.get("architecture") or {}),
@@ -37,27 +35,29 @@ def resolve_rgb_config(name: str, config: dict | None = None) -> dict:
         if config.get(key) is None:
             config[key] = default
     size = config["image_size"]
-    config["image_size"] = (size, size) if isinstance(size, int) else tuple(size)
+    height, width = (size, size) if isinstance(size, int) else size
+    config["image_size"] = (int(height), int(width))
     config["interpolation"] = config["interpolation"].lower()
     return config
 
 
 @overload
 def build_rgb_encoder(
-    name: Literal["resnet"], config: dict | None = None,
+    name: Literal["resnet"], config: dict,
 ) -> tuple[ResNetEncoder, ImageProcessor]: ...
 
 
 @overload
 def build_rgb_encoder(
-    name: Literal["dino", "dinov3", "siglip"], config: dict | None = None,
+    name: Literal["dino", "dinov3", "siglip"], config: dict,
 ) -> tuple[ViTEncoder, ImageProcessor]: ...
 
 
 def build_rgb_encoder(
-    name: Literal["resnet", "dino", "dinov3", "siglip"], config: dict | None = None
+    name: Literal["resnet", "dino", "dinov3", "siglip"], config: dict,
 ) -> tuple[ResNetEncoder | ViTEncoder, ImageProcessor]:
-    encoder_config = resolve_rgb_config(name, config)
+    """Build from the resolved training or checkpoint configuration."""
+    encoder_config = dict(config)
     processor = ImageProcessor(**{key: encoder_config.pop(key) for key in IMAGE_DEFAULTS})
 
     if name == "resnet":

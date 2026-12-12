@@ -13,7 +13,6 @@ from dexmani_policy.common.config import (
 )
 from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
-from dexmani_policy.datasets.demonstration import DemonstrationDataset
 
 
 def record_dataset_path(cfg, store):
@@ -34,11 +33,14 @@ def fit_observation_normalizer(
         field.validate(key)
     for key in dataset.sensor_modalities:
         if key in normalizer.fields and key not in affines:
-            normalizer.fit_field(key, dataset.iter_normalization_data(key), mode=modes[key])
+            chunks = dataset.episode_store.iter_validated_chunks(
+                key, columns=dataset.consumed_fields[key], episode_mask=dataset.train_mask,
+            )
+            normalizer.fit_field(key, chunks, mode=modes[key])
 
 
 def fit_action_normalizer(dataset, normalizer: LinearNormalizer, *, mode: str, center_rotvec: bool) -> None:
-    chunks = dataset.iter_normalization_data("action")
+    chunks = dataset.episode_store.iter_validated_chunks(dataset.action_key, episode_mask=dataset.train_mask)
     if center_rotvec:
         chunks = (rebase_eef_rotvec(torch.as_tensor(values)) for values in chunks)
     normalizer.fit_field("action", chunks, mode=mode)
@@ -53,7 +55,7 @@ def build_dataset(cfg):
     dataset_kwargs = {"pc_dim": encoder.pc_dim} if "pc_dim" in encoder else {}
     dataset = hydra.utils.instantiate(
         cfg.dataset, zarr_path=cfg.zarr_path, action_key=cfg.action_key, horizon=cfg.horizon,
-        obs_horizon=cfg.n_obs_steps, pad_before=cfg.n_obs_steps - 1, pad_after=cfg.n_action_steps - 1,
+        obs_horizon=cfg.n_obs_steps, n_action_steps=cfg.n_action_steps,
         _convert_="all", **dataset_kwargs,
     )
     buffer = dataset.episode_store
@@ -74,26 +76,31 @@ def build_dataset(cfg):
     dims["action"] = buffer[dataset.action_key].shape[-1]
     widths = [(cfg.agent, "action_dim", "action")]
     if "state_dim" in encoder:
-        widths.append((encoder, "state_dim", encoder.get("state_key", "joint_state")))
+        widths.append((encoder, "state_dim", encoder.state_key))
     for component, setting, field in widths:
         if component[setting] is not None and component[setting] != dims[field]:
             raise ValueError(f"{setting}={component[setting]} does not match dataset {field} width {dims[field]}")
         component[setting] = dims[field]
-    print(f"[Dataset] {dataset.training_summary()}")
     return dataset, dims, dt
 
 
-def training_windows(dataset):
-    store = dataset.episode_store
-    sources = store.episode_groups
+def episode_sources(store):
     if store.attrs.get("format") != "dexmani.real.canonical" and "episode_seeds" in store.meta:
-        sources = store.meta["episode_seeds"][:].tolist()
-    starts = dataset.sampler.episode_starts
+        return store.meta["episode_seeds"][:].tolist()
+    return store.episode_groups
+
+
+def training_windows(dataset, *, checkpoint):
+    store = dataset.episode_store
+    sources = episode_sources(store)
     episodes = [
-        [sources[i], int(starts[i]), int(store.episode_ends[i])]
+        [sources[i], int(store.episode_starts[i]), int(store.episode_ends[i])]
         for i in np.flatnonzero(dataset.train_mask)
     ]
-    return {"episodes": episodes, "num_windows": len(dataset)}
+    windows = {"episodes": episodes, "num_windows": len(dataset)}
+    if checkpoint is not None and windows != checkpoint.effective_config["training_windows"]:
+        raise ValueError("Resume training windows differ in source order, episode boundaries or window count")
+    return windows
 
 
 class EpochWindowSampler(Sampler[int | tuple[int, int]]):
@@ -133,12 +140,12 @@ def build_train_loader(cfg, dataset):
         options["persistent_workers"] = False
         options.pop("prefetch_factor", None)
     sampler = EpochWindowSampler(
-        len(dataset), seed=cfg.training.seed, shuffle=options.pop("shuffle", False),
-        seeded_indices=isinstance(dataset, DemonstrationDataset) and dataset.has_random_augmentation,
+        len(dataset), seed=cfg.training.seed, shuffle=options.pop("shuffle"),
+        seeded_indices=dataset.has_random_augmentation,
     )
     # Creating an iterator draws a worker base seed, even with num_workers=0.
-    options.setdefault("generator", torch.Generator().manual_seed(cfg.training.seed))
-    loader = DataLoader(dataset, sampler=sampler, **options)
+    generator = torch.Generator().manual_seed(cfg.training.seed)
+    loader = DataLoader(dataset, sampler=sampler, generator=generator, **options)
     if len(loader) == 0:
         raise ValueError(
             "Training DataLoader is empty; check dataset length, batch_size and drop_last"

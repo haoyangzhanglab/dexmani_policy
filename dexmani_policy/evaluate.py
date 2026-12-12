@@ -30,7 +30,7 @@ def main(argv=None):
     parser.add_argument("--video", action="store_true", help="Save episode videos")
     parser.add_argument("--save-replay", action="store_true", help="Save controls and reset state for replay")
     parser.add_argument("--skip-intermediate-observations", action=argparse.BooleanOptionalAction,
-                        help="Only read frames used for inference (DexManiSim, without video)")
+                        help="Only read frames used for inference (without video)")
     parser.add_argument("--env-rebuild-interval", type=int,
                         help="Build a fresh DexManiSim environment every N episodes (0 disables periodic rebuilds)")
     evaluate_policy(**vars(parser.parse_args(argv)))

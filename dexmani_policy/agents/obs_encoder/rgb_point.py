@@ -8,7 +8,11 @@ import torch
 from torch import nn
 
 from .pointcloud.camera_projection import project_to_image
-from .pointcloud.point_transformer import LocalPatchEncoder, SpatialContextEncoder
+from .pointcloud.point_transformer import (
+    LocalPatchEncoder,
+    SpatialContextEncoder,
+    split_point_config,
+)
 from .pointcloud.rgb_patch_fusion import RGBPatchFusion
 from .proprio import StateEncoder
 from .rgb.build import build_rgb_encoder
@@ -25,7 +29,8 @@ class RGBPointObservationEncoder(nn.Module):
         n_obs_steps: int = 2,
         pc_encoder_config: dict | None = None,
         fps_random_config: dict | None = None,
-        rgb_backbone_config: dict | None = None,
+        *,
+        rgb_backbone_config: dict,
         rgb_backbone_name: Literal["dino", "dinov3", "siglip"] = "dino",
         state_key: str = "joint_state",
     ) -> None:
@@ -35,19 +40,9 @@ class RGBPointObservationEncoder(nn.Module):
         self.n_obs_steps = n_obs_steps
         self.state_key = state_key
 
-        patch_config = dict(pc_encoder_config or {})
-        spatial_config = {
-            key: patch_config.pop(key)
-            for key in ("depth", "num_heads", "mlp_ratio", "rope_scale", "rope_base")
-            if key in patch_config
-        }
-        fps_config = {
-            "use_random": True, "use_random_start": True,
-            "use_shuffle_output": False,
-            **(fps_random_config or {}),
-        }
+        patch_config, spatial_config = split_point_config(pc_encoder_config or {})
         self.patch_encoder = LocalPatchEncoder(
-            input_channels=pc_dim, fps_random_config=fps_config, num_points=num_points, **patch_config,
+            input_channels=pc_dim, fps_random_config=fps_random_config, num_points=num_points, **patch_config,
         )
         self.rgb_encoder, self.image_processor = build_rgb_encoder(
             rgb_backbone_name, rgb_backbone_config,

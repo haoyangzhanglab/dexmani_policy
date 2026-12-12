@@ -185,11 +185,8 @@ class OfficialSATBackbone(nn.Module):
             bound = math.sqrt(6 / (kv.in_features + 3 * block.attn.heads * block.attn.dim_head))
             nn.init.uniform_(kv.weight, -bound, bound)
             nn.init.zeros_(block.adaLN_modulation[-1].weight)
-            nn.init.zeros_(block.adaLN_modulation[-1].bias)
         nn.init.zeros_(self.final_layer.adaLN_modulation[-1].weight)
-        nn.init.zeros_(self.final_layer.adaLN_modulation[-1].bias)
         nn.init.zeros_(self.final_layer.linear.weight)
-        nn.init.zeros_(self.final_layer.linear.bias)
 
     def tokenize_actions(self, x: torch.Tensor) -> torch.Tensor:
         trajectories = self.x_embedder(x.transpose(1, 2))

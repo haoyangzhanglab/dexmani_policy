@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import closing
-from math import inf
+from math import ceil, inf
 from pathlib import Path
 from typing import Any, cast
 
@@ -34,7 +34,11 @@ from dexmani_policy.common.pytorch_util import (
     set_rng_state,
     set_seed,
 )
-from dexmani_policy.training.config import check_fresh_output, load_config
+from dexmani_policy.training.config import (
+    check_fresh_output,
+    load_config,
+    normalize_output_dir,
+)
 from dexmani_policy.training.data import (
     build_train_loader,
     dataset_observation_processing,
@@ -46,6 +50,7 @@ from dexmani_policy.training.data import (
 from dexmani_policy.training.logging import (
     ExperimentLogger,
     accumulate_metrics,
+    print_training_recipe,
     to_log_scalars,
 )
 from dexmani_policy.training.optimization import (
@@ -73,8 +78,7 @@ class PointContactHead(nn.Module):
 
 class CordViPPretrainModel(nn.Module):
     def __init__(
-        self, normalization, n_obs_steps=4,
-        contact_loss_weight=1.0, arm_loss_weight=1.0, hand_loss_weight=1.0,
+        self, normalization, *, n_obs_steps, contact_loss_weight, arm_loss_weight, hand_loss_weight,
     ):
         super().__init__()
         weights = (contact_loss_weight, arm_loss_weight, hand_loss_weight)
@@ -198,7 +202,6 @@ def train(cfg: DictConfig, *, checkpoint: Checkpoint | None = None, max_updates:
     if max_updates is not None:
         positive_int(max_updates, "max_updates")
     log_interval = positive_int(cfg.training.loop.log_interval_steps, "training.loop.log_interval_steps")
-    num_epochs = positive_int(cfg.training.num_epochs, "training.num_epochs")
     save_every = positive_int(cfg.training.save_every_epochs, "training.save_every_epochs")
     accumulation = positive_int(
         cfg.training.loop.gradient_accumulation_steps, "training.loop.gradient_accumulation_steps",
@@ -215,9 +218,6 @@ def train(cfg: DictConfig, *, checkpoint: Checkpoint | None = None, max_updates:
         "train_source_episodes": sorted(dataset.episode_store.source_groups(dataset.train_mask)),
         "val_source_episodes": sorted(dataset.episode_store.source_groups(dataset.val_mask)),
     }
-    windows = training_windows(dataset)
-    if checkpoint is not None and windows != checkpoint.effective_config["training_windows"]:
-        raise ValueError("CordViP resume training windows differ in source order, episode boundaries or window count")
     if checkpoint is not None and training_data != checkpoint.effective_config["training_data"]:
         raise ValueError("CordViP pretraining source episodes changed on resume")
     if checkpoint is not None and data_processing != checkpoint.effective_config["data_processing"]:
@@ -225,28 +225,27 @@ def train(cfg: DictConfig, *, checkpoint: Checkpoint | None = None, max_updates:
     with open_dict(cfg):
         cfg.data_processing = data_processing
         cfg.training_data = training_data
-        cfg.training_windows = windows
+        cfg.training_windows = training_windows(dataset, checkpoint=checkpoint)
     print(f"[Dataset] {dataset.training_summary()}")
     validation = dataset.get_validation_dataset()
     if validation is not None:
         positive_int(cfg.training.val_every_epochs, "training.val_every_epochs")
         print(f"[Dataset] val windows={len(validation):,}")
     loader = build_train_loader(cfg, dataset)
-    batches_per_epoch = len(loader)
+    updates_per_epoch = ceil(len(loader) / accumulation)
     model = CordViPPretrainModel(cfg.normalization, n_obs_steps=dataset.obs_horizon, **cfg.model)
-    updates_per_epoch = (batches_per_epoch + accumulation - 1) // accumulation
     if checkpoint is not None:
         model.load_state_dict(checkpoint.model_state, strict=True)
         model.normalizer.validate()
     else:
+        num_epochs = positive_int(cfg.training.num_epochs, "training.num_epochs")
         with open_dict(cfg.training.loop):
             cfg.training.loop.total_train_steps = num_epochs * updates_per_epoch
         fit_observation_normalizer(dataset, model.normalizer, cfg.normalization)
     model.to(device=device, dtype=torch.float32)
     names, parameters = zip(*((name, p) for name, p in model.named_parameters() if p.requires_grad))
     optimizer_options = dict(cfg.optimizer)
-    if "betas" in optimizer_options:
-        optimizer_options["betas"] = tuple(optimizer_options["betas"])
+    optimizer_options["betas"] = tuple(optimizer_options["betas"])
     optimizer = torch.optim.AdamW(
         [{"params": parameters, "param_names": list(names)}], **optimizer_options,
     )
@@ -268,8 +267,7 @@ def train(cfg: DictConfig, *, checkpoint: Checkpoint | None = None, max_updates:
         return loss, metrics, count
 
     with closing(ExperimentLogger(cfg, resume_step=resume_step)) as logger:
-        print(f"[{type(model).__name__}] samples={len(dataset)}, batches_per_epoch={batches_per_epoch}, "
-              f"batch={cfg.dataloader.batch_size}, accumulation={accumulation}, total_updates={total}")
+        print_training_recipe(cfg, updates_per_epoch=updates_per_epoch)
         with training_signals() as stop:
             initial_step = step
             if resume_rng_state is not None:
@@ -354,12 +352,12 @@ def main(argv=None):
         directory = Path(args.resume_from).expanduser().resolve()
         checkpoint = load_checkpoint(directory / "checkpoints/latest.pt")
         cfg = OmegaConf.create(checkpoint.effective_config)
+        cfg.workspace.output_dir = str(directory)
         if args.zarr_path is not None:
             cfg.zarr_path = args.zarr_path
     else:
         cfg = load_config(args.config or "pretrain/obs/cordvip", args.overrides)
-        directory = Path(cfg.workspace.output_dir).expanduser().resolve()
-    cfg.workspace.output_dir = str(directory)
+        normalize_output_dir(cfg)
     if args.no_wandb:
         with open_dict(cfg):
             cfg.workspace.wandb_enabled = False

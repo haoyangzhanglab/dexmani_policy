@@ -90,15 +90,14 @@ class PolicyRuntime:
         import torch
 
         info = self.info
-        if rtc_prefix is not None or type(delay_steps) is not int or delay_steps or rtc_guidance_cap:
-            if not info.supports_rtc:
-                raise NotImplementedError(f"{type(self.agent).__name__} does not support RTC")
-            if type(delay_steps) is not int or delay_steps < 0:
-                raise ValueError("delay_steps must be a nonnegative integer")
-            if not math.isfinite(rtc_guidance_cap) or rtc_guidance_cap < 0:
-                raise ValueError("RTC guidance cap must be finite and nonnegative")
-            if rtc_prefix is None and delay_steps:
-                raise ValueError("delay_steps must be zero without an RTC prefix")
+        if type(delay_steps) is not int or delay_steps < 0:
+            raise ValueError("delay_steps must be a nonnegative integer")
+        if not math.isfinite(rtc_guidance_cap) or rtc_guidance_cap < 0:
+            raise ValueError("RTC guidance cap must be finite and nonnegative")
+        if not info.supports_rtc and (rtc_prefix is not None or delay_steps or rtc_guidance_cap):
+            raise NotImplementedError(f"{type(self.agent).__name__} does not support RTC")
+        if rtc_prefix is None and delay_steps:
+            raise ValueError("delay_steps must be zero without an RTC prefix")
         if rtc_prefix is not None:
             prefix = np.asarray(rtc_prefix)
             if prefix.ndim != 2 or prefix.shape[1] != info.control_action_dim or prefix.dtype.kind not in "fiu":
@@ -171,11 +170,11 @@ def prepare_observations(observation, *, observation_dims, n_obs_steps, rgb_prep
     return {name: tensor.unsqueeze(0).to(device) for name, tensor in tensors.items()}
 
 
-def predict_actions(agent, observation, *, observation_dims, rgb_preprocessing, generator=None, **kwargs):
+def predict_actions(agent, observation, *, observation_dims, rgb_preprocessing, generator, **kwargs):
     """返回由策略解码并反归一化的完整未来动作窗口。"""
     import torch
 
-    device = next(agent.parameters()).device
+    device = generator.device
     observations = prepare_observations(
         observation, observation_dims=observation_dims, device=device,
         n_obs_steps=agent.n_obs_steps, rgb_preprocessing=rgb_preprocessing,

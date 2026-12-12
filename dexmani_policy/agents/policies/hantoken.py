@@ -5,6 +5,7 @@ from dexmani_policy.agents.action_decoders.backbones.hantoken import HanTokenBac
 from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
 from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
 from dexmani_policy.agents.policies.base import Policy
+from dexmani_policy.common.config import CALIBRATED_POINT_CLOUD_FIELDS
 from dexmani_policy.common.pytorch_util import quaternion_to_rotvec
 
 
@@ -34,7 +35,7 @@ class HanTokenObservationEncoder(RGBPointObservationEncoder):
 
 
 class HanToken(Policy):
-    required_identity_fields = frozenset({"point_cloud", "camera_intrinsic", "camera_extrinsic"})
+    required_identity_fields = CALIBRATED_POINT_CLOUD_FIELDS
     supported_action_keys = ("action_rotvec",)
 
     def __init__(
@@ -90,11 +91,9 @@ class HanToken(Policy):
 
     @torch.no_grad()
     def predict_action(
-        self, obs_dict: dict, inference_steps: int | None = None, *, generator: torch.Generator | None = None,
+        self, obs_dict: dict, *, generator: torch.Generator | None = None,
         rtc_prefix: torch.Tensor | None = None, delay_steps: int = 0, rtc_guidance_cap: float = 0.0,
     ) -> dict[str, torch.Tensor]:
-        if inference_steps not in (None, 1):
-            raise ValueError("HanToken requires one inference step")
         if rtc_prefix is not None or delay_steps or rtc_guidance_cap:
             raise NotImplementedError("HanToken does not support RTC")
         return {"future_actions": self.decode_actions(self.predict_normalized(obs_dict))}

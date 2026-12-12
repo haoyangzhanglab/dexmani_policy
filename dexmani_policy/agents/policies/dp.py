@@ -24,7 +24,7 @@ class DPEncoder(nn.Module):
         state_key: str,
         n_obs_steps: int,
         state_out_dim: int,
-        rgb_backbone_config: dict | None,
+        rgb_backbone_config: dict,
     ) -> None:
         super().__init__()
         self.rgb_encoder: ResNetEncoder | ViTEncoder
@@ -50,14 +50,15 @@ class DPEncoder(nn.Module):
 
 
 class DP(Policy):
+    encoder_class: type[nn.Module] = DPEncoder
     supports_rtc = True
-    supported_action_keys = ("action", "action_ee", "action_rotvec")
+    supported_action_keys: tuple[str, ...] = ("action", "action_ee", "action_rotvec")
 
     def __init__(
         self, horizon: int, n_obs_steps: int, n_action_steps: int, action_dim: int,
         encoder: dict, backbone: dict, decoder: dict, center_rotvec: bool = False,
     ) -> None:
-        obs_encoder = DPEncoder(n_obs_steps=n_obs_steps, **encoder)
+        obs_encoder = self.encoder_class(n_obs_steps=n_obs_steps, **encoder)
         model = ConditionalUNet1D(horizon=horizon, input_dim=action_dim, context_dim=obs_encoder.out_dim, **backbone)
         action_decoder = Diffusion(model, **decoder)
         super().__init__(

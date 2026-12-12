@@ -49,6 +49,7 @@ class Policy(nn.Module):
     required_identity_fields: frozenset[str] = frozenset()
     supported_action_keys: tuple[str, ...] = ("action", "action_ee")
     supports_rtc: bool = False
+    requires_ema_for_loss: bool = False
 
     def __init__(
         self,
@@ -105,10 +106,6 @@ class Policy(nn.Module):
             # Assigned parameters can share storage with the caller's checkpoint.
             rgb.backbone = rgb.backbone.merge_and_unload(safe_merge=True)
 
-    @property
-    def requires_ema_for_loss(self) -> bool:
-        return bool(getattr(self.action_decoder, "requires_ema_for_loss", False))
-
     def preprocess_obs(self, obs_dict: dict) -> dict:
         if not obs_dict:
             return {}
@@ -125,6 +122,10 @@ class Policy(nn.Module):
 
     def encode_obs(self, obs_dict: dict) -> torch.Tensor:
         return self.obs_encoder(self.preprocess_obs(obs_dict))
+
+    @property
+    def decoder_horizon(self) -> int:
+        return self.horizon
 
     @property
     def decoder_action_dim(self) -> int:
@@ -159,7 +160,6 @@ class Policy(nn.Module):
     def predict_action(
         self,
         obs_dict: dict,
-        inference_steps: int | None = None,
         *,
         generator: torch.Generator | None = None,
         rtc_prefix: torch.Tensor | None = None,
@@ -169,15 +169,15 @@ class Policy(nn.Module):
         # Deployment supplies validated, device-local observations and physical actions.
         kwargs = {}
         if rtc_prefix is not None:
+            if not self.supports_rtc:
+                raise NotImplementedError(f"{type(self).__name__} does not support RTC")
             kwargs = {
                 "rtc_prefix": self.encode_actions(rtc_prefix), "delay_steps": delay_steps,
                 "history_offset": self.action_start_index, "rtc_guidance_cap": rtc_guidance_cap,
             }
         condition = self.encode_obs(obs_dict)
-        action_shape = (condition.shape[0], self.horizon, self.decoder_action_dim)
-        prediction = self.action_decoder.predict_action(
-            condition, action_shape, inference_steps=inference_steps, generator=generator, **kwargs
-        )
+        action_shape = (condition.shape[0], self.decoder_horizon, self.decoder_action_dim)
+        prediction = self.action_decoder.predict_action(condition, action_shape, generator=generator, **kwargs)
         actions = self.decode_actions(prediction)
         return {"future_actions": actions[:, self.action_start_index :]}
 

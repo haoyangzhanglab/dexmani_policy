@@ -1,0 +1,11 @@
+defaults:
+  - flowmatch
+  - _self_
+
+policy_name: cola_flow
+
+initialization:
+  action_vae: null
+
+agent:
+  _target_: dexmani_policy.agents.policies.cola_flow.CoLAFlow

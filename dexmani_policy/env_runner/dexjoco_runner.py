@@ -37,7 +37,12 @@ class DexJoCoRunner(EpisodeRunner):
         # DexJoCo rand_obj samples the layout at reset with visual and dynamics randomization off.
         env_kwargs = {**(env_kwargs or {}), "randomize": False, "randomize_dynamics": False}
         if "rgb" in data_processing:
-            env_kwargs["rgb_key"] = data_processing["rgb"]["camera"]
+            rgb = data_processing["rgb"]
+            height, width = rgb["size"]
+            env_kwargs.update(rgb_key=rgb["camera"], render_height=height, render_width=width)
+        if "point_cloud" in data_processing:
+            cloud = data_processing["point_cloud"]
+            env_kwargs.update(num_points=cloud["num_points"], workspace=cloud["frame"] == "base")
         super().__init__(
             *args, env_kwargs=env_kwargs, action_blender=blend_action_overlap if blend_actions else None, **kwargs,
         )
@@ -45,10 +50,8 @@ class DexJoCoRunner(EpisodeRunner):
             raise ValueError("DexJoCo action blending requires 22 or 44 physical action dimensions")
         if blend_actions and self.agent.future_steps - self.action_steps < 2:
             raise ValueError("--blend-actions requires at least two overlapping actions")
-        if env_rebuild_interval not in (None, 0):
+        if env_rebuild_interval != 0:
             raise ValueError("DexJoCo uses one environment per eval_seed and requires env_rebuild_interval=0")
-        if self.skip_intermediate_observations:
-            raise ValueError("--skip-intermediate-observations requires DexManiSim")
         self.data_processing = data_processing
 
     def run(self, *, eval_dir: Path, eval_seed: int, episodes_per_seed: int,
@@ -59,6 +62,7 @@ class DexJoCoRunner(EpisodeRunner):
         env_kwargs = {
             **self.env_kwargs, "sensor_modalities": tuple(self.observation_dims),
             "action_format": "rotvec", "seed": eval_seed, "record_video": video,
+            "pc_dim": self.observation_dims.get("point_cloud", 6), "device": next(self.agent.parameters()).device,
         }
         with closing(DexJoCoEnv(self.task_name, **env_kwargs)) as env:
             self.validate_env(env)
@@ -71,9 +75,11 @@ class DexJoCoRunner(EpisodeRunner):
                 observation, reset_info = env.reset()
                 if replay_state is not None:
                     replay_state["initial_state"] = reset_info["initial_state"]
+                # Pair policy noise across runs without reseeding the environment.
+                episode_seed = np.random.SeedSequence([eval_seed, index]).generate_state(1).item()
                 yield self.episode_result(
                     env, observation, eval_seed=eval_seed, index=index, video=video, eval_dir=eval_dir,
-                    replay_state=replay_state,
+                    replay_state=replay_state, episode_seed=episode_seed,
                 )
 
     def validate_env(self, env):

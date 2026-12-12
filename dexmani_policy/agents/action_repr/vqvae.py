@@ -9,7 +9,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from dexmani_policy.agents.hand_prior.codebook import codebook_distances
+from dexmani_policy.agents.action_repr.codebook import codebook_distances
 from dexmani_policy.agents.modules import build_mlp
 from dexmani_policy.common.config import positive_int
 
@@ -170,12 +170,6 @@ class HandVQVAE(nn.Module):
             raise ValueError("loss_weight must contain one weight per hand joint")
         positive_int(num_layers, "num_layers")
 
-        self.hand_dim = hand_dim
-        self.latent_dim = latent_dim
-        self.hidden_dim = hidden_dim
-        self.num_groups = num_groups
-        self.codebook_size = codebook_size
-        self.num_layers = num_layers
         self.register_buffer("loss_weight", torch.tensor(loss_weight, dtype=torch.float32))
         self.quantizer = ResidualVectorQuantizer(
             latent_dim,
@@ -194,18 +188,6 @@ class HandVQVAE(nn.Module):
             activation=nn.ReLU, normalize=False,
         )
         self.decoder.apply(orthogonal_init)
-
-    @property
-    def model_config(self) -> dict:
-        layer = self.quantizer.layers[0]
-        return {
-            "hand_dim": self.hand_dim, "latent_dim": self.latent_dim,
-            "hidden_dim": self.hidden_dim, "num_groups": self.num_groups,
-            "codebook_size": self.codebook_size, "num_layers": self.num_layers,
-            "loss_weight": self.loss_weight.detach().cpu().tolist(),
-            "vq_decay": layer.decay,
-            "threshold_ema_dead_code": layer.threshold_ema_dead_code,
-        }
 
     def forward(self, hand: Tensor) -> tuple[Tensor, Tensor, Tensor]:
         quantized, commitment = self.quantizer(self.encoder(hand))

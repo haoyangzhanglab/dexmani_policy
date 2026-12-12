@@ -13,14 +13,14 @@ class ImageProcessor(torch.nn.Module):
     def __init__(
         self,
         *,
-        image_size: int | Sequence[int],
+        image_size: Sequence[int],
         image_mean: Sequence[float],
         image_std: Sequence[float],
         interpolation: str,
     ):
         super().__init__()
-        height, width = (image_size, image_size) if isinstance(image_size, int) else image_size
-        self.image_size = (int(height), int(width))
+        height, width = image_size
+        self.image_size = (height, width)
         self.register_buffer("image_mean", torch.tensor(image_mean, dtype=torch.float32), persistent=False)
         self.register_buffer("image_std", torch.tensor(image_std, dtype=torch.float32), persistent=False)
         for name, value in (
@@ -32,9 +32,9 @@ class ImageProcessor(torch.nn.Module):
         if (self.image_std <= 0).any():
             raise ValueError("image_std must be positive")
 
-        self.interpolation = interpolation.lower()
-        if self.interpolation not in ("nearest", "bilinear", "bicubic"):
+        if interpolation not in ("nearest", "bilinear", "bicubic"):
             raise ValueError(f"Unsupported interpolation: {interpolation}")
+        self.interpolation = interpolation
 
     @overload
     def process_images(
@@ -55,13 +55,14 @@ class ImageProcessor(torch.nn.Module):
         """Consume [BT,3,H,W]; transforms use half-pixel resizing."""
         if images.dtype == torch.uint8:
             images = images.to(torch.float32).div_(255.0)
+        resize = self.image_size != images.shape[-2:]
         if return_transform:
-            if self.interpolation == "nearest" and self.image_size != images.shape[-2:]:
+            if self.interpolation == "nearest" and resize:
                 raise ValueError("tracked nearest resize does not use the half-pixel convention")
             transform = resize_image_transform(images.shape[-2:], self.image_size, device=images.device)
             transform = torch.broadcast_to(transform, (images.shape[0], 3, 3))
 
-        if self.image_size != images.shape[-2:]:
+        if resize:
             images = F.interpolate(
                 images,
                 size=self.image_size,

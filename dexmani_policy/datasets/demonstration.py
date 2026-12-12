@@ -30,19 +30,19 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         zarr_path: str | Path,
         *,
         sensor_modalities: list[str],
+        horizon: int,
         obs_horizon: int,
+        n_action_steps: int,
+        action_key: str,
         seed: int = 42,
-        horizon: int = 1,
-        pad_before: int = 0,
-        pad_after: int = 0,
         val_episodes: int = 0,
         max_train_episodes: int | None = None,
         augmentation_cfg: dict | None = None,
-        action_key: str = "action",
         rgb_preprocess_size: Sequence[int] | None = None,
         rgb_random_crop_size: Sequence[int] | None = None,
         rgb_color_aug: Callable[[torch.Tensor], torch.Tensor] | None = None,
         pc_dim: int | None = None,
+        point_cloud_key: str = "point_cloud",
     ) -> None:
         super().__init__()
 
@@ -50,11 +50,9 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         if pc_dim is not None and (type(pc_dim) is not int or pc_dim not in (3, 6)):
             raise ValueError("pc_dim must be 3 (XYZ), 6 (XYZRGB), or None (all stored channels)")
         self.pc_dim = pc_dim
-        if not 1 <= obs_horizon <= horizon:
-            raise ValueError("obs_horizon must satisfy 1 <= N <= horizon")
         self.rgb_preprocess_size = rgb_preprocess_size
         self.rgb_random_crop_size = rgb_random_crop_size
-        self.rgb_color_aug = None if isinstance(rgb_color_aug, torch.nn.Identity) else rgb_color_aug
+        self.rgb_color_aug = rgb_color_aug
         self.random_rgb = "rgb" in sensor_modalities and (
             rgb_random_crop_size is not None or self.rgb_color_aug is not None
         )
@@ -64,7 +62,9 @@ class DemonstrationDataset(torch.utils.data.Dataset):
             key: slice(0, pc_dim) if pc_dim is not None and key in POINT_CLOUD_FIELDS else None
             for key in (*sensor_modalities, action_key)
         }
-        self.episode_store = EpisodeStore(zarr_path, keys=self.consumed_fields, pc_dim=pc_dim)
+        self.episode_store = EpisodeStore(
+            zarr_path, keys=self.consumed_fields, pc_dim=pc_dim, point_cloud_key=point_cloud_key,
+        )
         self.build_augmentors(augmentation_cfg)
 
         self.train_mask, self.val_mask = split_episodes(
@@ -74,7 +74,8 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         if len(self.episode_store[action_key].shape) != 2:
             raise ValueError("Stored actions must have shape [T,D]")
         self.sampler = SequenceSampler(
-            self.episode_store, horizon, pad_before, pad_after, episode_mask=self.train_mask,
+            self.episode_store, horizon, pad_before=obs_horizon - 1, pad_after=n_action_steps - 1,
+            episode_mask=self.train_mask,
             fields=self.consumed_fields, field_horizons={key: obs_horizon for key in sensor_modalities},
         )
         if not len(self.sampler):
@@ -146,9 +147,3 @@ class DemonstrationDataset(torch.utils.data.Dataset):
             if calibrated and isinstance(augmentor, PointCoordinateNoise) and augmentor.noise_std > 0:
                 raise ValueError("Calibrated RGB/point clouds cannot use independent XYZ coordinate noise")
             self.augmentors.append((modality, augmentor))
-
-    def iter_normalization_data(self, key):
-        field = self.action_key if key == "action" else key
-        return self.episode_store.iter_validated_chunks(
-            field, columns=self.consumed_fields[field], episode_mask=self.train_mask,
-        )

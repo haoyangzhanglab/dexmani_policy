@@ -42,14 +42,6 @@ def dexjoco_observation_processing(data_processing, sensor_modalities):
     return {key: data_processing[key] for key in sorted(fields)}
 
 
-def validate_ddim_steps(steps: int, name: str, *, num_training_steps: int) -> int:
-    if positive_int(steps, name) == 1:
-        raise ValueError(f"{name} must be at least 2 for leading DDIM; 1 NFE starts at t=0")
-    if steps > num_training_steps:
-        raise ValueError(f"{name} ({steps}) exceeds DDIM num_training_steps ({num_training_steps})")
-    return steps
-
-
 def validate_observation_shape(name: str, shape: tuple[int, ...], *, width: int | None = None) -> None:
     """Validate the stored or supplied shape of one observation frame."""
     if name in FIXED_OBSERVATION_SHAPES:

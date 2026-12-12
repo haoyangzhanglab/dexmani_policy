@@ -15,12 +15,17 @@ from dexmani_policy.common.config import (
 class EpisodeStore:
     """Read-only arrays from a local Zarr 2 directory."""
 
-    def __init__(self, zarr_path, *, keys, pc_dim=None):
+    def __init__(self, zarr_path, *, keys, pc_dim=None, point_cloud_key="point_cloud"):
+        if point_cloud_key not in ("point_cloud", "point_cloud_dense"):
+            raise ValueError(f"point_cloud_key must be point_cloud or point_cloud_dense, got {point_cloud_key!r}")
         self.path = str(Path(zarr_path).expanduser().resolve())
         group = zarr.open_group(zarr.DirectoryStore(self.path), mode="r")
         fields = group["data"]
-        self.data = {key: fields[key] for key in keys}
+        self.data = {key: fields[point_cloud_key if key == "point_cloud" else key] for key in keys}
         self.attrs = dict(group.attrs)
+        if "point_cloud" in self.data and point_cloud_key != "point_cloud":
+            processing = self.attrs["data_processing"]
+            processing["point_cloud"] = processing[point_cloud_key]
         self.meta = group["meta"]
         ends = np.asarray(self.meta["episode_ends"])
         if (
@@ -47,6 +52,8 @@ class EpisodeStore:
             if key in FIXED_OBSERVATION_SHAPES and values.dtype.kind != "f":
                 raise ValueError(f"Stored {key} must be floating point; observations are read as FP32")
         self.episode_ends = ends.astype(np.int64, copy=False)
+        self.episode_starts = np.r_[0, self.episode_ends[:-1]]
+        self.episode_lengths = self.episode_ends - self.episode_starts
         if self.attrs.get("format") == "dexmani.real.canonical":
             sources = self.attrs.get("source_episodes")
             if (
@@ -102,6 +109,17 @@ class EpisodeStore:
                 stop = min(end, (start // step + 1) * step)
                 yield self.read_validated_chunk(key, start, stop, columns=columns)
                 start = stop
+
+    def read_action_frames(self, key, episode_mask, *, start_dim=0) -> np.ndarray:
+        """Pack selected episodes in source order without materializing overlapping windows."""
+        _, width = self[key].shape
+        count = self.episode_lengths[episode_mask].sum()
+        actions = np.empty((count, width - start_dim), dtype=np.float32)
+        cursor = 0
+        for chunk in self.iter_validated_chunks(key, episode_mask=episode_mask, columns=slice(start_dim, None)):
+            actions[cursor:cursor + len(chunk)] = chunk
+            cursor += len(chunk)
+        return actions
 
     def read_validated_chunk(self, key: str, start: int, stop: int, *, columns: slice | None = None) -> np.ndarray:
         values = np.asarray(self.read_rows(key, start, stop, columns), dtype=self.read_dtype(key), order="C")
