@@ -1,6 +1,7 @@
 # @package _global_
 task_name: pick_apple_messy
 zarr_path: robot_data/dexmani_sim/${task_name}.zarr
+action_key: action
 
 dataset:
   seed: 42

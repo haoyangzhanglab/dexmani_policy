@@ -12,8 +12,7 @@ from dexmani_policy.agents.obs_encoder.rgb.build import resolve_rgb_config
 from dexmani_policy.agents.policies.cordvip import CordViP
 from dexmani_policy.agents.policies.dqrise import DQRISE
 from dexmani_policy.common.checkpoint import load_checkpoint
-from dexmani_policy.common.config import instantiate_policy
-from dexmani_policy.common.normalizer import FieldNormalizer, feature_chunks, fit_limits
+from dexmani_policy.common.config import arm_hand_dims, instantiate_policy
 from dexmani_policy.training.data import (
     fit_action_normalizer,
     fit_observation_normalizer,
@@ -157,8 +156,9 @@ def initialize_fresh_policy(cfg, dataset, field_dims):
         if cfg.initialization.codebook is None:
             raise ValueError("Fresh DQ-RISE training requires initialization.codebook")
         store = dataset.episode_store
+        _, hand_dim = arm_hand_dims(field_dims["action"])
         codebook = load_codebook(
-            cfg.initialization.codebook, hand_dim=policy_class.hand_dim, task_name=cfg.task_name,
+            cfg.initialization.codebook, hand_dim=hand_dim, task_name=cfg.task_name,
             train_sources=store.source_groups(dataset.train_mask), val_sources=store.source_groups(dataset.val_mask),
         )
         with open_dict(cfg.agent):
@@ -170,17 +170,12 @@ def initialize_fresh_policy(cfg, dataset, field_dims):
         affines = load_cordvip_encoder(model, cfg, dataset)
     model.configure_normalizer(field_dims, cfg.normalization)
     fit_observation_normalizer(dataset, model.normalizer, cfg.normalization, inherited_affines=affines)
-    if codebook is None:
-        fit_action_normalizer(
-            dataset, model.normalizer, mode=cfg.normalization.action,
-            center_rotvec=cfg.agent.get("center_rotvec", False),
-        )
-    else:
+    fit_action_normalizer(dataset, model.normalizer, mode=cfg.normalization.action, center_rotvec=model.center_rotvec)
+    if codebook is not None:
         poses, hand_scale, hand_offset = codebook
         model.hand_codebook.hand_prototypes.copy_(poses)
-        arms = (chunk[..., :model.arm_dim] for chunk in dataset.iter_normalization_data("action"))
-        arm_scale, arm_offset = fit_limits(feature_chunks("action", arms))
-        model.normalizer.fields["action"] = FieldNormalizer(
-            torch.cat((arm_scale, hand_scale)), torch.cat((arm_offset, hand_offset)), key="action",
-        )
+        # Keep the arm in the policy's reference frame and the hand in the codebook's coordinates.
+        action = model.normalizer["action"]
+        action.scale[model.arm_dim:].copy_(hand_scale)
+        action.offset[model.arm_dim:].copy_(hand_offset)
     return model

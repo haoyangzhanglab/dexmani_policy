@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -33,6 +33,7 @@ class EpisodeRunner:
         control_dt_s: float,
         env_kwargs: dict[str, Any] | None = None,
         skip_intermediate_observations: bool = False,
+        action_blender: Callable[[np.ndarray, np.ndarray], None] | None = None,
     ):
         self.task_name = task_name
         self.control_dt_s = control_dt_s
@@ -43,6 +44,7 @@ class EpisodeRunner:
         elif positive_int(action_steps, "action_steps") > agent.future_steps:
             raise ValueError(f"action_steps must not exceed future_steps ({agent.future_steps})")
         self.action_steps = action_steps
+        self.action_blender = action_blender
         self.n_obs_steps = agent.n_obs_steps
         self.observation_dims = observation_dims
         self.rgb_preprocessing = rgb_preprocessing
@@ -74,12 +76,18 @@ class EpisodeRunner:
 
             collect_tactile = not self.observation_dims.keys().isdisjoint(TACTILE_OBSERVATION_KEYS)
 
+        remaining = None
         while True:
-            action_chunk = predict_actions(
+            plan = predict_actions(
                 self.agent, self.observation_history(), observation_dims=self.observation_dims,
                 rgb_preprocessing=self.rgb_preprocessing,
                 generator=generator,
-            )[:self.action_steps]
+            )
+            if self.action_blender is not None:
+                if remaining is not None:
+                    self.action_blender(remaining, plan[:len(remaining)])
+                remaining = plan[self.action_steps:]
+            action_chunk = plan[:self.action_steps]
             skip_steps = len(action_chunk) - self.n_obs_steps if skip_observations else 0
             for index, action in enumerate(action_chunk):
                 if index < skip_steps:

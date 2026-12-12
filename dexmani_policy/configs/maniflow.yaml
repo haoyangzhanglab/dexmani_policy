@@ -16,7 +16,7 @@ dataloader:
   drop_last: true
 
 dataset:
-  sensor_modalities: ["joint_state", "point_cloud"]
+  sensor_modalities: ["${agent.encoder.state_key}", "point_cloud"]
 
   # 不使用点 dropout，避免重复 token 改变交叉注意力权重。
   augmentation_cfg:
@@ -31,6 +31,7 @@ agent:
   action_dim: null
 
   encoder:
+    state_key: joint_state
     pc_dim: 6
     state_dim: null
     state_out_dim: 64

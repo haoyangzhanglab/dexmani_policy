@@ -23,7 +23,7 @@ from dexmani_policy.evaluation.seeds import (
 
 
 def build_runner(
-    cfg, agent, *, action_steps, skip_intermediate_observations, env_rebuild_interval,
+    cfg, agent, *, action_steps, skip_intermediate_observations, env_rebuild_interval, blend_actions=False,
 ) -> SimRunner | DexJoCoRunner:
     options = dict(cfg["env_runner"])
     runner_class = get_class(options.pop("_target_"))
@@ -32,7 +32,10 @@ def build_runner(
         if action_key != "action_rotvec":
             raise ValueError("DexJoCo requires action_key='action_rotvec'")
         options["data_processing"] = cfg["data_processing"]
+        options["blend_actions"] = blend_actions
     elif issubclass(runner_class, SimRunner):
+        if blend_actions:
+            raise ValueError("--blend-actions requires DexJoCo")
         if action_key not in {"action", "action_ee"}:
             raise ValueError("DexManiSim requires action_key='action' or 'action_ee'")
         env_kwargs = options.get("env_kwargs") or {}
@@ -66,6 +69,7 @@ def evaluate_policy(
     run_dir: str | Path, *, checkpoint: str | Path = "checkpoints/latest.pt", weights: str | None = None,
     eval_seeds: Sequence[int] = DEFAULT_EVAL_SEEDS, episodes_per_seed: int = DEFAULT_EPISODES_PER_SEED,
     inference_steps: int | None = None, action_steps: int | None = None, device: str | torch.device = "cuda:0",
+    blend_actions: bool = False, deterministic_cudnn: bool = False,
     video: bool = False, save_replay: bool = False, output_dir: str | Path | None = None,
     skip_intermediate_observations: bool | None = None, env_rebuild_interval: int | None = None,
 ) -> tuple[dict[str, Any], Path]:
@@ -74,14 +78,14 @@ def evaluate_policy(
     positive_int(episodes_per_seed, "episodes_per_seed")
     run_dir = Path(run_dir).expanduser().resolve()
     checkpoint = (run_dir / Path(checkpoint).expanduser()).resolve()
-    torch.backends.cudnn.deterministic = False
-    torch.backends.cudnn.benchmark = True
+    torch.backends.cudnn.deterministic = deterministic_cudnn
+    torch.backends.cudnn.benchmark = not deterministic_cudnn
     torch.set_float32_matmul_precision("highest")
     agent, cfg, weights, global_step = restore_policy(
         checkpoint, weights=weights, inference_steps=inference_steps, device=device,
     )
     runner = build_runner(
-        cfg, agent, action_steps=action_steps,
+        cfg, agent, action_steps=action_steps, blend_actions=blend_actions,
         skip_intermediate_observations=skip_intermediate_observations,
         env_rebuild_interval=env_rebuild_interval,
     )
@@ -89,6 +93,7 @@ def evaluate_policy(
         "simulator": runner.simulator, "task_name": runner.task_name, "action_key": cfg["action_key"],
         "control_dt_s": runner.control_dt_s, "inference_steps": cfg["agent"]["decoder"]["num_inference_steps"],
         "action_steps": runner.action_steps,
+        "deterministic_cudnn": deterministic_cudnn,
         "env_kwargs": runner.env_kwargs,
     }
     record: dict[str, Any] = {
@@ -105,6 +110,7 @@ def evaluate_policy(
                         skip_intermediate_observations=runner.skip_intermediate_observations)
     else:
         protocol["train_group"] = cfg["train_group"]
+        protocol["blend_actions"] = blend_actions
 
     directory = create_run_directory(run_dir / "eval", output_dir)
     path = directory / "result_details.json"

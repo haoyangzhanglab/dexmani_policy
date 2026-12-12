@@ -18,6 +18,14 @@ class InvalidObservationError(ValueError):
     """A sensor observation cannot be used as policy input."""
 
 
+def arm_hand_dims(action_dim: int) -> tuple[int, int]:
+    if action_dim == 19:
+        return 7, 12  # xArm joints and XHand joints
+    if action_dim == 22:
+        return 6, 16  # DexJoCo XYZ + rotvec and Allegro joints
+    raise ValueError(f"Unsupported single-arm action layout with {action_dim} dimensions")
+
+
 def instantiate_policy(cfg):
     from hydra.utils import instantiate
 

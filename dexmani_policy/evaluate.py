@@ -22,6 +22,10 @@ def main(argv=None):
     parser.add_argument("--device", help="Inference device (default: cuda:0)")
     parser.add_argument("--inference-steps", type=int)
     parser.add_argument("--action-steps", type=int)
+    parser.add_argument("--blend-actions", action="store_true",
+                        help="Blend overlapping DexJoCo plans at the specified action step interval")
+    parser.add_argument("--deterministic-cudnn", action="store_true",
+                        help="Disable cuDNN benchmarking and use deterministic convolution algorithms")
     parser.add_argument("--output-dir", help="Empty result directory (default: run_dir/eval/<eval_id>)")
     parser.add_argument("--video", action="store_true", help="Save episode videos")
     parser.add_argument("--save-replay", action="store_true", help="Save controls and reset state for replay")

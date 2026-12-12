@@ -46,6 +46,7 @@ agent:
       tune_mode: full
       norm_mode: group_norm
       image_size: [76, 76]
+      spatial_softmax_keypoints: null  # null 使用全局平均池化，32 使用 32 个关键点和 64 维视觉特征
 
     state_key: joint_state
     state_dim: null

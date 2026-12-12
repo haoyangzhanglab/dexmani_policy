@@ -23,9 +23,11 @@ class ManiFlowEncoder(nn.Module):
         state_out_dim: int,
         pc_encoder_config: dict | None,
         fps_random_config: dict | None,
+        state_key: str = "joint_state",
     ) -> None:
         super().__init__()
         self.pc_encoder = PointNetDense(input_channels=pc_dim, **(pc_encoder_config or {}))
+        self.state_key = state_key
         self.state_encoder = StateEncoder(state_dim, state_out_dim)
         self.num_points = num_points
         self.n_obs_steps = n_obs_steps
@@ -43,7 +45,7 @@ class ManiFlowEncoder(nn.Module):
 
         pc_features = self.pc_encoder(pc)
 
-        state_features = self.state_encoder(obs["joint_state"])
+        state_features = self.state_encoder(obs[self.state_key])
         state_features = state_features.unsqueeze(1).expand(-1, pc_features.size(1), -1)
         features = torch.cat([pc_features, state_features], dim=-1)
 
@@ -51,11 +53,12 @@ class ManiFlowEncoder(nn.Module):
 
 
 class ManiFlow(Policy):
+    supported_action_keys = ("action", "action_ee", "action_rotvec")
     supports_rtc = True
 
     def __init__(
         self, horizon: int, n_obs_steps: int, n_action_steps: int, action_dim: int,
-        encoder: dict, backbone: dict, decoder: dict,
+        encoder: dict, backbone: dict, decoder: dict, center_rotvec: bool = False,
     ) -> None:
         obs_encoder = ManiFlowEncoder(n_obs_steps=n_obs_steps, **encoder)
         model = ConsistencyDiTX(
@@ -63,4 +66,6 @@ class ManiFlow(Policy):
             **backbone,
         )
         action_decoder = ConsistencyFlow(model, **decoder)
-        super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, n_action_steps, action_dim)
+        super().__init__(
+            obs_encoder, action_decoder, horizon, n_obs_steps, n_action_steps, action_dim, center_rotvec=center_rotvec,
+        )

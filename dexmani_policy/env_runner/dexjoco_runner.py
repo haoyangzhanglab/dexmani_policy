@@ -3,19 +3,48 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from dexmani_policy.common.config import dexjoco_observation_processing
 from dexmani_policy.common.pytorch_util import set_seed
 from dexmani_policy.env_runner.sim_runner import EpisodeRunner
 from dexmani_policy.evaluation.artifact import DEXJOCO_RNG_NAMES
 
 
+def blend_action_overlap(previous: np.ndarray, current: np.ndarray) -> None:
+    """Blend time-aligned physical actions into the new plan, preserving both endpoints."""
+    from scipy.spatial.transform import Rotation
+
+    current[0] = previous[0]
+    if len(current) == 2:
+        return
+    weight = np.linspace(0, 1, len(current))[1:-1, None]
+    old, new = previous[1:-1], current[1:-1]
+    blended = (1 - weight) * old + weight * new
+    # Each arm stores [xyz, rotvec, 16 fingers]. Follow the shortest rotation across ±pi.
+    for start in range(3, current.shape[1], 22):
+        rot = slice(start, start + 3)
+        origin = Rotation.from_rotvec(old[:, rot])
+        delta = (origin.inv() * Rotation.from_rotvec(new[:, rot])).as_rotvec()
+        blended[:, rot] = (origin * Rotation.from_rotvec(weight * delta)).as_rotvec()
+    current[1:-1] = blended
+
+
 class DexJoCoRunner(EpisodeRunner):
     simulator = "dexjoco"
 
-    def __init__(self, *args, data_processing, env_kwargs=None, env_rebuild_interval=0, **kwargs):
+    def __init__(self, *args, data_processing, env_kwargs=None, env_rebuild_interval=0, blend_actions=False, **kwargs):
         # DexJoCo rand_obj samples the layout at reset with visual and dynamics randomization off.
         env_kwargs = {**(env_kwargs or {}), "randomize": False, "randomize_dynamics": False}
-        super().__init__(*args, env_kwargs=env_kwargs, **kwargs)
+        if "rgb" in data_processing:
+            env_kwargs["rgb_key"] = data_processing["rgb"]["camera"]
+        super().__init__(
+            *args, env_kwargs=env_kwargs, action_blender=blend_action_overlap if blend_actions else None, **kwargs,
+        )
+        if blend_actions and self.agent.action_dim not in (22, 44):
+            raise ValueError("DexJoCo action blending requires 22 or 44 physical action dimensions")
+        if blend_actions and self.agent.future_steps - self.action_steps < 2:
+            raise ValueError("--blend-actions requires at least two overlapping actions")
         if env_rebuild_interval not in (None, 0):
             raise ValueError("DexJoCo uses one environment per eval_seed and requires env_rebuild_interval=0")
         if self.skip_intermediate_observations:

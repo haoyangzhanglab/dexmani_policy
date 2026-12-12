@@ -6,6 +6,8 @@ import torch
 from timm.layers import GELUTanh, Mlp, RmsNorm
 from torch import nn
 
+from dexmani_policy.common.config import arm_hand_dims
+
 POS_ENCODING_BASE = 10000.0
 WEIGHT_INIT_STD = 0.02
 
@@ -122,12 +124,7 @@ class FactorizedActionIO(nn.Module):
 
     def __init__(self, horizon: int, hidden_dim: int, action_dim: int) -> None:
         super().__init__()
-        if action_dim == 19:
-            arm_dim, hand_dim = 7, 12  # xArm joints, XHand joints
-        elif action_dim == 22:
-            arm_dim, hand_dim = 6, 16  # DexJoCo XYZ + rotvec, Allegro joints
-        else:
-            raise ValueError(f"Unsupported factorized action layout with {action_dim} dimensions")
+        arm_dim, hand_dim = arm_hand_dims(action_dim)
         self.arm_embedder = nn.Linear(arm_dim, hidden_dim)
         self.hand_embedder = nn.Linear(hand_dim, hidden_dim)
         self.time_pos_embed = nn.Parameter(torch.empty(1, horizon, hidden_dim))

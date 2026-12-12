@@ -17,7 +17,7 @@ from torch.utils.data import BatchSampler, DataLoader, Dataset, RandomSampler
 
 from dexmani_policy.agents.hand_prior.codebook import codebook_distances
 from dexmani_policy.agents.hand_prior.vqvae import HandVQVAE
-from dexmani_policy.common.config import positive_int
+from dexmani_policy.common.config import arm_hand_dims, positive_int
 from dexmani_policy.common.io_util import atomic_path
 from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.common.pytorch_util import set_seed
@@ -48,21 +48,21 @@ def codebook_chunk_size(num_codes: int) -> int:
     return min(4096, max(1, (16 * 1024 * 1024) // (num_codes * 4)))
 
 
-def load_hand_array(store, episode_mask):
+def load_hand_array(store, episode_mask, action_key):
     """Read each selected hand target once, independently of policy windows."""
-    if store["action"].shape[1:] != (19,):
-        raise ValueError("VQ pretraining requires action shape [T,19]")
+    _, action_dim = store[action_key].shape
+    arm_dim, hand_dim = arm_hand_dims(action_dim)
     count = np.diff(np.r_[0, store.episode_ends])[episode_mask].sum()
-    values = np.empty((count, 12), dtype=np.float32)
+    values = np.empty((count, hand_dim), dtype=np.float32)
     cursor = 0
-    for chunk in store.iter_validated_chunks("action", columns=slice(7, 19), episode_mask=episode_mask):
+    for chunk in store.iter_validated_chunks(action_key, columns=slice(arm_dim, None), episode_mask=episode_mask):
         values[cursor:cursor + len(chunk)] = chunk
         cursor += len(chunk)
     return values
 
 
 def load_hand_splits(cfg) -> tuple[Tensor, Tensor | None]:
-    buffer = EpisodeStore(cfg.zarr_path, keys=["action"])
+    buffer = EpisodeStore(cfg.zarr_path, keys=[cfg.action_key])
     train, val = split_episodes(
         buffer.episode_groups, seed=cfg.dataset.seed,
         val_episodes=cfg.dataset.val_episodes,
@@ -76,8 +76,8 @@ def load_hand_splits(cfg) -> tuple[Tensor, Tensor | None]:
             "val_source_episodes": sorted(buffer.source_groups(val)),
         }
 
-    train_hand = torch.from_numpy(load_hand_array(buffer, train))
-    val_hand = torch.from_numpy(load_hand_array(buffer, val)) if val.any() else None
+    train_hand = torch.from_numpy(load_hand_array(buffer, train, cfg.action_key))
+    val_hand = torch.from_numpy(load_hand_array(buffer, val, cfg.action_key)) if val.any() else None
     logger.info(
         "VQ %s; train frames=%d", format_split_summary(buffer, train, val), len(train_hand),
     )

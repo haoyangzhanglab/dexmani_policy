@@ -12,7 +12,7 @@ from dexmani_policy.common.config import positive_int
 from .modules import initialize_linear, modulate
 
 # DexMani_Sim action order: (drive name, robot_id, joint_id), with action index and role.
-# Robot types 10/11 and joint roles 57/58 extend the active upstream task tables.
+# Robot types 10/11 and roles 57–64 extend the active upstream task tables.
 XARM7_XHAND_JOINTS = (
     ("joint1", 10, 37),  # 0: xArm6 J1: base
     ("joint2", 10, 38),  # 1: xArm6 J2: shoulder pitch
@@ -33,6 +33,17 @@ XARM7_XHAND_JOINTS = (
     ("right_hand_ring_joint2", 11, 27),  # 16: Ring PIP flexion
     ("right_hand_pinky_joint1", 11, 32),  # 17: Little MCP flexion
     ("right_hand_pinky_joint2", 11, 35),  # 18: Little PIP flexion
+)
+
+# DexJoCo action_rotvec. Type 3 is the wrist. Its six absolute pose channels
+# have distinct local roles. Type 1 uses SAT's DexArt Allegro descriptors.
+PANDA_EEF_ALLEGRO_JOINTS = (
+    ("x", 3, 59), ("y", 3, 60), ("z", 3, 61),
+    ("rx", 3, 62), ("ry", 3, 63), ("rz", 3, 64),
+    ("ffj0", 1, 10), ("ffj1", 1, 8), ("ffj2", 1, 11), ("ffj3", 1, 12),
+    ("mfj0", 1, 18), ("mfj1", 1, 16), ("mfj2", 1, 19), ("mfj3", 1, 20),
+    ("rfj0", 1, 26), ("rfj1", 1, 24), ("rfj2", 1, 27), ("rfj3", 1, 28),
+    ("thj0", 1, 2), ("thj1", 1, 0), ("thj2", 1, 3), ("thj3", 1, 4),
 )
 
 
@@ -136,7 +147,7 @@ class FinalLayer(nn.Module):
 
 class OfficialSATBackbone(nn.Module):
     def __init__(
-        self, horizon: int = 16, hidden_dim: int = 256, depth: int = 8,
+        self, joints, horizon: int = 16, hidden_dim: int = 256, depth: int = 8,
         num_heads: int = 8, dim_head: int = 64, mlp_ratio: float = 4.0,
         softclamp_value: float = 50.0,
     ) -> None:
@@ -146,7 +157,7 @@ class OfficialSATBackbone(nn.Module):
         positive_int(depth, "depth")
         self.register_buffer(
             "joint_desc",
-            torch.tensor([(robot, joint) for _, robot, joint in XARM7_XHAND_JOINTS]),
+            torch.tensor([(robot, joint) for _, robot, joint in joints]),
             persistent=False,
         )
 

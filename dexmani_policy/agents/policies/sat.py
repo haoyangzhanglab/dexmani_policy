@@ -4,6 +4,7 @@ import torch
 from torch import nn
 
 from dexmani_policy.agents.action_decoders.backbones.sat import (
+    PANDA_EEF_ALLEGRO_JOINTS,
     XARM7_XHAND_JOINTS,
     OfficialSATBackbone,
 )
@@ -43,19 +44,22 @@ class SATObservationEncoder(nn.Module):
 
 class SAT(Policy):
     required_identity_fields = frozenset({"point_cloud", "camera_intrinsic", "camera_extrinsic"})
-    supported_action_keys = ("action",)
+    supported_action_keys = ("action", "action_rotvec")
 
     def __init__(
         self, horizon: int, n_obs_steps: int, n_action_steps: int, action_dim: int,
-        encoder: dict, backbone: dict, decoder: dict,
+        encoder: dict, backbone: dict, decoder: dict, center_rotvec: bool = False,
     ) -> None:
-        if (horizon, action_dim) != (16, len(XARM7_XHAND_JOINTS)):
-            raise ValueError("SAT requires horizon=16 and xArm7 + XHand12 actions")
+        joints = PANDA_EEF_ALLEGRO_JOINTS if encoder["state_key"] == "proprio" else XARM7_XHAND_JOINTS
+        if (horizon, action_dim) != (16, len(joints)):
+            raise ValueError("SAT requires horizon=16 and actions matching the single-arm layout")
 
         obs_encoder = SATObservationEncoder(n_obs_steps=n_obs_steps, out_dim=backbone["hidden_dim"], **encoder)
-        model = OfficialSATBackbone(horizon=horizon, **backbone)
+        model = OfficialSATBackbone(horizon=horizon, joints=joints, **backbone)
         action_decoder = RectifiedFlow(model, **decoder)
-        super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, n_action_steps, action_dim)
+        super().__init__(
+            obs_encoder, action_decoder, horizon, n_obs_steps, n_action_steps, action_dim, center_rotvec=center_rotvec,
+        )
 
     def optimizer_groups(
         self, lr: float, obs_lr: float, weight_decay: float, obs_weight_decay: float,

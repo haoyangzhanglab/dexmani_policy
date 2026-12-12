@@ -139,5 +139,10 @@ GPU="$GPU" ./scripts/remote.sh resume "$RUN"
 ```bash
 ./scripts/remote.sh pull "$RUN"
 conda activate policy
-python -m dexmani_policy.evaluate "$RUN"
+```
+
+DexManiSim 使用 `python -m dexmani_policy.evaluate "$RUN"`。DexJoCo 使用与示教导出相同的数值设置，在本地项目根目录执行以下命令。
+
+```bash
+bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate "$RUN"
 ```

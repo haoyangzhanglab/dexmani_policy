@@ -15,12 +15,12 @@
 | 数据来源 | 示教位置 | 配方与动作 |
 | --- | --- | --- |
 | [DexManiSim](https://github.com/haoyangzhanglab/dexmani_sim) | `robot_data/dexmani_sim/<task>.zarr` | 默认读取关节动作 `action`。 |
-| [DexJoCo 示教导出](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md#1-在-dexjoco-导出示教) | `robot_data/dexjoco/<task>.zarr` | `dp`、`dp3`、`flowmatch` 可加 `+eval=dexjoco_env`，同时切换数据路径、状态 `proprio`、末端动作 `action_rotvec` 和评测环境。单臂 `hantoken` 使用同一环境配置。同一行的观测采集于动作执行前，根属性为 `observation_timing=before_action`。 |
+| [DexJoCo 示教导出](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md#1-在-dexjoco-导出示教) | `robot_data/dexjoco/<task>.zarr` | `dp`、`dp3`、`maniflow`、`flowmatch` 和单臂 `sat`、`dqrise`、`hantoken` 用 `+eval=dexjoco_env` 切换数据路径、状态 `proprio`、末端动作 `action_rotvec` 和评测环境。同一行的观测采集于动作执行前，根属性为 `observation_timing=before_action`。 |
 | 真机 | 用 `zarr_path` 指定 | 按同一 Zarr 结构保存配方所需的观测和动作。 |
 
-HanToken 读取右手单臂示范。23 维 `proprio` 依次为 XYZ、wxyz 四元数和 16 个 Allegro 实测关节角。22 维 `action_rotvec` 依次为绝对 XYZ、旋转向量和 16 个关节目标。两者的手部顺序均为食指、中指、无名指、拇指，每指四个关节。动作均值与标准差只从训练回合拟合，手部实测值和目标共用这些统计量。`action_valid` 由采样器按回合边界计算，无需写入 Zarr。
+DexJoCo 单臂示教的 23 维 `proprio` 依次为 XYZ、wxyz 四元数和 16 个 Allegro 实测关节角。22 维 `action_rotvec` 依次为绝对 XYZ、旋转向量和 16 个关节目标。两者的手部顺序均为食指、中指、无名指、拇指，每指四个关节。HanToken 从训练回合拟合动作均值与标准差，手部实测值和目标共用这些统计量。`action_valid` 由采样器按回合边界计算，无需写入 Zarr。
 
-HandQuery、SAR-HQ 和 GLHQ 的 `point_cloud`、腕部位姿 `eef_pose` 和指尖位置 `fingertip_xyz` 在所有观测帧中均使用同一机器人基座坐标系，长度单位为米。`finger_tactile_force` 每帧形状为 `(5, 3)`，每行是对应指尖局部坐标系下的三维力。DexManiSim 已对力做传感器归一化，三个配方对这四项观测均使用 `identity`。GLHQ 还读取 `rgb` 和 19 维 `joint_state`，分别生成全局图像和关节状态 token。
+HandQuery 和 SAR-HQ 的 `point_cloud`、腕部位姿 `eef_pose` 和指尖位置 `fingertip_xyz` 在所有观测帧中均使用同一机器人基座坐标系，长度单位为米。`finger_tactile_force` 每帧形状为 `(5, 3)`，每行是对应指尖局部坐标系下的三维力。DexManiSim 已对力做传感器归一化，两个配方对这四项观测均使用 `identity`。
 
 FlowMatch、HanToken、SAT 和 DQ-RISE 用 `camera_intrinsic`、`camera_extrinsic` 对齐点云和 RGB 特征，需提供与图像对应的相机标定。
 
@@ -30,7 +30,7 @@ FlowMatch、HanToken、SAT 和 DQ-RISE 用 `camera_intrinsic`、`camera_extrinsi
 ./scripts/download_pretrained.sh
 ```
 
-默认将 DINOv2-small 下载到 `data/pretrained/dinov2-small/`，供 GLHQ、FlowMatch、HanToken、SAT 和 DQ-RISE 使用。脚本也接受 `dinov3` 和 `siglip` 参数。更换模型时需同步修改配方的 RGB 编码器和 `initialization.rgb`。DP 默认使用 ResNet。[下载脚本](../scripts/download_pretrained.sh)
+默认将 DINOv2-small 下载到 `data/pretrained/dinov2-small/`，供 FlowMatch、HanToken、SAT 和 DQ-RISE 使用。脚本也接受 `dinov3` 和 `siglip` 参数。更换模型时需同步修改配方的 RGB 编码器和 `initialization.rgb`。DP 默认使用 ResNet。[下载脚本](../scripts/download_pretrained.sh)
 
 ## 本项目的预训练实验
 
@@ -59,7 +59,20 @@ python -m dexmani_policy.train --config-name=cordvip task_name="$TASK" "${split[
 
 ### DQ-RISE 手姿码本
 
-VQ-VAE 直接从示教的 12 维 XHand 关节目标学习手姿码本。随后从头训练 DQ-RISE 策略时，`initialization.codebook` 指向该次实验的码本，`initialization.rgb` 使用上文下载的视觉权重。策略沿用码本的手部归一化参数，用下游训练示教拟合 7 维手臂动作的归一化参数。
+VQ-VAE 从每个任务的单步手指目标学习码本。策略沿用码本的手部归一化参数，用下游训练示教拟合手臂动作的归一化参数。两个阶段使用相同的示教路径和训练回合划分。续训和评测直接使用策略 checkpoint 中的码本。
+
+DexJoCo 单臂的 [Allegro 配方](../dexmani_policy/configs/pretrain/hand_prior/vqvae_allegro.yaml) 读取 `action_rotvec[:, 6:22]`，16 个关节等权重建。默认两层各 4 个码字，组合成 16 个手姿。
+
+```bash
+TASK=water_plant
+VQ_RUN="experiments/pretrain/vqvae/$TASK/example"
+python -m dexmani_policy.training.pretrain.hand_prior.vqvae --config pretrain/hand_prior/vqvae_allegro \
+  task_name="$TASK" workspace.output_dir="$VQ_RUN"
+python -m dexmani_policy.train --config-name=dqrise +eval=dexjoco_env task_name="$TASK" \
+  initialization.codebook="$VQ_RUN/codebook.npz"
+```
+
+DexManiSim 的默认配方读取 `action[:, 7:19]`，对应 XHand 的 12 个关节目标。
 
 ```bash
 TASK=pick_apple_messy

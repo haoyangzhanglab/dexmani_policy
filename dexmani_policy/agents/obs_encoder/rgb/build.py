@@ -19,6 +19,8 @@ IMAGE_DEFAULTS = {
 
 def resolve_rgb_config(name: str, config: dict | None = None) -> dict:
     config = dict(config or {})
+    if name != "resnet" and config.get("spatial_softmax_keypoints") is None:
+        config.pop("spatial_softmax_keypoints", None)
     if name == "dinov3":
         config["architecture"] = {
             "model_name": "vit_small_patch16_dinov3", **(config.get("architecture") or {}),
