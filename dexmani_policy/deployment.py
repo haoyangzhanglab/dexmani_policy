@@ -10,7 +10,6 @@ from dexmani_policy.common.checkpoint import load_checkpoint
 from dexmani_policy.common.config import (
     POINT_CLOUD_FIELDS,
     InvalidObservationError,
-    instantiate_policy,
     validate_observation_shape,
     validate_point_cloud,
 )
@@ -37,24 +36,48 @@ class PolicyInfo:
     data_processing: dict | None
 
 
-def observation_settings(cfg):
+def load_policy(path, *, weights=None, inference_steps=None, device="cuda:0", seed=0):
+    runtime, _, _ = restore_policy(path, weights=weights, inference_steps=inference_steps, device=device, seed=seed)
+    return runtime
+
+
+def restore_policy(path, *, weights, inference_steps, device, seed=0):
+    """Restore one inference runtime and the experiment settings used for evaluation."""
+    from dexmani_policy.agents.policies.base import instantiate_policy
+    from dexmani_policy.common.pytorch_util import get_rng_state, set_rng_state
+
+    if type(seed) is not int or seed < 0:
+        raise ValueError("seed must be a non-negative integer")
+    path = Path(path).expanduser().resolve()
+    if path.is_dir():
+        path = (path / "checkpoints/latest.pt").resolve()
+    checkpoint = load_checkpoint(path)
+    cfg = checkpoint["effective_config"]
+    step = checkpoint["global_step"]
+    if weights is None:
+        weights = "ema" if cfg["training"]["use_ema"] else "raw"
+    if weights not in {"ema", "raw"}:
+        raise ValueError("weights must be ema or raw")
+    state = checkpoint["ema_model_state"] if weights == "ema" else checkpoint["model_state"]
+    if state is None:
+        raise ValueError("Requested EMA weights are absent; select raw explicitly")
+    del checkpoint
+    if inference_steps is not None:
+        cfg["agent"]["decoder"]["num_inference_steps"] = inference_steps
+    rng_state = get_rng_state()
+    try:
+        agent = instantiate_policy(cfg)
+    finally:
+        set_rng_state(rng_state)
+
+    agent.load_for_inference(state, device)
+
     dataset = cfg["dataset"]
     dims = {key: cfg["normalization_dims"][key] for key in dataset["sensor_modalities"]}
     rgb = {
         "resize_hw": dataset.get("rgb_preprocess_size"),
         "crop_hw": dataset.get("rgb_random_crop_size"),
     } if "rgb" in dims else {}
-    return dims, rgb
-
-
-def load_policy(path, *, weights=None, inference_steps=None, device="cuda:0", seed=0):
-    if type(seed) is not int or seed < 0:
-        raise ValueError("seed must be a non-negative integer")
-    path = Path(path).expanduser().resolve()
-    if path.is_dir():
-        path = (path / "checkpoints/latest.pt").resolve()
-    agent, cfg, weights, _ = restore_policy(path, weights=weights, inference_steps=inference_steps, device=device)
-    dims, rgb = observation_settings(cfg)
     info = PolicyInfo(
         checkpoint_path=str(path),
         weights=weights,
@@ -71,7 +94,7 @@ def load_policy(path, *, weights=None, inference_steps=None, device="cuda:0", se
         control_dt_s=cfg["control_dt_s"],
         data_processing=cfg["data_processing"],
     )
-    return PolicyRuntime(agent, info, observation_dims=dims, seed=seed)
+    return PolicyRuntime(agent, info, observation_dims=dims, seed=seed), cfg, step
 
 
 class PolicyRuntime:
@@ -83,10 +106,10 @@ class PolicyRuntime:
         self.observation_dims = observation_dims
         self.generator = torch.Generator(device=next(agent.parameters()).device).manual_seed(seed)
 
-    def reset_episode(self):
-        self.generator.manual_seed(self.generator.initial_seed())
+    def reset_episode(self, *, seed=None):
+        self.generator.manual_seed(self.generator.initial_seed() if seed is None else seed)
 
-    def predict(self, observation, *, rtc_prefix=None, delay_steps=0, rtc_guidance_cap=0.0):
+    def prepare_rtc_prefix(self, rtc_prefix, delay_steps, rtc_guidance_cap):
         import torch
 
         info = self.info
@@ -96,25 +119,46 @@ class PolicyRuntime:
             raise ValueError("RTC guidance cap must be finite and nonnegative")
         if not info.supports_rtc and (rtc_prefix is not None or delay_steps or rtc_guidance_cap):
             raise NotImplementedError(f"{type(self.agent).__name__} does not support RTC")
-        if rtc_prefix is None and delay_steps:
-            raise ValueError("delay_steps must be zero without an RTC prefix")
-        if rtc_prefix is not None:
-            prefix = np.asarray(rtc_prefix)
-            if prefix.ndim != 2 or prefix.shape[1] != info.control_action_dim or prefix.dtype.kind not in "fiu":
-                raise ValueError(f"Physical RTC prefix requires real actions of shape [L, {info.control_action_dim}]")
-            if not delay_steps <= len(prefix) <= info.future_steps:
-                raise ValueError("Require delay_steps <= RTC prefix length <= future_steps")
-            prefix = contiguous_numpy(prefix, dtype=np.float32)
-            if not np.isfinite(prefix).all():
-                raise ValueError("Nonfinite physical RTC prefix")
-            rtc_prefix = None
-            if len(prefix) and rtc_guidance_cap > 0:
-                rtc_prefix = torch.from_numpy(prefix).unsqueeze(0).to(self.generator.device)
-        return predict_actions(
-            self.agent, observation, observation_dims=self.observation_dims, rgb_preprocessing=info.rgb_preprocessing,
-            generator=self.generator, rtc_prefix=rtc_prefix,
-            delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap,
+        if rtc_prefix is None:
+            if delay_steps:
+                raise ValueError("delay_steps must be zero without an RTC prefix")
+            return None
+
+        prefix = np.asarray(rtc_prefix)
+        if prefix.ndim != 2 or prefix.shape[1] != info.control_action_dim or prefix.dtype.kind not in "fiu":
+            raise ValueError(f"Physical RTC prefix requires real actions of shape [L, {info.control_action_dim}]")
+        if not delay_steps <= len(prefix) <= info.future_steps:
+            raise ValueError("Require delay_steps <= RTC prefix length <= future_steps")
+        prefix = contiguous_numpy(prefix, dtype=np.float32)
+        if not np.isfinite(prefix).all():
+            raise ValueError("Nonfinite physical RTC prefix")
+        if not len(prefix) or rtc_guidance_cap == 0:
+            return None
+        return torch.from_numpy(prefix).unsqueeze(0).to(self.generator.device)
+
+    def predict(self, observation, *, rtc_prefix=None, delay_steps=0, rtc_guidance_cap=0.0):
+        """返回由策略解码并反归一化的完整未来动作窗口。"""
+        import torch
+
+        info = self.info
+        device = self.generator.device
+        prefix = self.prepare_rtc_prefix(rtc_prefix, delay_steps, rtc_guidance_cap)
+        observations = prepare_observations(
+            observation, observation_dims=self.observation_dims, device=device,
+            n_obs_steps=info.n_obs_steps, rgb_preprocessing=info.rgb_preprocessing,
         )
+        with torch.inference_mode(), torch.autocast(device_type=device.type, enabled=False):
+            prediction = self.agent.predict_action(
+                observations, generator=self.generator, rtc_prefix=prefix,
+                delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap,
+            )
+        expected = (1, info.future_steps, info.control_action_dim)
+        if prediction.shape != expected:
+            raise ValueError(f"Physical policy prediction requires shape {expected}, got {tuple(prediction.shape)}")
+        actions = prediction[0].to(device="cpu", dtype=torch.float32).contiguous().numpy()
+        if not np.isfinite(actions).all():
+            raise ValueError("Nonfinite physical policy prediction")
+        return actions
 
     def warmup(self, observation, *, rtc_delay=0, rtc_guidance_cap=None):
         generator_state = self.generator.get_state()
@@ -168,51 +212,3 @@ def prepare_observations(observation, *, observation_dims, n_obs_steps, rgb_prep
     if "rgb" in tensors:
         preprocess_rgb(tensors, **rgb_preprocessing)
     return {name: tensor.unsqueeze(0).to(device) for name, tensor in tensors.items()}
-
-
-def predict_actions(agent, observation, *, observation_dims, rgb_preprocessing, generator, **kwargs):
-    """返回由策略解码并反归一化的完整未来动作窗口。"""
-    import torch
-
-    device = generator.device
-    observations = prepare_observations(
-        observation, observation_dims=observation_dims, device=device,
-        n_obs_steps=agent.n_obs_steps, rgb_preprocessing=rgb_preprocessing,
-    )
-    with torch.inference_mode(), torch.autocast(device_type=device.type, enabled=False):
-        result = agent.predict_action(observations, generator=generator, **kwargs)
-    prediction = result["future_actions"]
-    expected = (1, agent.future_steps, agent.action_dim)
-    if tuple(prediction.shape) != expected:
-        raise ValueError(f"Physical policy prediction requires shape {expected}, got {tuple(prediction.shape)}")
-    actions = prediction[0].to(device="cpu", dtype=torch.float32).contiguous().numpy()
-    if not np.isfinite(actions).all():
-        raise ValueError("Nonfinite physical policy prediction")
-    return actions
-
-
-def restore_policy(path, *, weights, inference_steps, device):
-    from dexmani_policy.common.pytorch_util import get_rng_state, set_rng_state
-
-    checkpoint = load_checkpoint(path)
-    cfg = checkpoint.effective_config
-    step = checkpoint.global_step
-    if weights is None:
-        weights = "ema" if cfg["training"]["use_ema"] else "raw"
-    if weights not in {"ema", "raw"}:
-        raise ValueError("weights must be ema or raw")
-    state = checkpoint.ema_model_state if weights == "ema" else checkpoint.model_state
-    if state is None:
-        raise ValueError("Requested EMA weights are absent; select raw explicitly")
-    del checkpoint
-    if inference_steps is not None:
-        cfg["agent"]["decoder"]["num_inference_steps"] = inference_steps
-    rng_state = get_rng_state()
-    try:
-        agent = instantiate_policy(cfg)
-    finally:
-        set_rng_state(rng_state)
-
-    agent.configure_normalizer(cfg["normalization_dims"], cfg["normalization"])
-    agent.load_for_inference(state, device)
-    return agent, cfg, weights, step

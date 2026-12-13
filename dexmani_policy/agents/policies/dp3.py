@@ -23,38 +23,26 @@ class DP3Encoder(nn.Module):
         num_points: int,
         n_obs_steps: int,
         state_out_dim: int,
-        fps_random_config: dict | None,
+        fps_random_start: bool,
     ) -> None:
         super().__init__()
-        self.pc_encoder: PointNet | MultiStagePointNet
-        if encoder_type == "dp3":
-            self.pc_encoder = PointNet(input_channels=pc_dim, output_channels=pc_out_dim)
-        elif encoder_type == "idp3":
-            self.pc_encoder = MultiStagePointNet(input_channels=pc_dim, output_channels=pc_out_dim)
-        else:
-            raise ValueError(f"encoder_type must be 'dp3' or 'idp3', got {encoder_type!r}")
+        pointnet = {"dp3": PointNet, "idp3": MultiStagePointNet}[encoder_type]
+        self.pc_encoder = pointnet(input_channels=pc_dim, output_channels=pc_out_dim)
         self.state_encoder = StateEncoder(state_dim, state_out_dim)
         self.state_key = state_key
         self.pc_dim = pc_dim
         self.num_points = num_points
         self.n_obs_steps = n_obs_steps
-        self.fps_random_config = fps_random_config
+        self.fps_random_start = fps_random_start
         self.out_dim = n_obs_steps * (self.pc_encoder.out_dim + self.state_encoder.out_dim)
 
     def forward(self, obs: dict) -> torch.Tensor:
         pc = preprocess_point_cloud(
             obs["point_cloud"][..., :self.pc_dim],
             self.num_points,
-            self.fps_random_config,
-            training=self.training,
+            random_start=self.training and self.fps_random_start,
         )
-        features = torch.cat(
-            [
-                self.pc_encoder(pc),
-                self.state_encoder(obs[self.state_key]),
-            ],
-            dim=-1,
-        )
+        features = torch.cat((self.pc_encoder(pc), self.state_encoder(obs[self.state_key])), dim=-1)
         return features.unflatten(0, (-1, self.n_obs_steps)).flatten(1)
 
 

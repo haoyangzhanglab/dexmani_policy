@@ -8,15 +8,9 @@ from dexmani_policy.common.io_util import atomic_path
 DEXJOCO_RNG_NAMES = ("reset_rng", "dynamics_rng", "visual_rng")
 
 
-def numpy_json_value(value):
-    if isinstance(value, (np.ndarray, np.generic)):
-        return value.tolist()
-    raise TypeError(f"Cannot serialize {type(value).__name__} as JSON")
-
-
 def save_artifact(path: Path, actions: np.ndarray, state: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(state, default=numpy_json_value, allow_nan=False)
+    payload = json.dumps(state, default=lambda value: value.tolist(), allow_nan=False)
     with atomic_path(path) as temporary, temporary.open("wb") as stream:
         np.savez_compressed(stream, actions=actions, metadata=payload)
 

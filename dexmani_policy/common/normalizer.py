@@ -1,26 +1,7 @@
-from collections.abc import Iterable
-
 import torch
 from torch import nn
 
 from dexmani_policy.common.config import FIXED_OBSERVATION_SHAPES
-
-
-def normalization_feature_shapes(dims, spec, *, required_identity_fields=()):
-    shapes = {}
-    identity_fields = {"rgb", *required_identity_fields}
-    for key, width in dims.items():
-        mode = spec[key]
-        if key == "action" and mode == "identity":
-            raise ValueError("action must use limits or mean_std")
-        if mode == "identity":
-            continue
-        if key in identity_fields:
-            raise ValueError(f"{key} must use identity")
-        if mode not in {"limits", "mean_std"}:
-            raise ValueError(f"Invalid normalization mode for {key}: {mode!r}")
-        shapes[key] = FIXED_OBSERVATION_SHAPES.get(key, (width,))
-    return shapes
 
 
 class FieldNormalizer(nn.Module):
@@ -48,21 +29,6 @@ class FieldNormalizer(nn.Module):
         scale, offset = self.scale, self.offset
         value = torch.as_tensor(value, dtype=scale.dtype, device=scale.device)
         return (value - offset).div_(scale)
-
-
-def feature_chunks(key, chunks):
-    feature_shape = None
-    for chunk in chunks:
-        values = torch.as_tensor(chunk)
-        if not values.numel():
-            continue
-        if feature_shape is None:
-            feature_shape = FIXED_OBSERVATION_SHAPES.get(key, values.shape[-1:])
-        if values.shape[-len(feature_shape):] != feature_shape:
-            raise ValueError(f"Normalization data for {key} requires trailing shape {tuple(feature_shape)}")
-        yield values.reshape(-1, *feature_shape)
-    if feature_shape is None:
-        raise ValueError(f"Insufficient samples for {key}")
 
 
 def fit_limits(chunks):
@@ -102,22 +68,21 @@ def fit_mean_std(chunks):
 
 
 class LinearNormalizer(nn.Module):
-    def __init__(self, feature_shapes=None):
+    def __init__(self, dims, modes, *, required_identity_fields=()):
         super().__init__()
         self.fields = nn.ModuleDict()
-        for key, shape in (feature_shapes or {}).items():
+        for key, width in dims.items():
+            mode = modes[key]
+            if mode == "identity":
+                if key == "action":
+                    raise ValueError("action must use limits or mean_std")
+                continue
+            if key == "rgb" or key in required_identity_fields:
+                raise ValueError(f"{key} must use identity")
+            if mode not in {"limits", "mean_std"}:
+                raise ValueError(f"Invalid normalization mode for {key}: {mode!r}")
+            shape = FIXED_OBSERVATION_SHAPES.get(key, (width,))
             self.fields[key] = FieldNormalizer(torch.ones(shape), torch.zeros(shape))
-
-    @torch.no_grad()
-    def fit_field(self, key: str, chunks: Iterable, *, mode: str = "limits") -> None:
-        samples = feature_chunks(key, chunks)
-        if mode == "limits":
-            scale, offset = fit_limits(samples)
-        elif mode == "mean_std":
-            scale, offset = fit_mean_std(samples)
-        else:
-            raise ValueError(f"Cannot fit {key} with mode={mode!r}")
-        self.fields[key] = FieldNormalizer(scale, offset, key=key)
 
     def __getitem__(self, key) -> FieldNormalizer:
         return self.fields[key]

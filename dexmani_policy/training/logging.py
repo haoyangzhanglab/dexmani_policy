@@ -1,8 +1,7 @@
 import json
 import os
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Any
 
 import torch
 from omegaconf import OmegaConf
@@ -10,65 +9,49 @@ from omegaconf import OmegaConf
 from dexmani_policy.training.config import save_run_config
 
 
-class ExperimentLogger:
-    def __init__(self, cfg, *, resume_step: int | None = None):
-        workspace = cfg.workspace
-        self.output_dir = Path(workspace.output_dir)
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        with ExitStack() as resources:
-            self.metrics_file = resources.enter_context((self.output_dir / "metrics.jsonl").open("a+b"))
-            if resume_step is not None:
-                self.metrics_file.seek(0)
-                while line := self.metrics_file.readline():
-                    if not line.endswith(b"\n") or json.loads(line)["step"] > resume_step:
-                        self.metrics_file.truncate(self.metrics_file.tell() - len(line))
-                        break
-            save_run_config(cfg)
-            self.wandb_run = None
-            wandb_cfg = workspace.get("wandb_cfg")
-            if workspace.get("wandb_enabled", True) and wandb_cfg is not None:
-                os.environ.setdefault("WANDB_SILENT", "true")
-                import wandb
+@contextmanager
+def experiment_logger(cfg, *, resume_step=0):
+    workspace = cfg.workspace
+    directory = Path(workspace.output_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as resources:
+        metrics = resources.enter_context((directory / "metrics.jsonl").open("a+b"))
+        if resume_step:
+            # Discard partial lines and updates newer than the last checkpoint.
+            metrics.seek(0)
+            while line := metrics.readline():
+                if not line.endswith(b"\n") or json.loads(line)["step"] > resume_step:
+                    metrics.truncate(metrics.tell() - len(line))
+                    break
+        save_run_config(cfg)
+        run = None
+        if workspace.get("wandb_enabled", True) and workspace.wandb_cfg is not None:
+            os.environ.setdefault("WANDB_SILENT", "true")
+            import wandb
 
-                self.wandb_run = wandb.init(
-                    dir=str(self.output_dir),
-                    settings=wandb.Settings(disable_git=True), **wandb_cfg,
-                )
-                resources.callback(self.wandb_run.finish)
-                self.wandb_run.config.update(OmegaConf.to_container(cfg, resolve=True))
-            self.resources = resources.pop_all()
+            run = wandb.init(dir=str(directory), settings=wandb.Settings(disable_git=True), **workspace.wandb_cfg)
+            resources.callback(run.finish)
+            run.config.update(OmegaConf.to_container(cfg, resolve=True))
 
-    def log(self, data: dict[str, Any], step: int):
-        record = {"step": step, **data}
-        line = json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n"
-        self.metrics_file.write(line.encode("utf-8"))
-        self.metrics_file.flush()
-        if self.wandb_run is not None:
-            self.wandb_run.log(data, step=step)
+        def log(data, step):
+            line = json.dumps({"step": step, **data}, ensure_ascii=False, allow_nan=False)
+            metrics.write((line + "\n").encode())
+            metrics.flush()
+            if run is not None:
+                run.log(data, step=step)
 
-    def close(self):
-        self.resources.close()
+        yield log
 
 
 def accumulate_metrics(totals, metrics, *, weight: int) -> None:
     """Accumulate detached scalars without synchronizing the device."""
     for key, value in metrics.items():
-        if isinstance(value, torch.Tensor):
-            value = value.float()
-        totals[key] = totals.get(key, 0.0) + value * weight
+        totals[key] = totals.get(key, 0.0) + value.float() * weight
 
 
-def to_log_scalars(metrics: dict[str, Any]) -> dict[str, float]:
-    scalars = {}
-    tensors = {}
-    for key, value in metrics.items():
-        if isinstance(value, torch.Tensor):
-            tensors[key] = value
-        else:
-            scalars[key] = float(value)
-    if tensors:
-        scalars.update(zip(tensors, torch.stack(list(tensors.values())).cpu().tolist()))
-    return scalars
+def to_log_scalars(metrics: dict[str, torch.Tensor]) -> dict[str, float]:
+    """Transfer all scalar metrics to the host together."""
+    return dict(zip(metrics, torch.stack(list(metrics.values())).tolist()))
 
 
 def print_param_count(agent) -> None:
@@ -79,13 +62,3 @@ def print_param_count(agent) -> None:
         if parameter.requires_grad:
             trainable += count
     print(f"[{type(agent).__name__}] parameters={total / 1e6:.2f} M, trainable={trainable / 1e6:.2f} M")
-
-
-def print_training_recipe(cfg, *, updates_per_epoch):
-    batch = cfg.dataloader.batch_size
-    accumulation = cfg.training.loop.gradient_accumulation_steps
-    print(
-        f"[Training] batch={batch}, accumulation={accumulation}, "
-        f"updates/epoch={updates_per_epoch}, "
-        f"total updates={cfg.training.loop.total_train_steps}"
-    )

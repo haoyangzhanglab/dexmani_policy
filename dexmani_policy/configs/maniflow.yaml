@@ -1,49 +1,30 @@
-defaults:
-  - common
-  - _self_
-
-# ManiFlow：结合 flow matching 与 EMA 一致性训练。
-# 位置编码适配：动作使用可学习位置 embedding；同一观测帧的点共享帧位置 embedding，无点序号编码。
+defaults: [common, _self_]
 
 policy_name: maniflow
+
+dataset:
+  sensor_modalities: ["${agent.encoder.state_key}", point_cloud]
+  # 保留逐点 token，避免 dropout 复制点后改变交叉注意力权重。
+  augmentation_cfg:
+    pc:
+      coord_noise: {noise_std: 0.002, prob: 1.0}
+      color: {brightness: 0.125, contrast: 0.5, saturation: 0.5, prob: 1.0}
+    state:
+      noise: {noise_std: 0.0002, prob: 1.0}
 
 normalization:
   joint_state: limits
   point_cloud: identity  # XYZ 保留物理坐标，RGB 保持 [0, 1]。
 
-dataloader:
-  batch_size: 128
-  drop_last: true
-
-dataset:
-  sensor_modalities: ["${agent.encoder.state_key}", "point_cloud"]
-
-  # 不使用点 dropout，避免重复 token 改变交叉注意力权重。
-  augmentation_cfg:
-    pc:
-      coord_noise: {noise_std: 0.002, prob: 1.0}
-      color:       {brightness: 0.125, contrast: 0.5, saturation: 0.5, prob: 1.0}
-    state:
-      noise:       {noise_std: 0.0002, prob: 1.0}
-
 agent:
   _target_: dexmani_policy.agents.policies.maniflow.ManiFlow
-  action_dim: null
-
   encoder:
     state_key: joint_state
-    pc_dim: 6
     state_dim: null
     state_out_dim: 64
+    pc_dim: 6
     num_points: 256
-
-    # 输入点数超过 num_points 时才执行 FPS。
-    fps_random_config:
-      use_random: true
-      use_random_start: true
-      use_shuffle_output: true
-
-    # PointNetDense 保留逐点 token。
+    fps_random_start: true
     pc_encoder_config:
       out_channels: 128
 
@@ -56,15 +37,13 @@ agent:
     # qkv_bias 和 qk_norm 仅作用于交叉注意力。
     qkv_bias: false
     qk_norm: true
-
     timestep_embed_dim: 128
     target_t_embed_dim: 128
 
   decoder:
     action_repeat: 1
-
     denoise_timesteps: 10
-    num_inference_steps: 10  # 默认 Euler 推理步数。
+    num_inference_steps: 10
     flow_batch_ratio: 0.75
     t_sample_mode_for_flow: beta
     t_sample_mode_for_consistency: discrete
@@ -72,7 +51,6 @@ agent:
     target_t_sample_mode: relative
 
 optimizer:
-  lr: 1.0e-4
   weight_decay: 1.0e-3
   betas: [0.9, 0.95]
   obs_lr: 1.0e-4

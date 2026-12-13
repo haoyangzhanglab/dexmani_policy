@@ -28,7 +28,7 @@ def grouped_cross_attention(query, context_kv, q_norm):
 
 
 class CrossAttention(nn.Module):
-    def __init__(self, dim, num_heads=8, qkv_bias=False, qk_norm=False):
+    def __init__(self, dim, num_heads, qkv_bias, qk_norm):
         super().__init__()
         self.num_heads = num_heads
         self.head_dim = dim // num_heads
@@ -63,32 +63,11 @@ class AdaLNModulation(nn.Module):
 
 
 class DiTXBlock(nn.Module):
-    def __init__(
-        self,
-        hidden_size,
-        num_heads,
-        mlp_ratio=4.0,
-        p_drop_attn=0.0,
-        qkv_bias=False,
-        qk_norm=True,
-    ):
+    def __init__(self, hidden_size, n_head, mlp_ratio, p_drop_attn, qkv_bias, qk_norm):
         super().__init__()
-
-        # ManiFlow self-attention keeps biased QKV; QK options apply only to cross-attention.
-        self.self_attn = nn.MultiheadAttention(
-            hidden_size,
-            num_heads,
-            batch_first=True,
-            dropout=p_drop_attn,
-        )
-
-        self.cross_attn = CrossAttention(
-            dim=hidden_size,
-            num_heads=num_heads,
-            qkv_bias=qkv_bias,
-            qk_norm=qk_norm,
-        )
-
+        # ManiFlow self-attention keeps biased QKV. QK options apply only to cross-attention.
+        self.self_attn = nn.MultiheadAttention(hidden_size, n_head, batch_first=True, dropout=p_drop_attn)
+        self.cross_attn = CrossAttention(hidden_size, n_head, qkv_bias, qk_norm)
         self.mlp = Mlp(
             in_features=hidden_size,
             hidden_features=int(hidden_size * mlp_ratio),
@@ -102,36 +81,36 @@ class DiTXBlock(nn.Module):
 
     def forward(self, x, modulation, context_kv):
         (
-            shift_msa,
-            scale_msa,
-            gate_msa,
-            shift_cross,
-            scale_cross,
-            gate_cross,
-            shift_mlp,
-            scale_mlp,
-            gate_mlp,
+            shift_msa, scale_msa, gate_msa,
+            shift_cross, scale_cross, gate_cross,
+            shift_mlp, scale_mlp, gate_mlp,
         ) = modulation.unsqueeze(1).unbind(dim=2)
 
-        normed_x = modulate(self.norm1(x), shift_msa, scale_msa)
-        self_attn_output = self.self_attn(
-            normed_x, normed_x, normed_x, need_weights=False,
-        )[0]
-        x = x + gate_msa * self_attn_output
-
-        normed_x_cross = modulate(self.norm2(x), shift_cross, scale_cross)
-        cross_attn_output = self.cross_attn(normed_x_cross, context_kv)
-        x = x + gate_cross * cross_attn_output
-
-        normed_x_mlp = modulate(self.norm3(x), shift_mlp, scale_mlp)
-        mlp_output = self.mlp(normed_x_mlp)
-        x = x + gate_mlp * mlp_output
-
-        return x
+        query = modulate(self.norm1(x), shift_msa, scale_msa)
+        x = x + gate_msa * self.self_attn(query, query, query, need_weights=False)[0]
+        query = modulate(self.norm2(x), shift_cross, scale_cross)
+        x = x + gate_cross * self.cross_attn(query, context_kv)
+        return x + gate_mlp * self.mlp(modulate(self.norm3(x), shift_mlp, scale_mlp))
 
 
 class DiTXBackbone(nn.Module):
     """Share observation conditioning across single-time and consistency flows."""
+
+    def __init__(self, horizon, action_dim, hidden_dim, n_obs_steps, obs_token_dim, *, factorized=False):
+        super().__init__()
+        self.action_shape = (horizon, action_dim)
+        self.action_io = FactorizedActionIO(horizon, hidden_dim, action_dim) if factorized else None
+        if self.action_io is None:
+            self.input_embedder = nn.Linear(action_dim, hidden_dim)
+            self.input_pos_embed = nn.Parameter(torch.zeros(1, horizon, hidden_dim))
+        self.context_embedder = nn.Linear(obs_token_dim, hidden_dim)
+        self.context_frame_pos_embed = nn.Parameter(torch.zeros(1, n_obs_steps, hidden_dim))
+
+    def build_blocks(self, hidden_dim, n_layers, **block_config):
+        self.adaln_modulation = AdaLNModulation(hidden_dim, n_layers)
+        self.ditx_blocks = nn.ModuleList(DiTXBlock(hidden_dim, **block_config) for _ in range(n_layers))
+        if self.action_io is None:
+            self.final_layer = DiTXOutput(hidden_dim, self.action_shape[1])
 
     def embed_context(self, context):
         tokens = self.context_embedder(context)
@@ -151,46 +130,14 @@ class DiTXBackbone(nn.Module):
 
 class DiTX(DiTXBackbone):
     def __init__(
-        self,
-        horizon: int,
-        action_dim: int,
-        n_obs_steps: int,
-        obs_token_dim: int,
-        timestep_embed_dim: int = 128,
-        n_layers: int = 8,
-        hidden_dim: int = 768,
-        n_head: int = 8,
-        mlp_ratio: float = 4.0,
-        p_drop_attn: float = 0.1,
-        qkv_bias: bool = False,
-        qk_norm: bool = True,
-        factorized: bool = False,
+        self, horizon: int, action_dim: int, n_obs_steps: int, obs_token_dim: int,
+        hidden_dim: int, timestep_embed_dim: int, factorized: bool, **block_config,
     ) -> None:
-        super().__init__()
-
-        self.action_io = FactorizedActionIO(horizon, hidden_dim, action_dim) if factorized else None
-        if self.action_io is None:
-            self.input_embedder = nn.Linear(action_dim, hidden_dim)
-            self.input_pos_embed = nn.Parameter(torch.zeros(1, horizon, hidden_dim))
-        self.context_embedder = nn.Linear(obs_token_dim, hidden_dim)
-        self.context_frame_pos_embed = nn.Parameter(torch.zeros(1, n_obs_steps, hidden_dim))
+        super().__init__(horizon, action_dim, hidden_dim, n_obs_steps, obs_token_dim, factorized=factorized)
         self.timestep_embedder = TimestepMLP(
             timestep_embed_dim, hidden_dim, embedding=FlowTimestepEmbedding(timestep_embed_dim),
         )
-        self.adaln_modulation = AdaLNModulation(hidden_dim, n_layers)
-        self.ditx_blocks = nn.ModuleList(
-            DiTXBlock(
-                hidden_size=hidden_dim,
-                num_heads=n_head,
-                mlp_ratio=mlp_ratio,
-                p_drop_attn=p_drop_attn,
-                qkv_bias=qkv_bias,
-                qk_norm=qk_norm,
-            )
-            for _ in range(n_layers)
-        )
-        if self.action_io is None:
-            self.final_layer = DiTXOutput(hidden_dim, action_dim)
+        self.build_blocks(hidden_dim, **block_config)
         self.initialize_weights()
 
     def initialize_weights(self) -> None:
@@ -234,47 +181,14 @@ class DiTX(DiTXBackbone):
 
 class ConsistencyDiTX(DiTXBackbone):
     def __init__(
-        self,
-        horizon: int,
-        action_dim: int,
-        n_obs_steps: int,
-        obs_token_dim: int,
-        timestep_embed_dim: int = 128,
-        target_t_embed_dim: int = 128,
-        n_layers: int = 12,
-        hidden_dim: int = 768,
-        n_head: int = 8,
-        mlp_ratio: float = 4.0,
-        p_drop_attn: float = 0.1,
-        qkv_bias: bool = False,
-        qk_norm: bool = True,
-    ):
-        super().__init__()
-
-        self.input_embedder = nn.Linear(action_dim, hidden_dim)
-        self.input_pos_embed = nn.Parameter(torch.zeros(1, horizon, hidden_dim))
-
-        self.context_embedder = nn.Linear(obs_token_dim, hidden_dim)
-        self.context_frame_pos_embed = nn.Parameter(torch.zeros(1, n_obs_steps, hidden_dim))
+        self, horizon: int, action_dim: int, n_obs_steps: int, obs_token_dim: int,
+        hidden_dim: int, timestep_embed_dim: int, target_t_embed_dim: int, **block_config,
+    ) -> None:
+        super().__init__(horizon, action_dim, hidden_dim, n_obs_steps, obs_token_dim)
         self.timestep_embedder = TimestepMLP(timestep_embed_dim, hidden_dim)
         self.target_t_embedder = TimestepMLP(target_t_embed_dim, hidden_dim)
-
         self.timestep_and_target_t_fusion = nn.Linear(hidden_dim * 2, hidden_dim)
-        self.adaln_modulation = AdaLNModulation(hidden_dim, n_layers)
-
-        self.ditx_blocks = nn.ModuleList(
-            DiTXBlock(
-                hidden_size=hidden_dim,
-                num_heads=n_head,
-                mlp_ratio=mlp_ratio,
-                p_drop_attn=p_drop_attn,
-                qkv_bias=qkv_bias,
-                qk_norm=qk_norm,
-            )
-            for _ in range(n_layers)
-        )
-        self.final_layer = DiTXOutput(hidden_dim, action_dim)
-
+        self.build_blocks(hidden_dim, **block_config)
         self.initialize_weights()
 
     def initialize_weights(self):
@@ -306,16 +220,9 @@ class ConsistencyDiTX(DiTXBackbone):
         x = self.input_embedder(x)
         x = x + self.input_pos_embed.to(dtype=x.dtype)
 
-        timestep = batch_timesteps(timestep, x)
-        timestep_embed = self.timestep_embedder(timestep)
-
-        target_t = batch_timesteps(target_t, x)
-        target_t_embed = self.target_t_embedder(target_t)
-
-        time_c = self.timestep_and_target_t_fusion(
-            torch.cat([timestep_embed, target_t_embed], dim=-1)
-        )
-
-        modulations = self.adaln_modulation(time_c)
+        time = self.timestep_embedder(batch_timesteps(timestep, x))
+        target = self.target_t_embedder(batch_timesteps(target_t, x))
+        condition = self.timestep_and_target_t_fusion(torch.cat((time, target), dim=-1))
+        modulations = self.adaln_modulation(condition)
         x = self.forward_blocks(x, modulations, context, context_kv)
         return self.final_layer(x)

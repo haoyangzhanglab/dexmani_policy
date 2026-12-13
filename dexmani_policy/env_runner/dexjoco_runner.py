@@ -5,7 +5,10 @@ from typing import Any
 
 import numpy as np
 
-from dexmani_policy.common.config import dexjoco_observation_processing
+from dexmani_policy.common.config import (
+    dexjoco_observation_processing,
+    validate_control_dt,
+)
 from dexmani_policy.common.pytorch_util import set_seed
 from dexmani_policy.env_runner.sim_runner import EpisodeRunner
 from dexmani_policy.evaluation.artifact import DEXJOCO_RNG_NAMES
@@ -33,57 +36,57 @@ def blend_action_overlap(previous: np.ndarray, current: np.ndarray) -> None:
 class DexJoCoRunner(EpisodeRunner):
     simulator = "dexjoco"
 
-    def __init__(self, *args, data_processing, env_kwargs=None, env_rebuild_interval=0, blend_actions=False, **kwargs):
-        # DexJoCo rand_obj samples the layout at reset with visual and dynamics randomization off.
-        env_kwargs = {**(env_kwargs or {}), "randomize": False, "randomize_dynamics": False}
-        if "rgb" in data_processing:
-            rgb = data_processing["rgb"]
-            height, width = rgb["size"]
-            env_kwargs.update(rgb_key=rgb["camera"], render_height=height, render_width=width)
-        if "point_cloud" in data_processing:
-            cloud = data_processing["point_cloud"]
-            env_kwargs.update(num_points=cloud["num_points"], workspace=cloud["frame"] == "base")
-        super().__init__(
-            *args, env_kwargs=env_kwargs, action_blender=blend_action_overlap if blend_actions else None, **kwargs,
-        )
-        if blend_actions and self.agent.action_dim not in (22, 44):
-            raise ValueError("DexJoCo action blending requires 22 or 44 physical action dimensions")
-        if blend_actions and self.agent.future_steps - self.action_steps < 2:
-            raise ValueError("--blend-actions requires at least two overlapping actions")
+    def __init__(self, policy, *, env_rebuild_interval=0, blend_actions=False, **kwargs):
+        super().__init__(policy, **kwargs)
+        info = policy.info
+        if info.action_mode != "eef_rotvec":
+            raise ValueError("DexJoCo requires action_rotvec")
         if env_rebuild_interval != 0:
             raise ValueError("DexJoCo uses one environment per eval_seed and requires env_rebuild_interval=0")
-        self.data_processing = data_processing
+        if blend_actions:
+            if info.control_action_dim not in (22, 44):
+                raise ValueError("DexJoCo action blending requires 22 or 44 physical action dimensions")
+            if info.future_steps - self.action_steps < 2:
+                raise ValueError("--blend-actions requires at least two overlapping actions")
+            self.action_blender = blend_action_overlap
+
+        # DexJoCo rand_obj samples the layout at reset with visual and dynamics randomization off.
+        self.env_kwargs = {**self.env_kwargs, "randomize": False, "randomize_dynamics": False}
+        if "rgb" in info.data_processing:
+            rgb = info.data_processing["rgb"]
+            height, width = rgb["size"]
+            self.env_kwargs.update(rgb_key=rgb["camera"], render_height=height, render_width=width)
+        if "point_cloud" in info.data_processing:
+            cloud = info.data_processing["point_cloud"]
+            self.env_kwargs.update(num_points=cloud["num_points"], workspace=cloud["frame"] == "base")
 
     def run(self, *, eval_dir: Path, eval_seed: int, episodes_per_seed: int,
             video: bool = False, save_replay: bool = False) -> Generator[dict[str, Any], None, None]:
         from dexjoco.policy_env import DexJoCoEnv
 
         set_seed(eval_seed)
+        info = self.policy.info
         env_kwargs = {
-            **self.env_kwargs, "sensor_modalities": tuple(self.observation_dims),
+            **self.env_kwargs, "sensor_modalities": info.observation_fields,
             "action_format": "rotvec", "seed": eval_seed, "record_video": video,
-            "pc_dim": self.observation_dims.get("point_cloud", 6), "device": next(self.agent.parameters()).device,
+            "pc_dim": self.policy.observation_dims.get("point_cloud", 6), "device": self.policy.generator.device,
         }
-        with closing(DexJoCoEnv(self.task_name, **env_kwargs)) as env:
-            self.validate_env(env)
+        with closing(DexJoCoEnv(info.task_name, **env_kwargs)) as env:
+            validate_control_dt(env.dt, info.control_dt_s)
+            processing = dexjoco_observation_processing(env.data_processing, info.observation_fields)
+            if processing != info.data_processing:
+                raise ValueError(f"DexJoCo observation mismatch: checkpoint={info.data_processing}, environment={processing}")
+
             for index in range(episodes_per_seed):
+                if save_replay:
+                    rng = {name: getattr(env.unwrapped, name).get_state() for name in DEXJOCO_RNG_NAMES}
+                observation, reset_info = env.reset()
                 replay_state = None
                 if save_replay:
-                    replay_state = {"rng_before_reset": {
-                        name: getattr(env.unwrapped, name).get_state() for name in DEXJOCO_RNG_NAMES
-                    }}
-                observation, reset_info = env.reset()
-                if replay_state is not None:
-                    replay_state["initial_state"] = reset_info["initial_state"]
+                    replay_state = {"rng_before_reset": rng, "initial_state": reset_info["initial_state"]}
                 # Pair policy noise across runs without reseeding the environment.
                 episode_seed = np.random.SeedSequence([eval_seed, index]).generate_state(1).item()
-                yield self.episode_result(
+                yield self.run_episode(
                     env, observation, eval_seed=eval_seed, index=index, video=video, eval_dir=eval_dir,
                     replay_state=replay_state, episode_seed=episode_seed,
                 )
-
-    def validate_env(self, env):
-        processing = dexjoco_observation_processing(env.data_processing, self.observation_dims)
-        if processing != self.data_processing:
-            raise ValueError(f"DexJoCo observation mismatch: checkpoint={self.data_processing}, environment={processing}")
-        super().validate_env(env)

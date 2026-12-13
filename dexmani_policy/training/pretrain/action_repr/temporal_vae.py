@@ -1,7 +1,5 @@
 """Train the temporal action VAE on the policy's padded demonstration windows."""
 
-from functools import cached_property
-
 import numpy as np
 import torch
 from torch import nn
@@ -16,36 +14,19 @@ from dexmani_policy.datasets.demonstration import DemonstrationDataset
 def vae_batches(dataset: DemonstrationDataset, obs_keys, device):
     """Read all training windows for latent statistics without loading the policy's RGB."""
     batch_size = 256 if obs_keys else 1024
-    read = dataset.episode_store.read_rows_by_chunk
+    keys = [dataset.action_key, *obs_keys]
     for start in range(0, len(dataset), batch_size):
         indices = np.arange(start, min(start + batch_size, len(dataset)))
-        rows, _ = dataset.sampler.window_rows(indices)
-        actions = torch.as_tensor(read(dataset.action_key, rows), device=device)
-        obs = {}
-        for key in obs_keys:
-            columns, steps = dataset.sampler.fields[key]
-            values = read(key, rows[:, :steps], columns=columns)
-            obs[key] = torch.as_tensor(values, device=device)
+        batch, _, _ = dataset.sampler.sample_batch(indices, keys)
+        actions = torch.as_tensor(batch[dataset.action_key], device=device)
+        obs = {key: torch.as_tensor(batch[key], device=device) for key in obs_keys}
         yield actions, obs
 
 
 class ActionWindowDataset(DemonstrationDataset):
-    """Cache training actions once per frame and gather only the requested windows."""
-
-    @cached_property
-    def action_frames(self):
-        store = self.episode_store
-        lengths = store.episode_lengths * self.train_mask
-        return store.read_action_frames(self.action_key, self.train_mask), lengths.cumsum() - lengths
-
     def __getitems__(self, indices):
-        frames, starts = self.action_frames
-        rows, valid = self.sampler.window_rows(indices, episode_starts=starts)
-        actions = torch.from_numpy(frames[rows])
-        return [
-            {"obs": {}, "action": action, "action_valid": mask}
-            for action, mask in zip(actions, torch.from_numpy(valid))
-        ]
+        batch, _, _ = self.sampler.sample_batch(indices)
+        return [{"action": action} for action in torch.from_numpy(batch[self.action_key])]
 
 
 class CoLAPretrain(Policy):
@@ -55,15 +36,13 @@ class CoLAPretrain(Policy):
         return nn.Identity(), 0
 
     def __init__(
-        self, horizon: int, n_obs_steps: int, n_action_steps: int, action_dim: int,
+        self, horizon: int, n_obs_steps: int, action_dim: int,
         vae: dict, kl_weight: float, smooth_weight: float, delta_weight: float,
         center_rotvec: bool = False, encoder: dict | None = None,
     ):
         obs_encoder, condition_dim = self.build_encoder(n_obs_steps, encoder)
         codec = TemporalActionVAE(action_dim, horizon=horizon, condition_dim=condition_dim, **vae)
-        super().__init__(
-            obs_encoder, codec, horizon, n_obs_steps, n_action_steps, action_dim, center_rotvec=center_rotvec,
-        )
+        super().__init__(obs_encoder, codec, horizon, n_obs_steps, center_rotvec=center_rotvec)
         self.kl_weight = kl_weight
         self.smooth_weight = smooth_weight if codec.num_segments > 1 else 0.0
         self.delta_weight = delta_weight if horizon > 1 else 0.0
@@ -74,9 +53,9 @@ class CoLAPretrain(Policy):
     def kl_loss(self, mu, logvar, condition):
         return 0.5 * (mu.square() + logvar.exp() - 1 - logvar).mean()
 
-    def forward(self, batch: dict, *, log_metrics: bool = True, ema_agent: Policy | None = None):
+    def forward(self, batch: dict, *, log_metrics: bool = True):
         actions = self.encode_actions(batch["action"])
-        condition = self.encode_obs(batch["obs"]) if batch["obs"] else None
+        condition = self.encode_obs(batch["obs"]) if "obs" in batch else None
         mu, logvar = self.action_decoder.encode(actions, condition)
         latent = mu + (0.5 * logvar).exp() * torch.randn_like(mu)
         reconstruction = self.action_decoder.decode(latent)

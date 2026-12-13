@@ -30,14 +30,14 @@ class CordViP(DP):
     supported_action_keys = ("action",)
 
     def __init__(
-        self, horizon: int, n_obs_steps: int, n_action_steps: int, action_dim: int,
+        self, horizon: int, n_obs_steps: int, action_dim: int,
         backbone: dict, decoder: dict,
     ) -> None:
         if action_dim != 19:
             raise ValueError("CordViP uses XYZ and arm7+hand12 state/actions")
 
         super().__init__(
-            horizon, n_obs_steps, n_action_steps, action_dim, encoder={}, backbone=backbone, decoder=decoder,
+            horizon, n_obs_steps, action_dim, encoder={}, backbone=backbone, decoder=decoder,
         )
 
     def optimizer_groups(self, lr, obs_lr, weight_decay, obs_weight_decay):

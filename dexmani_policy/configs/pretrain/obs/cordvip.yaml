@@ -2,14 +2,17 @@
 task_name: pick_apple_messy
 zarr_path: robot_data/dexmani_sim/cordvip/${task_name}.zarr
 n_obs_steps: 4
+
 normalization:
   hand_pointcloud: limits
   object_pointcloud: limits
   joint_state: limits
+
 model:
   contact_loss_weight: 1.0
   arm_loss_weight: 1.0
   hand_loss_weight: 1.0
+
 dataset:
   _target_: dexmani_policy.datasets.pretrain.cordvip.CordViPPretrainDataset
   contact_loss_weight: ${model.contact_loss_weight}
@@ -17,15 +20,18 @@ dataset:
   seed: 42
   val_episodes: 0
   max_train_episodes: null
+
 dataloader:
   batch_size: 256
   shuffle: true
   num_workers: 8
   pin_memory: true
+
 optimizer:
   lr: 1.0e-4
   betas: [0.95, 0.999]
   weight_decay: 1.0e-6
+
 training:
   seed: 42
   device: cuda:0
@@ -35,8 +41,10 @@ training:
   val_every_epochs: 50
   save_every_epochs: 100
   loop:
+    total_train_steps: null
     gradient_accumulation_steps: 1
     log_interval_steps: 100
+
 workspace:
   output_dir: experiments/pretrain/cordvip/${task_name}/${now:%Y-%m-%d_%H-%M-%S}_seed${training.seed}
   wandb_cfg: null

@@ -15,11 +15,7 @@ from .rope import RotaryPositionEmbedding3D, apply_rotary
 
 def split_point_config(config: dict) -> tuple[dict, dict]:
     patch = dict(config)
-    spatial = {
-        key: patch.pop(key)
-        for key in ("depth", "num_heads", "mlp_ratio", "rope_scale", "rope_base")
-        if key in patch
-    }
+    spatial = {key: patch.pop(key) for key in ("depth", "num_heads", "mlp_ratio", "rope_scale", "rope_base")}
     return patch, spatial
 
 
@@ -28,7 +24,7 @@ class LocalGeometryEmbedding(nn.Module):
 
     def __init__(
         self, input_channels: int, channels: int, geometry_scale: float,
-        local_hidden_dim: int = 32,
+        local_hidden_dim: int,
     ) -> None:
         super().__init__()
         self.geometry_scale = positive_float(geometry_scale, "geometry_scale")
@@ -63,13 +59,13 @@ class LocalPatchEncoder(nn.Module):
 
     def __init__(
         self,
-        input_channels: int = 6,
-        channels: int = 192,
-        num_patches: int = 128,
-        group_size: int = 32,
-        geometry_scale: float = 0.10,
-        fps_random_config: dict | None = None,
-        local_hidden_dim: int = 32,
+        input_channels: int,
+        channels: int,
+        num_patches: int,
+        group_size: int,
+        geometry_scale: float,
+        fps_random_start: bool,
+        local_hidden_dim: int,
         *,
         num_points: int,
     ) -> None:
@@ -80,11 +76,8 @@ class LocalPatchEncoder(nn.Module):
         self.num_patches = positive_int(num_patches, "num_patches")
         self.group_size = positive_int(group_size, "group_size")
         self.num_points = positive_int(num_points, "num_points")
-        required = max(self.num_patches, self.group_size)
-        if self.num_points < required:
-            raise ValueError(f"num_points ({num_points}) must be at least {required} for point patch sampling")
         positive_int(local_hidden_dim, "local_hidden_dim")
-        self.fps_random_config = {"use_shuffle_output": False, **(fps_random_config or {})}
+        self.fps_random_start = fps_random_start
 
         self.geometry_embedding = LocalGeometryEmbedding(
             input_channels, channels, geometry_scale, local_hidden_dim,
@@ -92,15 +85,12 @@ class LocalPatchEncoder(nn.Module):
         self.position_embedding = build_mlp([3, 128, channels], normalize=False)
 
     def forward(self, pointcloud: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        points = preprocess_point_cloud(pointcloud, self.num_points, self.fps_random_config, training=self.training)
+        random_start = self.training and self.fps_random_start
+        points = preprocess_point_cloud(pointcloud, self.num_points, random_start=random_start)
         xyz = points[..., :3].contiguous()
         with torch.autocast(device_type=pointcloud.device.type, enabled=False):
             centers, neighbors = sample_point_patches(
-                xyz,
-                self.num_patches,
-                self.group_size,
-                self.fps_random_config,
-                self.training,
+                xyz, self.num_patches, self.group_size, random_start=random_start,
             )
 
         tokens = self.geometry_embedding(points, centers, neighbors)
@@ -145,8 +135,8 @@ class SpatialContextEncoder(nn.Module):
     """Contextualize spatial tokens using metric 3D RoPE."""
 
     def __init__(
-        self, channels: int = 192, depth: int = 2, num_heads: int = 8,
-        mlp_ratio: float = 2.0, rope_scale: float = 0.05, rope_base: float = 100.0,
+        self, channels: int, depth: int, num_heads: int,
+        mlp_ratio: float, rope_scale: float, rope_base: float,
     ) -> None:
         super().__init__()
         self.out_dim = positive_int(channels, "channels")
@@ -162,19 +152,15 @@ class SpatialContextEncoder(nn.Module):
         ])
         self.norm = nn.LayerNorm(channels)
 
-    def forward_layers(
-        self, tokens: torch.Tensor, xyz: torch.Tensor, *, include_intermediate: bool = True,
-    ) -> tuple[torch.Tensor, ...]:
+    def forward(self, tokens: torch.Tensor, xyz: torch.Tensor, *, include_intermediate: bool = False):
         cos, sin = self.rope(xyz)
         features = []
         for block in self.blocks:
             if include_intermediate:
                 features.append(self.norm(tokens))
             tokens = block(tokens, cos, sin)
-        return (*features, self.norm(tokens))
-
-    def forward(self, tokens: torch.Tensor, xyz: torch.Tensor) -> torch.Tensor:
-        return self.forward_layers(tokens, xyz, include_intermediate=False)[-1]
+        final = self.norm(tokens)
+        return (*features, final) if include_intermediate else final
 
 
 class PointTransformerEncoder(nn.Module):
@@ -190,4 +176,4 @@ class PointTransformerEncoder(nn.Module):
     def forward(self, pointcloud: torch.Tensor) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
         """Return normalized patch and block features in order, with their shared XYZ centers."""
         tokens, centers = self.patch_encoder(pointcloud)
-        return self.spatial_encoder.forward_layers(tokens, centers), centers
+        return self.spatial_encoder(tokens, centers, include_intermediate=True), centers

@@ -1,43 +1,28 @@
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from dexmani_policy.common.io_util import atomic_path
 
 
-@dataclass
-class Checkpoint:
-    global_step: int
-    model_state: dict[str, Any]
-    optimizer_state: dict[str, Any]
-    scheduler_state: dict[str, Any]
-    effective_config: dict[str, Any]
-    ema_model_state: dict[str, Any] | None = None
-    rng_state: dict[str, Any] | None = None
-
-    def require_rng_state(self, device_type: str) -> dict[str, Any]:
-        if self.rng_state is None:
-            raise ValueError("Training resume requires checkpoint rng_state")
-        if device_type == "cuda" and self.rng_state["torch_cuda"] is None:
-            raise ValueError("CUDA training resume requires a saved CUDA RNG state")
-        return self.rng_state
+def module_state(state, name):
+    """Extract one submodule's state with names relative to that module."""
+    prefix = name + "."
+    return {key[len(prefix):]: value for key, value in state.items() if key.startswith(prefix)}
 
 
-def save_checkpoint(path: str | Path, checkpoint: Checkpoint, *, update_latest: bool = False) -> Path:
+def save_checkpoint(path: str | Path, checkpoint: dict, *, update_latest: bool = False) -> None:
     import torch
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with atomic_path(path) as temporary:
-        torch.save(vars(checkpoint), temporary)
+        torch.save(checkpoint, temporary)
     if update_latest:
         with atomic_path(path.with_name("latest.pt")) as temporary:
             temporary.unlink()
             temporary.symlink_to(path.name)
-    return path
 
 
-def load_checkpoint(path: str | Path) -> Checkpoint:
+def load_checkpoint(path: str | Path) -> dict:
     import torch
 
-    return Checkpoint(**torch.load(path, map_location="cpu", weights_only=True, mmap=True))
+    return torch.load(path, map_location="cpu", weights_only=True, mmap=True)

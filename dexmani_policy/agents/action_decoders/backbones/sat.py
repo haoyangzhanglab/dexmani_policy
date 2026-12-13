@@ -75,7 +75,7 @@ class RMSNorm(nn.Module):
 
 
 class MultiModalAttention(nn.Module):
-    def __init__(self, dim, dim_head=64, heads=8, softclamp_value=50.0):
+    def __init__(self, dim, dim_head, heads, softclamp_value):
         super().__init__()
         self.scale = dim_head ** -0.5
         self.heads = heads
@@ -111,7 +111,7 @@ class MultiModalAttention(nn.Module):
 
 
 class DiTBlock(nn.Module):
-    def __init__(self, dim, num_heads, mlp_ratio=4.0, dim_head=64, softclamp_value=50.0):
+    def __init__(self, dim, num_heads, mlp_ratio, dim_head, softclamp_value):
         super().__init__()
         self.norm1 = RMSNorm(dim)
         self.attn = MultiModalAttention(dim, dim_head, num_heads, softclamp_value)
@@ -147,11 +147,11 @@ class FinalLayer(nn.Module):
 
 class OfficialSATBackbone(nn.Module):
     def __init__(
-        self, joints, horizon: int = 16, hidden_dim: int = 256, depth: int = 8,
-        num_heads: int = 8, dim_head: int = 64, mlp_ratio: float = 4.0,
-        softclamp_value: float = 50.0,
+        self, joints, horizon: int, hidden_dim: int, depth: int,
+        num_heads: int, dim_head: int, mlp_ratio: float, softclamp_value: float,
     ) -> None:
         super().__init__()
+        self.action_shape = (horizon, len(joints))
         if positive_int(hidden_dim, "hidden_dim") % 4:
             raise ValueError("hidden_dim must be divisible by 4")
         positive_int(depth, "depth")

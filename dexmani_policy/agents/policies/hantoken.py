@@ -39,7 +39,7 @@ class HanToken(Policy):
     supported_action_keys = ("action_rotvec",)
 
     def __init__(
-        self, horizon: int, n_obs_steps: int, n_action_steps: int, action_dim: int,
+        self, horizon: int, n_obs_steps: int, action_dim: int,
         encoder: dict, backbone: dict, decoder: dict, center_rotvec: bool = False,
     ) -> None:
         if action_dim != 22 or encoder["state_key"] != "proprio" or encoder["state_dim"] != 23:
@@ -48,9 +48,7 @@ class HanToken(Policy):
             raise ValueError("HanToken requires num_inference_steps=1")
         obs_encoder = HanTokenObservationEncoder(n_obs_steps, backbone["hidden_dim"], **encoder)
         action_decoder = HanTokenBackbone(horizon - (n_obs_steps - 1), **backbone)
-        super().__init__(
-            obs_encoder, action_decoder, horizon, n_obs_steps, n_action_steps, action_dim, center_rotvec=center_rotvec,
-        )
+        super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, center_rotvec=center_rotvec)
 
     def preprocess_obs(self, obs_dict: dict) -> dict:
         frames = super().preprocess_obs(obs_dict)
@@ -68,9 +66,7 @@ class HanToken(Policy):
     def loss_weight(self, batch: dict) -> int:
         return int(batch["action_valid"][:, self.action_start_index:].sum())
 
-    def forward(
-        self, batch: dict, *, log_metrics: bool = True, ema_agent: Policy | None = None,
-    ) -> tuple[torch.Tensor, dict]:
+    def forward(self, batch: dict, *, log_metrics: bool = True) -> tuple[torch.Tensor, dict]:
         prediction = self.predict_normalized(batch["obs"])
         target = self.encode_actions(batch["action"][:, self.action_start_index:])
         valid = batch["action_valid"][:, self.action_start_index:]
@@ -93,10 +89,10 @@ class HanToken(Policy):
     def predict_action(
         self, obs_dict: dict, *, generator: torch.Generator | None = None,
         rtc_prefix: torch.Tensor | None = None, delay_steps: int = 0, rtc_guidance_cap: float = 0.0,
-    ) -> dict[str, torch.Tensor]:
+    ) -> torch.Tensor:
         if rtc_prefix is not None or delay_steps or rtc_guidance_cap:
             raise NotImplementedError("HanToken does not support RTC")
-        return {"future_actions": self.decode_actions(self.predict_normalized(obs_dict))}
+        return self.decode_actions(self.predict_normalized(obs_dict))
 
     def compile_backbone(self, **compile_kwargs) -> None:
         self.action_decoder.compile(**compile_kwargs)

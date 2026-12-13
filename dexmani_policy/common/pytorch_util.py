@@ -66,6 +66,8 @@ def set_rng_state(state: dict[str, Any], device="cpu") -> None:
 
     device = torch.device(device)
     if device.type == "cuda":
+        if state["torch_cuda"] is None:
+            raise ValueError("CUDA training resume requires a saved CUDA RNG state")
         torch.cuda.set_rng_state(state["torch_cuda"], device=device)
 
     random.setstate(state["python"])

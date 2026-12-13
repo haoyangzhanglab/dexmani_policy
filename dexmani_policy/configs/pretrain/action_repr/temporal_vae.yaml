@@ -28,7 +28,6 @@ agent:
 
 optimizer:
   lr: 6.0e-4
-  weight_decay: 1.0e-6
   betas: [0.9, 0.95]
 
 training:
@@ -36,5 +35,4 @@ training:
   loop:
     total_train_steps: null
   lr_warmup_steps: 150
-  use_compile: false
   use_ema: false

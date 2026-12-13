@@ -1,22 +1,48 @@
-defaults:
-  - common_rgb_point
-  - _self_
+defaults: [common, _self_]
 
-policy_name: hantoken
+policy_name: hantoken  # 训练时使用 +eval=dexjoco_env。
 horizon: 33
 n_action_steps: 16
 
+initialization:
+  rgb: data/pretrained/dinov2-small
+
+dataset:
+  sensor_modalities: ["${agent.encoder.state_key}", point_cloud, rgb, camera_intrinsic, camera_extrinsic]
+
 normalization:
   action: mean_std
+  point_cloud: identity
+  rgb: identity
+  camera_intrinsic: identity
+  camera_extrinsic: identity
 
 dataloader:
   batch_size: 32
 
 agent:
   _target_: dexmani_policy.agents.policies.hantoken.HanToken
-
   encoder:
     state_key: proprio
+    state_dim: null
+    pc_dim: 3
+    num_points: 1024
+    fps_random_start: true
+    pc_encoder_config:
+      channels: 192
+      local_hidden_dim: 32
+      num_patches: 128
+      group_size: 32
+      depth: 2
+      num_heads: 8
+      mlp_ratio: 2.0
+      geometry_scale: 0.10
+      rope_scale: 0.05
+      rope_base: 100.0
+    rgb_backbone_name: dino
+    rgb_backbone_config:
+      tune_mode: freeze
+      image_size: [224, 224]
 
   backbone:
     block_size: 4
@@ -28,7 +54,17 @@ agent:
   decoder:
     num_inference_steps: 1
 
+optimizer:
+  weight_decay: 1.0e-3
+  betas: [0.9, 0.95]
+  obs_lr: 1.0e-4
+  obs_weight_decay: 1.0e-6
+
 training:
-  compile_mode: default  # PyTorch 2.4 CUDA Graph replay can corrupt accumulated gradients.
+  lr_scheduler: cosine_with_min_lr
+  lr_min_ratio: 0.005
+  lr_warmup_steps: 5000
+  use_compile: true
+  compile_mode: default  # PyTorch 2.4 的 CUDA Graph 回放可能破坏梯度累积。
   loop:
     total_train_steps: 80000

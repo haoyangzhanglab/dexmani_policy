@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Literal
-
 import torch
 from torch import nn
 
@@ -23,16 +21,16 @@ class RGBPointObservationEncoder(nn.Module):
 
     def __init__(
         self,
-        pc_dim: int = 3,
-        state_dim: int = 19,
-        num_points: int = 1024,
-        n_obs_steps: int = 2,
-        pc_encoder_config: dict | None = None,
-        fps_random_config: dict | None = None,
+        pc_dim: int,
+        state_dim: int,
+        num_points: int,
+        n_obs_steps: int,
+        pc_encoder_config: dict,
+        fps_random_start: bool,
         *,
         rgb_backbone_config: dict,
-        rgb_backbone_name: Literal["dino", "dinov3", "siglip"] = "dino",
-        state_key: str = "joint_state",
+        rgb_backbone_name: str,
+        state_key: str,
     ) -> None:
         super().__init__()
         if rgb_backbone_name not in ("dino", "dinov3", "siglip"):
@@ -40,9 +38,9 @@ class RGBPointObservationEncoder(nn.Module):
         self.n_obs_steps = n_obs_steps
         self.state_key = state_key
 
-        patch_config, spatial_config = split_point_config(pc_encoder_config or {})
+        patch_config, spatial_config = split_point_config(pc_encoder_config)
         self.patch_encoder = LocalPatchEncoder(
-            input_channels=pc_dim, fps_random_config=fps_random_config, num_points=num_points, **patch_config,
+            input_channels=pc_dim, fps_random_start=fps_random_start, num_points=num_points, **patch_config,
         )
         self.rgb_encoder, self.image_processor = build_rgb_encoder(
             rgb_backbone_name, rgb_backbone_config,
@@ -64,12 +62,15 @@ class RGBPointObservationEncoder(nn.Module):
 
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
         geometry, centers = self.patch_encoder(obs["point_cloud"])
-        rgb, image_transform = self.image_processor.process_images(obs["rgb"], return_transform=True)
+        input_hw = obs["rgb"].shape[-2:]
+        if self.image_processor.interpolation == "nearest" and input_hw != self.image_processor.image_size:
+            raise ValueError("RGB-point alignment requires half-pixel resizing")
+        rgb = self.image_processor(obs["rgb"])
         grid_xy, valid = project_to_image(
             centers,
             obs["camera_intrinsic"].unflatten(-1, (3, 3)),
             obs["camera_extrinsic"].unflatten(-1, (3, 4)),
-            image_transform, self.image_processor.image_size,
+            input_hw, rgb.shape[-2:],
         )
         rgb_grid = self.rgb_encoder(rgb, return_patches=True).unflatten(1, self.patch_grid)
         tokens = self.rgb_fusion(geometry, rgb_grid, grid_xy, valid)

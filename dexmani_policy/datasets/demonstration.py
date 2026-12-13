@@ -1,27 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from contextlib import nullcontext
 from pathlib import Path
-from types import ModuleType
 
 import numpy as np
 import torch
 
-from dexmani_policy.common.config import (
-    CALIBRATED_POINT_CLOUD_FIELDS,
-    POINT_CLOUD_FIELDS,
-)
 from dexmani_policy.common.image_util import preprocess_rgb
 from dexmani_policy.datasets.episode_store import EpisodeStore
 from dexmani_policy.datasets.sampler import SequenceSampler
-from dexmani_policy.datasets.split import format_split_summary, split_episodes
-from dexmani_policy.datasets.transforms import (
-    AUGMENTATION_SPECS,
-    Augmentation,
-    PointColorJitter,
-    PointCoordinateNoise,
-)
+from dexmani_policy.datasets.split import split_episodes
+from dexmani_policy.datasets.transforms import build_augmentors
 
 
 class DemonstrationDataset(torch.utils.data.Dataset):
@@ -44,12 +33,7 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         pc_dim: int | None = None,
         point_cloud_key: str = "point_cloud",
     ) -> None:
-        super().__init__()
-
         self.action_key = action_key
-        if pc_dim is not None and (type(pc_dim) is not int or pc_dim not in (3, 6)):
-            raise ValueError("pc_dim must be 3 (XYZ), 6 (XYZRGB), or None (all stored channels)")
-        self.pc_dim = pc_dim
         self.rgb_preprocess_size = rgb_preprocess_size
         self.rgb_random_crop_size = rgb_random_crop_size
         self.rgb_color_aug = rgb_color_aug
@@ -58,41 +42,24 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         )
 
         self.sensor_modalities = sensor_modalities
-        self.consumed_fields = {
-            key: slice(0, pc_dim) if pc_dim is not None and key in POINT_CLOUD_FIELDS else None
-            for key in (*sensor_modalities, action_key)
-        }
-        self.episode_store = EpisodeStore(
-            zarr_path, keys=self.consumed_fields, pc_dim=pc_dim, point_cloud_key=point_cloud_key,
+        store = self.episode_store = EpisodeStore(
+            zarr_path, keys=(*sensor_modalities, action_key), pc_dim=pc_dim, point_cloud_key=point_cloud_key,
         )
-        self.build_augmentors(augmentation_cfg)
+        self.augmentors = build_augmentors(augmentation_cfg or {}, store.frame_shapes)
+        self.has_random_augmentation = bool(self.augmentors) or self.random_rgb
 
         self.train_mask, self.val_mask = split_episodes(
-            self.episode_store.episode_groups, val_episodes=val_episodes,
+            store.episode_ids, val_episodes=val_episodes,
             seed=seed, max_train_episodes=max_train_episodes,
         )
-        if len(self.episode_store[action_key].shape) != 2:
+        if len(store[action_key].shape) != 2:
             raise ValueError("Stored actions must have shape [T,D]")
         self.sampler = SequenceSampler(
-            self.episode_store, horizon, pad_before=obs_horizon - 1, pad_after=n_action_steps - 1,
-            episode_mask=self.train_mask,
-            fields=self.consumed_fields, field_horizons={key: obs_horizon for key in sensor_modalities},
+            store, horizon, episode_mask=self.train_mask, obs_horizon=obs_horizon,
+            action_key=action_key, n_action_steps=n_action_steps,
         )
         if not len(self.sampler):
             raise ValueError("No training sequence windows: selected episodes are too short")
-
-    @property
-    def has_random_augmentation(self):
-        return bool(self.augmentors) or self.random_rgb
-
-    def training_summary(self):
-        store = self.episode_store
-        validation_note = "val 留出但未验证; " if self.val_mask.any() else ""
-        return (
-            f"{Path(store.path).name}: {format_split_summary(store, self.train_mask, self.val_mask)}; "
-            f"{validation_note}train windows={len(self):,}; "
-            f"fields={', '.join(self.consumed_fields)}"
-        )
 
     def __len__(self):
         return len(self.sampler)
@@ -101,49 +68,38 @@ class DemonstrationDataset(torch.utils.data.Dataset):
         return self.__getitems__([idx])[0]
 
     def __getitems__(self, indices):
-        keys = [index if isinstance(index, tuple) else (index, None) for index in indices]
-        samples, _ = self.sampler.sample_batch([index for index, _ in keys])
-        return [self.prepare_sample(sample, seed) for sample, (_, seed) in zip(samples, keys)]
-
-    def prepare_sample(self, sample, seed=None):
-        # Each sample has a separate writable row range for in-place augmentation.
+        seeded = len(indices) > 0 and isinstance(indices[0], tuple)
+        if seeded:
+            indices, seeds = zip(*indices)
+        else:
+            seeds = [None] * len(indices)
+        batch, valid, _ = self.sampler.sample_batch(indices)
+        # Advanced indexing makes each window writable, even when two windows overlap.
         if self.augmentors:
-            rng: ModuleType | np.random.RandomState = (
-                np.random if seed is None else np.random.RandomState([seed & 0xFFFFFFFF, seed >> 32])
-            )
-            for modality, augmentor in self.augmentors:
-                if rng.random() < augmentor.prob:
-                    augmentor.augment(sample[modality], rng)
-        obs = {key: torch.as_tensor(sample[key]) for key in self.sensor_modalities}
-        if "rgb" in obs:
-            seed_rgb = self.random_rgb and seed is not None
-            with torch.random.fork_rng(devices=[]) if seed_rgb else nullcontext():
+            for i, seed in enumerate(seeds):
+                rng = np.random if seed is None else np.random.RandomState([seed & 0xFFFFFFFF, seed >> 32])
+                for modality, prob, transform in self.augmentors:
+                    if rng.random() < prob:
+                        transform(batch[modality][i], rng)
+        samples = [
+            {
+                "obs": {key: torch.from_numpy(batch[key][i]) for key in self.sensor_modalities},
+                "action": torch.from_numpy(batch[self.action_key][i]),
+                "action_valid": torch.from_numpy(valid[i]),
+            }
+            for i in range(len(indices))
+        ]
+        if "rgb" not in batch:
+            return samples
+
+        seed_rgb = seeded and self.random_rgb
+        # Seed each RGB window independently, restoring the CPU RNG once per batch.
+        with torch.random.fork_rng(devices=[], enabled=seed_rgb):
+            for sample, seed in zip(samples, seeds):
                 if seed_rgb:
                     torch.default_generator.manual_seed(seed)
                 preprocess_rgb(
-                    obs, resize_hw=self.rgb_preprocess_size, crop_hw=self.rgb_random_crop_size,
+                    sample["obs"], resize_hw=self.rgb_preprocess_size, crop_hw=self.rgb_random_crop_size,
                     training=True, color_augmentation=self.rgb_color_aug,
                 )
-        return {
-            "obs": obs, "action": torch.as_tensor(sample[self.action_key]),
-            "action_valid": torch.from_numpy(sample["frame_valid"]),
-        }
-
-    def build_augmentors(self, augmentation_cfg) -> None:
-        self.augmentors: list[tuple[str, Augmentation]] = []
-        calibrated = CALIBRATED_POINT_CLOUD_FIELDS.issubset(self.sensor_modalities)
-        augmentation = augmentation_cfg or {}
-        for section, cls, key, modality in AUGMENTATION_SPECS:
-            if modality not in self.sensor_modalities:
-                continue
-            config = (augmentation.get(section) or {}).get(key)
-            if not config:
-                continue
-            augmentor = cls(**config)
-            if augmentor.prob == 0:
-                continue
-            if isinstance(augmentor, PointColorJitter) and (self.pc_dim or self.episode_store[modality].shape[-1]) < 6:
-                raise ValueError("Point color augmentation requires XYZRGB channels")
-            if calibrated and isinstance(augmentor, PointCoordinateNoise) and augmentor.noise_std > 0:
-                raise ValueError("Calibrated RGB/point clouds cannot use independent XYZ coordinate noise")
-            self.augmentors.append((modality, augmentor))
+        return samples

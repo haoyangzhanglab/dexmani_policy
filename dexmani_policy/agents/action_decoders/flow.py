@@ -8,7 +8,6 @@ from torch.nn import functional as F
 
 from dexmani_policy.common.config import positive_float, positive_int
 
-from .backbones.ditx import DiTX
 from .sampling.rtc import rtc_flow_velocity
 from .sampling.time_sampling import sample_time
 
@@ -27,14 +26,13 @@ class FlowDecoder(nn.Module):
         self.num_inference_steps = positive_int(num_inference_steps, "num_inference_steps")
         self.action_repeat = positive_int(action_repeat, "action_repeat")
 
-    def build_sampling_velocity(self, cond, timesteps):
+    def build_sampling_velocity(self, cond, timesteps, dt):
         kwargs = {"context": cond}
         if not self.model.training and len(timesteps) > 1:
             kwargs["context_kv"] = self.model.prepare_context_kv(cond)
 
         target_times = None
         if self.target_t_sample_mode is not None:
-            dt = 1.0 / len(timesteps)
             target_times = (
                 torch.full_like(timesteps, dt)
                 if self.target_t_sample_mode == "relative" else timesteps + dt
@@ -51,7 +49,6 @@ class FlowDecoder(nn.Module):
     def predict_action(
         self,
         cond: torch.Tensor,
-        action_shape: tuple[int, ...],
         *,
         generator: torch.Generator | None = None,
         rtc_prefix: torch.Tensor | None = None,
@@ -59,10 +56,10 @@ class FlowDecoder(nn.Module):
         history_offset: int = 0,
         rtc_guidance_cap: float = 0.0,
     ) -> torch.Tensor:
+        action_shape = (cond.shape[0], *self.model.action_shape)
         steps = self.num_inference_steps
-        rtc_context: torch.inference_mode | nullcontext[None] = (
-            torch.inference_mode(False) if rtc_prefix is not None else nullcontext()
-        )
+        dt = 1.0 / steps
+        rtc_context = torch.inference_mode(False) if rtc_prefix is not None else nullcontext()
         with rtc_context, torch.no_grad():
             if rtc_prefix is not None:
                 # RTC differentiates through x, and autograd may need to save the condition.
@@ -72,12 +69,11 @@ class FlowDecoder(nn.Module):
             else:
                 sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
             timesteps = torch.arange(steps, device=cond.device, dtype=torch.float32) / steps
-            velocity = self.build_sampling_velocity(cond, timesteps)
+            velocity = self.build_sampling_velocity(cond, timesteps, dt)
             if rtc_prefix is not None:
                 velocity = rtc_flow_velocity(
                     velocity, timesteps, rtc_prefix, delay_steps, history_offset, rtc_guidance_cap,
                 )
-            dt = 1.0 / steps
             for index, timestep in enumerate(timesteps):
                 sample = torch.add(sample, velocity(sample, index, timestep), alpha=dt)
             return sample
@@ -87,17 +83,15 @@ class RectifiedFlow(FlowDecoder):
     def __init__(
         self,
         model: nn.Module,
-        num_inference_steps: int = 10,
+        num_inference_steps: int,
         *,
-        time_sample_mode: str = "beta",
+        time_sample_mode: str,
+        action_repeat: int,
         time_shift_alpha: float = 3.0,
-        action_repeat: int = 4,
         share_context_kv: bool = False,
         inference_init: str = "gaussian",
     ) -> None:
         super().__init__(model, num_inference_steps, action_repeat)
-        if time_sample_mode not in {"beta", "uniform", "shifted_uniform"}:
-            raise ValueError(f"Unsupported RectifiedFlow time sampling mode: {time_sample_mode}")
         if time_sample_mode == "shifted_uniform":
             time_shift_alpha = positive_float(time_shift_alpha, "time_shift_alpha")
         if inference_init not in {"gaussian", "zeros"}:
@@ -123,10 +117,7 @@ class RectifiedFlow(FlowDecoder):
             else:
                 cond = cond.repeat_interleave(self.action_repeat, dim=0)
         noise = torch.randn_like(actions)
-        t = sample_time(
-            actions.shape[0], mode=self.time_sample_mode, device=actions.device,
-            time_shift_alpha=self.time_shift_alpha,
-        )
+        t = sample_time(actions, self.time_sample_mode, time_shift_alpha=self.time_shift_alpha)
         xt = interpolate_flow(noise, actions, t[:, None, None])
         target_v = actions - noise
         pred_v = self.model(x=xt, timestep=t, context=cond, **model_kwargs)
@@ -134,41 +125,24 @@ class RectifiedFlow(FlowDecoder):
         return loss, {"loss": loss.detach()} if log_metrics else {}
 
 
-def build_ditx_flow(
-    *, horizon: int, action_dim: int, n_obs_steps: int, obs_token_dim: int,
-    backbone: dict, decoder: dict,
-) -> RectifiedFlow:
-    model = DiTX(
-        horizon=horizon, action_dim=action_dim, n_obs_steps=n_obs_steps, obs_token_dim=obs_token_dim, **backbone,
-    )
-    return RectifiedFlow(model, share_context_kv=True, **decoder)
-
-
 class ConsistencyFlow(FlowDecoder):
     def __init__(
         self,
         model: nn.Module,
-        num_inference_steps: int = 10,
-        denoise_timesteps: int = 10,
-        flow_batch_ratio: float = 0.75,
-        t_sample_mode_for_flow: str = "beta",
-        t_sample_mode_for_consistency: str = "discrete",
-        dt_sample_mode_for_consistency: str = "uniform",
-        target_t_sample_mode: str = "relative",
-        action_repeat: int = 1,
+        num_inference_steps: int,
+        denoise_timesteps: int,
+        flow_batch_ratio: float,
+        t_sample_mode_for_flow: str,
+        t_sample_mode_for_consistency: str,
+        dt_sample_mode_for_consistency: str,
+        target_t_sample_mode: str,
+        action_repeat: int,
     ) -> None:
         super().__init__(model, num_inference_steps, action_repeat)
         if not 0 < flow_batch_ratio < 1:
             raise ValueError("flow_batch_ratio must be between 0 and 1")
         if target_t_sample_mode not in {"relative", "absolute"}:
             raise ValueError("target_t_sample_mode must be either 'relative' or 'absolute'")
-        for name, mode in (
-            ("t_sample_mode_for_flow", t_sample_mode_for_flow),
-            ("t_sample_mode_for_consistency", t_sample_mode_for_consistency),
-            ("dt_sample_mode_for_consistency", dt_sample_mode_for_consistency),
-        ):
-            if mode not in {"beta", "uniform", "discrete"}:
-                raise ValueError(f"{name} must be 'beta', 'uniform', or 'discrete', got {mode!r}")
 
         self.flow_batch_ratio = flow_batch_ratio
         self.t_sample_mode_for_flow = t_sample_mode_for_flow
@@ -178,40 +152,17 @@ class ConsistencyFlow(FlowDecoder):
 
         self.denoise_timesteps = positive_int(denoise_timesteps, "denoise_timesteps")
 
-    def sample_flow_targets(self, actions: torch.Tensor) -> dict[str, torch.Tensor]:
-        batch_size = actions.shape[0]
-        t = sample_time(
-            batch_size,
-            mode=self.t_sample_mode_for_flow,
-            device=actions.device, num_steps=self.denoise_timesteps,
-        )
+    def sample_flow_targets(self, actions: torch.Tensor):
+        t = sample_time(actions, self.t_sample_mode_for_flow, num_steps=self.denoise_timesteps)
         target_t = torch.zeros_like(t) if self.target_t_sample_mode == "relative" else t
 
         x0 = torch.randn_like(actions)
-        return {
-            "xt": interpolate_flow(x0, actions, t[:, None, None]),
-            "t": t,
-            "target_t": target_t,
-            "vt_target": actions - x0,
-        }
+        xt = interpolate_flow(x0, actions, t[:, None, None])
+        return xt, t, target_t, actions - x0
 
-    def sample_consistency_targets(
-        self,
-        actions: torch.Tensor,
-        cond: torch.Tensor,
-        ema_model: nn.Module,
-    ) -> dict[str, torch.Tensor]:
-        batch_size = actions.shape[0]
-        t = sample_time(
-            batch_size,
-            mode=self.t_sample_mode_for_consistency,
-            device=actions.device, num_steps=self.denoise_timesteps,
-        )
-        dt = sample_time(
-            batch_size,
-            mode=self.dt_sample_mode_for_consistency,
-            device=actions.device, num_steps=self.denoise_timesteps,
-        )
+    def sample_consistency_targets(self, actions, cond, ema_model):
+        t = sample_time(actions, self.t_sample_mode_for_consistency, num_steps=self.denoise_timesteps)
+        dt = sample_time(actions, self.dt_sample_mode_for_consistency, num_steps=self.denoise_timesteps)
         t_next = torch.clamp(t + dt, max=1.0)
 
         if self.target_t_sample_mode == "relative":
@@ -226,24 +177,12 @@ class ConsistencyFlow(FlowDecoder):
         xt = interpolate_flow(x0, actions, t_view)
         xt_next = interpolate_flow(x0, actions, t_next_view)
 
+        # Extrapolate the EMA velocity to the endpoint, then match it from the earlier time.
         with torch.no_grad():
-            v_to_target = ema_model(
-                x=xt_next,
-                timestep=t_next,
-                target_t=target_t_next,
-                context=cond,
-            )
-
-        pred_x1 = xt_next + v_to_target * (1.0 - t_next_view)
-        denominator = (1.0 - t_view).clamp_min(1e-6)
-        vt_target = (pred_x1 - xt) / denominator
-
-        return {
-            "xt": xt,
-            "t": t,
-            "target_t": target_t,
-            "vt_target": vt_target,
-        }
+            velocity = ema_model(x=xt_next, timestep=t_next, target_t=target_t_next, context=cond)
+        pred_x1 = xt_next + velocity * (1.0 - t_next_view)
+        target = (pred_x1 - xt) / (1.0 - t_view).clamp_min(1e-6)
+        return xt, t, target_t, target
 
     def compute_loss(
         self,
@@ -267,21 +206,18 @@ class ConsistencyFlow(FlowDecoder):
             cond = cond.repeat_interleave(self.action_repeat, dim=0)
             flow_batch_size *= self.action_repeat
 
-        flow_targets = self.sample_flow_targets(actions[:flow_batch_size])
-        consistency_targets = self.sample_consistency_targets(
+        x_flow, t_flow, target_t_flow, v_flow = self.sample_flow_targets(actions[:flow_batch_size])
+        x_cons, t_cons, target_t_cons, v_cons = self.sample_consistency_targets(
             actions[flow_batch_size:], cond[flow_batch_size:], ema_decoder.model,
         )
-
         pred = self.model(
-            x=torch.cat([flow_targets["xt"], consistency_targets["xt"]]),
-            timestep=torch.cat([flow_targets["t"], consistency_targets["t"]]),
-            target_t=torch.cat([flow_targets["target_t"], consistency_targets["target_t"]]),
+            x=torch.cat((x_flow, x_cons)),
+            timestep=torch.cat((t_flow, t_cons)),
+            target_t=torch.cat((target_t_flow, target_t_cons)),
             context=cond,
         )
-        pred_flow, pred_consistency = pred.split([flow_batch_size, len(actions) - flow_batch_size])
-
-        loss_flow = F.mse_loss(pred_flow.float(), flow_targets["vt_target"].float())
-        loss_consistency = F.mse_loss(pred_consistency.float(), consistency_targets["vt_target"].float())
+        loss_flow = F.mse_loss(pred[:flow_batch_size].float(), v_flow.float())
+        loss_consistency = F.mse_loss(pred[flow_batch_size:].float(), v_cons.float())
 
         # Sample proportions are not loss weights.
         loss = loss_flow + loss_consistency

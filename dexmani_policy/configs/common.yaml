@@ -1,22 +1,12 @@
-# 供主策略继承；独立预训练使用各自的配方。
+# 主策略与时序 VAE 的训练默认值。各策略在自己的配方中覆盖。
 defaults:
   - eval/dexmani_sim@_here_
   - _self_
   - override /hydra/job_logging: stdout
 
-task_name: pick_apple_messy
-zarr_path: robot_data/dexmani_sim/${task_name}.zarr
-action_key: action
 horizon: 16
 n_obs_steps: 2
 n_action_steps: 8
-
-dataloader:
-  shuffle: true
-  num_workers: 8
-  pin_memory: true
-  persistent_workers: true
-  prefetch_factor: 2
 
 dataset:
   _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
@@ -24,11 +14,25 @@ dataset:
   val_episodes: 0
   max_train_episodes: null
 
-initialization:
-  policy: null
-
 normalization:
   action: limits
+
+dataloader:
+  batch_size: 128
+  drop_last: true
+  shuffle: true
+  num_workers: 8
+  pin_memory: true
+  persistent_workers: true
+  prefetch_factor: 2
+
+agent:
+  action_dim: null  # 从示教数据推断。
+
+optimizer:
+  lr: 1.0e-4
+  weight_decay: 1.0e-6
+  betas: [0.95, 0.999]
 
 ema:
   update_after_step: 0
@@ -42,6 +46,7 @@ training:
   seed: 42
   device: cuda:0
   cudnn_benchmark: true
+  use_compile: false
   compile_mode: reduce-overhead
   use_bfloat16: false
   use_ema: true

@@ -1,4 +1,4 @@
-"""Start a new policy run on one device with optional weight initialization."""
+"""Start a new policy training run on one device."""
 
 import hydra
 from omegaconf import open_dict

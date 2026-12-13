@@ -126,7 +126,7 @@ GPU=1 ./scripts/remote.sh train dp3 water_plant +eval=dexjoco_env
 ssh "$HOST" "tmux -L dexmani_policy send-keys -t '=$SESSION:' C-c"
 ```
 
-`resume` 同步当前本地代码后，从原实验目录的 `checkpoints/latest.pt` 恢复训练状态。要延长训练，可在末尾加 `--total-steps 150000` 指定新的总更新步数。
+`resume` 同步当前本地代码后，用[统一续训入口](README.md#训练)读取原实验目录的 `checkpoints/latest.pt` 和其中的训练配方。要延长训练，可在末尾加 `--total-steps 150000` 指定包含已完成步数的总更新步数。
 
 ```bash
 GPU="$GPU" ./scripts/remote.sh resume "$RUN"

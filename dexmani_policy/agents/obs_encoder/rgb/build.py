@@ -1,13 +1,4 @@
-from __future__ import annotations
-
-from typing import TYPE_CHECKING, Literal, overload
-
 from .image_processor import ImageProcessor
-
-if TYPE_CHECKING:
-    from .resnet import ResNetEncoder
-    from .vit import ViTEncoder
-
 
 IMAGE_DEFAULTS = {
     "image_size": (224, 224),
@@ -17,8 +8,16 @@ IMAGE_DEFAULTS = {
 }
 
 
-def resolve_rgb_config(name: str, config: dict | None = None) -> dict:
+def resolve_rgb_config(name, config, source):
+    """Resolve the architecture and input transform once, before saving the training recipe."""
     config = dict(config or {})
+    if name in ("dino", "siglip") and config.get("architecture") is None:
+        if source is None:
+            raise ValueError("Fresh HF RGB requires initialization.rgb or an explicit architecture")
+        from transformers import AutoConfig, SiglipVisionConfig
+
+        config_class = SiglipVisionConfig if name == "siglip" else AutoConfig
+        config["architecture"] = config_class.from_pretrained(source).to_dict()
     if name == "dinov3":
         config["architecture"] = {
             "model_name": "vit_small_patch16_dinov3", **(config.get("architecture") or {}),
@@ -41,21 +40,7 @@ def resolve_rgb_config(name: str, config: dict | None = None) -> dict:
     return config
 
 
-@overload
-def build_rgb_encoder(
-    name: Literal["resnet"], config: dict,
-) -> tuple[ResNetEncoder, ImageProcessor]: ...
-
-
-@overload
-def build_rgb_encoder(
-    name: Literal["dino", "dinov3", "siglip"], config: dict,
-) -> tuple[ViTEncoder, ImageProcessor]: ...
-
-
-def build_rgb_encoder(
-    name: Literal["resnet", "dino", "dinov3", "siglip"], config: dict,
-) -> tuple[ResNetEncoder | ViTEncoder, ImageProcessor]:
+def build_rgb_encoder(name: str, config: dict):
     """Build from the resolved training or checkpoint configuration."""
     encoder_config = dict(config)
     processor = ImageProcessor(**{key: encoder_config.pop(key) for key in IMAGE_DEFAULTS})

@@ -1,13 +1,73 @@
-defaults:
-  - hand_query
-  - _self_
+defaults: [common, _self_]
 
 policy_name: sar_hq
 
+dataset:
+  sensor_modalities: [point_cloud, eef_pose, fingertip_xyz, finger_tactile_force]
+  augmentation_cfg:
+    pc:
+      coord_noise: {noise_std: 0.002, clip_range: 0.004, prob: 1.0}
+      dropout: {max_dropout_ratio: 0.2, prob: 1.0}
+
+# 点云与手部位置使用机器人基座坐标系，触觉力已由仿真器归一化。
+normalization:
+  point_cloud: identity
+  eef_pose: identity
+  fingertip_xyz: identity
+  finger_tactile_force: identity
+
 agent:
   _target_: dexmani_policy.agents.policies.sar_hq_flowmatch.SARHQFlowMatch
+  encoder:
+    pc_dim: 3
+    num_points: 1024
+    fps_random_start: true
+    pc_encoder_config:
+      channels: 192
+      local_hidden_dim: 48
+      num_patches: 128
+      group_size: 32
+      depth: 4
+      num_heads: 8
+      mlp_ratio: 2.0
+      geometry_scale: 0.10
+      rope_scale: 0.05
+      rope_base: 100.0
+
+    hand_position_num_bands: 4
+    hand_position_scale: 0.10
+    use_tactile: true
+    tactile_hidden_dim: 64
+    tactile_force_scale: [1.0, 1.0, 1.0]
+    tactile_residual_scale: 0.1  # 可学习残差系数的初值。无触觉消融用 use_tactile=false。
+    geometry_num_heads: 8
+    geometry_num_bands: 4
+    geometry_scale: 0.10
+    geometry_hidden_dim: 64
+
   backbone:
+    n_layers: 6
+    hidden_dim: 768
+    n_head: 8
+    mlp_ratio: 4.0
+    p_drop_attn: 0.1
+    qkv_bias: false
+    qk_norm: true
+    timestep_embed_dim: 128
+    factorized: false
+
+    # 在指定的 DiTX 层检索场景几何特征。
     retrieval_layers: [2, 4, 6]
     retrieval_num_heads: 4
     metric_scale: 0.2
     metric_value: true
+
+  decoder:
+    action_repeat: 4
+    num_inference_steps: 10
+    time_sample_mode: beta
+    time_shift_alpha: 3.0  # 仅用于 shifted_uniform。
+
+optimizer:
+  obs_lr: 1.0e-4
+  obs_weight_decay: 1.0e-6

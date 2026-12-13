@@ -1,10 +1,7 @@
 from collections.abc import Sequence
-from typing import Literal, overload
 
 import torch
 import torch.nn.functional as F
-
-from dexmani_policy.common.image_util import resize_image_transform
 
 
 class ImageProcessor(torch.nn.Module):
@@ -19,8 +16,7 @@ class ImageProcessor(torch.nn.Module):
         interpolation: str,
     ):
         super().__init__()
-        height, width = image_size
-        self.image_size = (height, width)
+        self.image_size = tuple(image_size)
         self.register_buffer("image_mean", torch.tensor(image_mean, dtype=torch.float32), persistent=False)
         self.register_buffer("image_std", torch.tensor(image_std, dtype=torch.float32), persistent=False)
         for name, value in (
@@ -36,40 +32,13 @@ class ImageProcessor(torch.nn.Module):
             raise ValueError(f"Unsupported interpolation: {interpolation}")
         self.interpolation = interpolation
 
-    @overload
-    def process_images(
-        self, images: torch.Tensor, *, return_transform: Literal[False] = False,
-    ) -> torch.Tensor: ...
-
-    @overload
-    def process_images(
-        self, images: torch.Tensor, *, return_transform: Literal[True],
-    ) -> tuple[torch.Tensor, torch.Tensor]: ...
-
-    def process_images(
-        self,
-        images: torch.Tensor,
-        *,
-        return_transform: bool = False,
-    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
-        """Consume [BT,3,H,W]; transforms use half-pixel resizing."""
+    def forward(self, images: torch.Tensor) -> torch.Tensor:
         if images.dtype == torch.uint8:
             images = images.to(torch.float32).div_(255.0)
-        resize = self.image_size != images.shape[-2:]
-        if return_transform:
-            if self.interpolation == "nearest" and resize:
-                raise ValueError("tracked nearest resize does not use the half-pixel convention")
-            transform = resize_image_transform(images.shape[-2:], self.image_size, device=images.device)
-            transform = torch.broadcast_to(transform, (images.shape[0], 3, 3))
-
-        if resize:
+        if self.image_size != images.shape[-2:]:
             images = F.interpolate(
                 images,
                 size=self.image_size,
                 mode=self.interpolation,
-                align_corners=None if self.interpolation == "nearest" else False,
             )
-        images = images.sub(self.image_mean.view(1, 3, 1, 1)).div_(self.image_std.view(1, 3, 1, 1))
-        if return_transform:
-            return images, transform
-        return images
+        return images.sub(self.image_mean[:, None, None]).div_(self.image_std[:, None, None])

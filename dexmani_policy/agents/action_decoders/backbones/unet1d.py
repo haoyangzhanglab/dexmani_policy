@@ -10,7 +10,7 @@ from .modules import TimestepMLP, batch_timesteps
 
 
 class ConvBlock1D(nn.Module):
-    def __init__(self, in_channels, out_channels, kernel_size, n_groups=8):
+    def __init__(self, in_channels, out_channels, kernel_size, n_groups):
         super().__init__()
 
         self.block = nn.Sequential(
@@ -29,9 +29,9 @@ class ConditionalResidualBlock1D(nn.Module):
         in_channels: int,
         out_channels: int,
         cond_dim: int,
-        kernel_size: int = 3,
-        n_groups: int = 8,
-        cond_predict_scale: bool = True,
+        kernel_size: int,
+        n_groups: int,
+        cond_predict_scale: bool,
     ):
         super().__init__()
 
@@ -70,22 +70,23 @@ class ConditionalUNet1D(nn.Module):
         self,
         input_dim,
         context_dim,
-        diffusion_step_embed_dim=256,
-        down_dims=(256, 512, 1024),
-        kernel_size=5,
-        n_groups=8,
-        cond_predict_scale=True,
+        diffusion_step_embed_dim,
+        down_dims,
+        kernel_size,
+        n_groups,
+        cond_predict_scale,
         *,
         horizon: int,
     ):
         super().__init__()
 
+        self.action_shape = (horizon, input_dim)
         if not down_dims:
             raise ValueError("UNet down_dims must be nonempty")
         divisor = 2 ** (len(down_dims) - 1)
         if horizon % divisor:
             raise ValueError(f"UNet horizon must be divisible by {divisor}, got {horizon}")
-        if type(kernel_size) is not int or kernel_size <= 0 or kernel_size % 2 == 0:
+        if kernel_size <= 0 or kernel_size % 2 == 0:
             raise ValueError("UNet kernel_size must be a positive odd integer")
 
         self.diffusion_step_encoder = TimestepMLP(

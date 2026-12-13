@@ -67,7 +67,7 @@ def generate(zarr_path, output=None, num_workers=1, *, device="cpu"):
     output = source.parent / "cordvip" / source.name if output is None else Path(output).expanduser()
     if output.exists():
         raise FileExistsError(f"Contact output already exists: {output}")
-    fields = {"hand_pointcloud": slice(0, 3), "object_pointcloud": slice(0, 3), "joint_state": None}
+    fields = ("hand_pointcloud", "object_pointcloud", "joint_state")
     buffer = EpisodeStore(source, keys=fields, pc_dim=3)
     rows = int(buffer.episode_ends[-1])
     point_count = buffer["object_pointcloud"].shape[1]
@@ -79,11 +79,9 @@ def generate(zarr_path, output=None, num_workers=1, *, device="cpu"):
         zarr.copy(buffer.meta, group)
         data = group.create_group("data")
         outputs = {}
-        for key, columns in fields.items():
-            array = buffer[key]
-            shape = (*array.shape[:-1], 3) if columns is not None else array.shape
+        for key, shape in buffer.frame_shapes.items():
             outputs[key] = data.create_dataset(
-                key, shape=shape, chunks=(CHUNK_ROWS, *shape[1:]), dtype="float32",
+                key, shape=(rows, *shape), chunks=(CHUNK_ROWS, *shape), dtype="float32",
             )
         labels = data.create_dataset(
             "contact_map", shape=(rows, point_count),
@@ -101,10 +99,7 @@ def generate(zarr_path, output=None, num_workers=1, *, device="cpu"):
                 map_frames = map
             for start in range(0, rows, CHUNK_ROWS):
                 stop = min(start + CHUNK_ROWS, rows)
-                batch = {
-                    key: buffer.read_validated_chunk(key, start, stop, columns=columns)
-                    for key, columns in fields.items()
-                }
+                batch = {key: buffer.read_chunk(key, start, stop) for key in fields}
                 for key, values in batch.items():
                     outputs[key][start:stop] = values
                 objects, hand = batch["object_pointcloud"], batch["hand_pointcloud"]

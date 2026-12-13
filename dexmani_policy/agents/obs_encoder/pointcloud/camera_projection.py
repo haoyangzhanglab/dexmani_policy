@@ -2,13 +2,15 @@
 
 import torch
 
+from dexmani_policy.common.image_util import resize_image_transform
+
 
 @torch.no_grad()
 def project_to_image(
     points: torch.Tensor,
     intrinsics: torch.Tensor,
     extrinsics: torch.Tensor,
-    image_transform: torch.Tensor,
+    input_hw: tuple[int, int],
     image_hw: tuple[int, int],
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Project metric XYZ from the point frame to the OpenCV camera with the supplied extrinsics.
@@ -16,24 +18,11 @@ def project_to_image(
     Return FP32 grid coordinates [BT,N,2] and a frustum validity mask [BT,N].
     """
     height, width = image_hw
-    if min(height, width) <= 0:
-        raise ValueError("image dimensions must be positive (height, width)")
-    if points.ndim != 3 or points.shape[-1] != 3:
-        raise ValueError("points must have shape [BT,N,3]")
-    bt = points.shape[0]
-    for name, value, shape in (
-        ("intrinsics", intrinsics, (bt, 3, 3)),
-        ("extrinsics", extrinsics, (bt, 3, 4)),
-        ("image_transform", image_transform, (bt, 3, 3)),
-    ):
-        if value.shape != shape:
-            raise ValueError(f"{name} must have shape {shape}")
-
     with torch.autocast(device_type=points.device.type, enabled=False):
         points = points.float()
         transform = extrinsics.float()
         camera_intrinsics = intrinsics.float()
-        image_affine = image_transform.float()
+        image_affine = resize_image_transform(input_hw, image_hw, device=points.device)
         # Explicit FP32 products avoid TF32 rounding at image boundaries.
         camera = (points[:, :, None, :] * transform[..., None, :3, :3]).sum(-1)
         camera.add_(transform[..., None, :3, 3])
@@ -42,15 +31,14 @@ def project_to_image(
         depth = camera[..., 2]
         denominator = homogeneous[..., 2:3]
         valid = (
-            torch.isfinite(image_transform).all(dim=(-1, -2))[..., None]
-            & torch.isfinite(homogeneous).all(-1)
+            torch.isfinite(homogeneous).all(-1)
             & (depth > 1e-6)
             & (denominator[..., 0].abs() > 1e-6)
         )
         # Record validity before division overwrites the homogeneous coordinates.
         homogeneous[..., :2].div_(torch.where(valid[..., None], denominator, 1))
         denominator.fill_(1)
-        pixels = (homogeneous[..., None, :] * image_affine[..., None, :2, :]).sum(-1)
+        pixels = (homogeneous[..., None, :] * image_affine[:2]).sum(-1)
         size = pixels.new_tensor((width, height))
         valid &= ((pixels >= -0.5) & (pixels < size - 0.5)).all(-1)
         grid = (pixels + 0.5).div_(size).mul_(2).sub_(1)

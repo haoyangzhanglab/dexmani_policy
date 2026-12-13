@@ -6,49 +6,31 @@ from dexmani_policy.common.config import InvalidObservationError
 
 
 def farthest_point_sample(
-    pointcloud: torch.Tensor,
-    num_samples: int = 1024,
-    use_random: bool = True,
-    use_random_start: bool = True,
-    use_shuffle_output: bool = True,
-    *,
-    training: bool = True,
+    pointcloud: torch.Tensor, num_samples: int, *, random_start: bool,
 ) -> torch.Tensor:
     """Sample original points (K <= N) by XYZ distance, preserving all channels."""
     from pytorch3d.ops import sample_farthest_points
 
-    xyz = pointcloud[..., :3]
-    use_random = training and use_random
-    sampled_xyz, sample_idx = sample_farthest_points(
-        points=xyz,
-        K=num_samples,
-        random_start_point=use_random and use_random_start,
-    )
-    if use_random and use_shuffle_output:
-        shuffle_perm = torch.rand(
-            xyz.shape[0], num_samples, device=pointcloud.device,
-        ).argsort(dim=1)
-        if pointcloud.size(-1) == 3:
-            sampled_xyz = index_points(sampled_xyz, shuffle_perm)
-        else:
-            sample_idx = sample_idx.gather(1, shuffle_perm)
+    if random_start:
+        # PyTorch3D starts at index zero. Swap in one uniformly sampled point per cloud.
+        batch, count, _ = pointcloud.shape
+        rows = torch.arange(batch, device=pointcloud.device)
+        starts = torch.randint(count, (batch,), device=pointcloud.device)
+        points = pointcloud.clone()
+        points[:, 0] = pointcloud[rows, starts]
+        points[rows, starts] = pointcloud[:, 0]
+        pointcloud = points
 
-    # Reuse native output for XYZ-only input.
-    if pointcloud.size(-1) == 3:
-        return sampled_xyz.contiguous()
-    return index_points(pointcloud, sample_idx).contiguous()
+    xyz, indices = sample_farthest_points(pointcloud[..., :3], K=num_samples)
+    return xyz if pointcloud.size(-1) == 3 else index_points(pointcloud, indices)
 
 
 def preprocess_point_cloud(
-    pc: torch.Tensor,
-    num_points: int,
-    fps_random_config: dict | None = None,
-    training: bool = True,
+    pc: torch.Tensor, num_points: int, *, random_start: bool,
 ) -> torch.Tensor:
-    """Sample FP32 points, with deterministic FPS at evaluation."""
-    if pc.shape[1] > num_points:
-        pc = farthest_point_sample(pc, num_points, training=training, **(fps_random_config or {}))
-    return pc
+    if pc.shape[1] <= num_points:
+        return pc
+    return farthest_point_sample(pc, num_points, random_start=random_start)
 
 
 def index_points(points: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
@@ -62,8 +44,8 @@ def sample_point_patches(
     xyz: torch.Tensor,
     num_patches: int,
     group_size: int,
-    fps_random_config: dict | None = None,
-    training: bool = True,
+    *,
+    random_start: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return FPS centers and kNN member indices."""
     required = max(num_patches, group_size)
@@ -71,8 +53,6 @@ def sample_point_patches(
         raise InvalidObservationError(f"Point patch sampling requires at least {required} points, got {xyz.shape[1]}")
     from pytorch3d.ops import knn_points
 
-    centers = farthest_point_sample(
-        xyz, num_patches, training=training, **(fps_random_config or {}),
-    )
+    centers = farthest_point_sample(xyz, num_patches, random_start=random_start)
     neighbors = knn_points(p1=centers, p2=xyz, K=group_size, return_sorted=False).idx
     return centers, neighbors

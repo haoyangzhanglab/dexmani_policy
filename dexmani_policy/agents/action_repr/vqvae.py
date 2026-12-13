@@ -41,7 +41,7 @@ class EMAVectorQuantizer(nn.Module):
         threshold_ema_dead_code: float = 0,
     ) -> None:
         super().__init__()
-        self.codebook_size = positive_int(codebook_size, "codebook_size")
+        self.codebook_size = codebook_size
         self.decay = decay
         self.eps = eps
         self.threshold_ema_dead_code = threshold_ema_dead_code
@@ -55,37 +55,34 @@ class EMAVectorQuantizer(nn.Module):
 
     @torch.no_grad()
     def update_codebook(self, samples: Tensor, indices: Tensor) -> None:
-        counts = samples.new_zeros(self.codebook_size).scatter_add_(
-            0, indices, samples.new_ones(len(samples)),
-        )
+        counts = torch.zeros_like(self.cluster_size).scatter_add_(0, indices, samples.new_ones(len(samples)))
         sums = torch.zeros_like(self.embedding_sum).index_add_(0, indices, samples)
         self.epoch_hits.add_(counts.long())
         self.cluster_size.lerp_(counts, 1 - self.decay)
         self.embedding_sum.lerp_(sums, 1 - self.decay)
         total = self.cluster_size.sum()
-        counts = (self.cluster_size + self.eps) / (total + self.codebook_size * self.eps) * total
-        self.embed.copy_(self.embedding_sum / counts[:, None])
+        smoothed = (self.cluster_size + self.eps) / (total + self.codebook_size * self.eps) * total
+        self.embed.copy_(self.embedding_sum / smoothed[:, None])
 
-        if self.threshold_ema_dead_code:
-            expired = self.cluster_size < self.threshold_ema_dead_code
-            count = int(expired.sum())
-            if count:
-                replacements = sample_vectors(samples, count)
-                self.embed[expired] = replacements
-                self.cluster_size[expired] = self.threshold_ema_dead_code
-                self.embedding_sum[expired] = replacements * self.threshold_ema_dead_code
+        threshold = self.threshold_ema_dead_code
+        if not threshold:
+            return
+        expired = self.cluster_size < threshold
+        count = int(expired.sum())
+        if count:
+            replacements = sample_vectors(samples, count)
+            self.embed[expired] = replacements
+            self.cluster_size[expired] = threshold
+            self.embedding_sum[expired] = replacements * threshold
 
     def forward(self, x: Tensor) -> tuple[Tensor, Tensor]:
-        with torch.autocast(device_type=x.device.type, enabled=False):
-            samples = x.detach().reshape(-1, x.shape[-1]).to(self.embed.dtype)
-            distances = codebook_distances(samples, self.embed)
-            indices = distances.argmin(-1)
-            quantized = F.embedding(indices, self.embed).reshape_as(x)
-            commitment = F.mse_loss(quantized.detach().float(), x.float())
-            if self.training:
-                self.update_codebook(samples, indices)
-                quantized = x + (quantized - x).detach()
-
+        samples = x.detach().reshape(-1, x.shape[-1]).to(self.embed.dtype)
+        indices = codebook_distances(samples, self.embed).argmin(-1)
+        quantized = F.embedding(indices, self.embed).reshape_as(x)
+        commitment = F.mse_loss(quantized.detach().float(), x.float())
+        if self.training:
+            self.update_codebook(samples, indices)
+            quantized = x + (quantized - x).detach()
         return quantized, commitment
 
 
@@ -95,6 +92,7 @@ class ResidualVectorQuantizer(nn.Module):
     def __init__(self, dim: int, num_quantizers: int, codebook_size: int, **kwargs) -> None:
         super().__init__()
         positive_int(num_quantizers, "num_quantizers")
+        positive_int(codebook_size, "codebook_size")
         self.layer_weights = nn.Parameter(torch.full((num_quantizers,), 0.5))
         self.layers = nn.ModuleList(
             [EMAVectorQuantizer(dim, codebook_size, **kwargs) for _ in range(num_quantizers)]
@@ -114,31 +112,22 @@ class ResidualVectorQuantizer(nn.Module):
 
     @torch.no_grad()
     def pop_epoch_metrics(self) -> dict[str, dict[str, int | float]]:
-        state_names = ("embedding_sum", "cluster_size")
         summaries = []
         for layer in self.layers:
             hits = layer.epoch_hits
-            total = hits.sum()
-            # Avoid division by zero on device. Empty epochs are rejected after the transfer.
-            p = hits.float() / total.clamp_min(1)
+            p = hits.float() / hits.sum().clamp_min(1)
             perplexity = (-torch.special.xlogy(p, p).sum()).exp()
             max_norm = layer.embed.double().norm(dim=-1).max()
-            finite = [getattr(layer, name).isfinite().all() for name in state_names]
-            summaries.append(torch.stack((hits.count_nonzero(), perplexity, max_norm, *finite)))
+            valid = layer.embedding_sum.isfinite().all() & layer.cluster_size.isfinite().all()
+            summaries.append(torch.stack((hits.count_nonzero(), perplexity, max_norm, valid)))
 
-        used_codes, perplexities, max_norms, *state_flags = torch.stack(summaries, dim=1).tolist()
-        for name, flags in zip(state_names, state_flags):
-            if not all(flags):
-                raise FloatingPointError(f"VQ EMA numerical failure: layer={flags.index(False)}, invalid_state={name}")
-
+        # Transfer all layer diagnostics together to synchronize only once per epoch.
         metrics = {}
-        for i, (used, perplexity, max_norm) in enumerate(zip(used_codes, perplexities, max_norms)):
-            if not math.isfinite(max_norm):
-                raise FloatingPointError(f"VQ EMA numerical failure: layer={i}, invalid_state=embed")
-            if used == 0:
-                raise FloatingPointError(f"VQ EMA numerical failure: layer={i}, no assignments")
-            if not math.isfinite(perplexity):
-                raise FloatingPointError(f"VQ EMA numerical failure: layer={i}, invalid_metric=perplexity")
+        for i, (used, perplexity, max_norm, valid) in enumerate(torch.stack(summaries).tolist()):
+            if not valid or not math.isfinite(max_norm) or not math.isfinite(perplexity):
+                raise FloatingPointError(f"Non-finite VQ state or perplexity in layer {i}")
+            if not used:
+                raise FloatingPointError(f"No assignments in VQ layer {i}")
             metrics[f"vq_layer_{i}"] = {
                 "used_codes": int(used), "perplexity": perplexity,
                 "zero_hit_ratio": 1 - used / self.layers[i].codebook_size,
@@ -178,16 +167,9 @@ class HandVQVAE(nn.Module):
             decay=vq_decay,
             threshold_ema_dead_code=threshold_ema_dead_code,
         )
-        self.encoder = build_mlp(
-            [hand_dim] + [hidden_dim] * num_layers + [latent_dim],
-            activation=nn.ReLU, normalize=False,
-        )
-        self.encoder.apply(orthogonal_init)
-        self.decoder = build_mlp(
-            [latent_dim] + [hidden_dim] * num_layers + [hand_dim],
-            activation=nn.ReLU, normalize=False,
-        )
-        self.decoder.apply(orthogonal_init)
+        widths = [hand_dim] + [hidden_dim] * num_layers + [latent_dim]
+        self.encoder = build_mlp(widths, activation=nn.ReLU, normalize=False).apply(orthogonal_init)
+        self.decoder = build_mlp(widths[::-1], activation=nn.ReLU, normalize=False).apply(orthogonal_init)
 
     def forward(self, hand: Tensor) -> tuple[Tensor, Tensor, Tensor]:
         quantized, commitment = self.quantizer(self.encoder(hand))

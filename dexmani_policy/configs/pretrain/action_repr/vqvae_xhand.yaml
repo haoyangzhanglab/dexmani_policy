@@ -1,16 +1,14 @@
 # @package _global_
-defaults:
-  - vqvae
-  - _self_
+defaults: [vqvae, _self_]
 
 dataset:
-  val_episodes: 10
+  val_episodes: 10  # 按验证集表现选择码本。
 
 vq_vae:
-  seed: 42
-  num_layers: 3
-  hidden_dim: 256
   latent_dim: 32
-  codebook_export: xhand_learned_rvq_pc1
+  hidden_dim: 256
+  num_layers: 3
   num_epochs: 600
+  codebook_export: xhand_learned_rvq_pc1
   save_epochs: 50
+  seed: 42

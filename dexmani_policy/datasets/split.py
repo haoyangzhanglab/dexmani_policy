@@ -11,30 +11,25 @@ def format_split_summary(store, train_mask, val_mask):
 
 
 def split_episodes(
-    episode_groups,
+    episode_ids,
     *,
     seed: int = 42,
     max_train_episodes: int | None = None,
     val_episodes: int = 0,
     val_after_train: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
-    # A recorded source can contain several stored continuous segments.
-    groups = {source: index for index, source in enumerate(dict.fromkeys(episode_groups))}
-    n_groups = len(groups)
+    # Keep repeated seeds and segments from one recording in the same split.
+    sources = list(dict.fromkeys(episode_ids))
+    if type(val_episodes) is not int or not 0 <= val_episodes < len(sources):
+        raise ValueError("val_episodes must be a nonnegative integer leaving at least one training source")
+    available = len(sources) - val_episodes
+    train_count = available
     if max_train_episodes is not None:
-        positive_int(max_train_episodes, "max_train_episodes")
-    if type(val_episodes) is not int or val_episodes < 0:
-        raise ValueError("val_episodes must be a nonnegative integer")
-    if val_episodes >= n_groups:
-        raise ValueError("val_episodes must be smaller than the number of source groups")
-    available = n_groups - val_episodes
-    train_count = available if max_train_episodes is None else min(max_train_episodes, available)
-    order = np.random.default_rng(seed).permutation(n_groups)
-    train_mask = np.zeros(n_groups, dtype=bool)
-    val_mask = np.zeros(n_groups, dtype=bool)
-    train_mask[order[:train_count]] = True
-    # A VQ fit/selection pair can share the downstream policy's demonstration budget.
+        train_count = min(available, positive_int(max_train_episodes, "max_train_episodes"))
+
+    order = np.random.default_rng(seed).permutation(len(sources))
+    rank = {sources[i]: position for position, i in enumerate(order)}
+    positions = np.array([rank[source] for source in episode_ids])
+    # VQ table selection follows the fitting subset. Policy validation stays at the end.
     val_start = train_count if val_after_train else available
-    val_mask[order[val_start:val_start + val_episodes]] = True
-    indices = np.asarray([groups[source] for source in episode_groups], dtype=np.int64)
-    return train_mask[indices], val_mask[indices]
+    return positions < train_count, (val_start <= positions) & (positions < val_start + val_episodes)

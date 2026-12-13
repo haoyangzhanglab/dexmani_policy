@@ -16,11 +16,11 @@ class Diffusion(nn.Module):
     def __init__(
         self,
         model: nn.Module,
-        num_training_steps: int = 100,
-        num_inference_steps: int = 10,
-        prediction_type: str = "sample",
-        clip_sample: bool = True,
-        action_repeat: int = 1,
+        num_training_steps: int,
+        num_inference_steps: int,
+        prediction_type: str,
+        clip_sample: bool,
+        action_repeat: int,
     ) -> None:
         super().__init__()
         self.action_repeat = positive_int(action_repeat, "action_repeat")
@@ -34,8 +34,6 @@ class Diffusion(nn.Module):
         self.model = model
         self.noise_scheduler = DDIMScheduler(
             num_train_timesteps=num_training_steps,
-            beta_start=0.0001,
-            beta_end=0.02,
             beta_schedule="squaredcos_cap_v2",
             clip_sample=clip_sample,
             set_alpha_to_one=True,
@@ -88,7 +86,6 @@ class Diffusion(nn.Module):
     def predict_action(
         self,
         cond: torch.Tensor,
-        action_shape: tuple[int, ...],
         *,
         generator: torch.Generator | None = None,
         rtc_prefix: torch.Tensor | None = None,
@@ -96,6 +93,7 @@ class Diffusion(nn.Module):
         history_offset: int = 0,
         rtc_guidance_cap: float = 0.0,
     ) -> torch.Tensor:
+        action_shape = (cond.shape[0], *self.model.action_shape)
         # Scheduler tensors are not module buffers; restored and trained instances need the same device.
         scheduler = self.noise_scheduler
         scheduler.alphas_cumprod = scheduler.alphas_cumprod.to(cond.device)

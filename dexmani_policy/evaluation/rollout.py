@@ -1,17 +1,16 @@
 import os
 import tempfile
 from collections.abc import Sequence
-from contextlib import closing
 from pathlib import Path
 from time import strftime
-from typing import Any, cast
+from typing import Any
 
 import torch
 from hydra.utils import get_class
 
 from dexmani_policy.common.config import positive_int
 from dexmani_policy.common.io_util import write_json
-from dexmani_policy.deployment import observation_settings, restore_policy
+from dexmani_policy.deployment import restore_policy
 from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
 from dexmani_policy.env_runner.sim_runner import SimRunner
 from dexmani_policy.evaluation.metrics import summarize_episodes, summarize_seed_results
@@ -20,38 +19,6 @@ from dexmani_policy.evaluation.seeds import (
     DEFAULT_EVAL_SEEDS,
     validate_seeds,
 )
-
-
-def build_runner(
-    cfg, agent, *, action_steps, skip_intermediate_observations, env_rebuild_interval, blend_actions=False,
-) -> SimRunner | DexJoCoRunner:
-    options = dict(cfg["env_runner"])
-    runner_class = get_class(options.pop("_target_"))
-    action_key = cfg["action_key"]
-    if issubclass(runner_class, DexJoCoRunner):
-        if action_key != "action_rotvec":
-            raise ValueError("DexJoCo requires action_key='action_rotvec'")
-        options["data_processing"] = cfg["data_processing"]
-        options["blend_actions"] = blend_actions
-    elif issubclass(runner_class, SimRunner):
-        if blend_actions:
-            raise ValueError("--blend-actions requires DexJoCo")
-        if action_key not in {"action", "action_ee"}:
-            raise ValueError("DexManiSim requires action_key='action' or 'action_ee'")
-        env_kwargs = options.get("env_kwargs") or {}
-        options["env_kwargs"] = {**env_kwargs, "control_mode": "ee" if action_key == "action_ee" else "joint"}
-    else:
-        raise TypeError(f"Unsupported simulator runner in checkpoint: {runner_class.__name__}")
-    if env_rebuild_interval is not None:
-        options["env_rebuild_interval"] = env_rebuild_interval
-    if skip_intermediate_observations is not None:
-        options["skip_intermediate_observations"] = skip_intermediate_observations
-    dims, rgb = observation_settings(cfg)
-    return cast(type[SimRunner | DexJoCoRunner], runner_class)(
-        **options, task_name=cfg["task_name"], agent=agent, action_steps=action_steps,
-        control_dt_s=cfg["control_dt_s"],
-        observation_dims=dims, rgb_preprocessing=rgb,
-    )
 
 
 def create_run_directory(root: Path, directory: str | Path | None = None) -> Path:
@@ -73,38 +40,34 @@ def evaluate_policy(
     video: bool = False, save_replay: bool = False, output_dir: str | Path | None = None,
     skip_intermediate_observations: bool | None = None, env_rebuild_interval: int | None = None,
 ) -> tuple[dict[str, Any], Path]:
-    eval_seeds = list(eval_seeds)
     validate_seeds(eval_seeds, "eval_seeds")
     positive_int(episodes_per_seed, "episodes_per_seed")
     run_dir = Path(run_dir).expanduser().resolve()
-    checkpoint = (run_dir / Path(checkpoint).expanduser()).resolve()
     torch.backends.cudnn.deterministic = deterministic_cudnn
     torch.backends.cudnn.benchmark = not deterministic_cudnn
     torch.set_float32_matmul_precision("highest")
-    agent, cfg, weights, global_step = restore_policy(
-        checkpoint, weights=weights, inference_steps=inference_steps, device=device,
+    policy, cfg, global_step = restore_policy(
+        run_dir / Path(checkpoint).expanduser(), weights=weights, inference_steps=inference_steps, device=device,
     )
-    runner = build_runner(
-        cfg, agent, action_steps=action_steps, blend_actions=blend_actions,
-        skip_intermediate_observations=skip_intermediate_observations,
-        env_rebuild_interval=env_rebuild_interval,
-    )
+    checkpoint = Path(policy.info.checkpoint_path)
+    options = dict(cfg["env_runner"], action_steps=action_steps, blend_actions=blend_actions)
+    runner_class = get_class(options.pop("_target_"))
+    if not issubclass(runner_class, (SimRunner, DexJoCoRunner)):
+        raise TypeError(f"Unsupported simulator runner: {runner_class.__name__}")
+    if env_rebuild_interval is not None:
+        options["env_rebuild_interval"] = env_rebuild_interval
+    if skip_intermediate_observations is not None:
+        options["skip_intermediate_observations"] = skip_intermediate_observations
+    runner = runner_class(policy, **options)
     if runner.skip_intermediate_observations and video:
         raise ValueError("--skip-intermediate-observations requires video=False")
     protocol = {
-        "simulator": runner.simulator, "task_name": runner.task_name, "action_key": cfg["action_key"],
-        "control_dt_s": runner.control_dt_s, "inference_steps": cfg["agent"]["decoder"]["num_inference_steps"],
+        "simulator": runner.simulator, "task_name": policy.info.task_name, "action_key": cfg["action_key"],
+        "control_dt_s": policy.info.control_dt_s, "inference_steps": policy.info.inference_steps,
         "action_steps": runner.action_steps,
         "skip_intermediate_observations": runner.skip_intermediate_observations,
         "deterministic_cudnn": deterministic_cudnn,
         "env_kwargs": runner.env_kwargs,
-    }
-    record: dict[str, Any] = {
-        "checkpoint": str(checkpoint.relative_to(run_dir) if checkpoint.is_relative_to(run_dir) else checkpoint),
-        "global_step": global_step,
-        "weights": weights,
-        "protocol": protocol,
-        "seed_results": [],
     }
     if isinstance(runner, SimRunner):
         if runner.env_kwargs["render_mode"] == "human" and not os.environ.get("DISPLAY"):
@@ -114,27 +77,31 @@ def evaluate_policy(
         protocol["train_group"] = cfg["train_group"]
         protocol["blend_actions"] = blend_actions
 
+    record: dict[str, Any] = {
+        "checkpoint": str(checkpoint.relative_to(run_dir) if checkpoint.is_relative_to(run_dir) else checkpoint),
+        "global_step": global_step,
+        "weights": policy.info.weights,
+        "protocol": protocol,
+        "seed_results": [],
+    }
     directory = create_run_directory(run_dir / "eval", output_dir)
     path = directory / "result_details.json"
     for eval_seed in eval_seeds:
-        results = runner.run(eval_seed=eval_seed, episodes_per_seed=episodes_per_seed,
-                             video=video, save_replay=save_replay, eval_dir=directory)
         episodes: list[dict[str, Any]] = []
         seed_result = {"eval_seed": eval_seed, "episodes": episodes}
         record["seed_results"].append(seed_result)
         try:
-            with closing(results):
-                episodes.extend(results)
-            count = len(episodes)
-            if count != episodes_per_seed:
-                raise RuntimeError(f"Eval seed {eval_seed} produced {count} episodes, expected {episodes_per_seed}")
+            episodes.extend(runner.run(
+                eval_dir=directory, eval_seed=eval_seed, episodes_per_seed=episodes_per_seed,
+                video=video, save_replay=save_replay,
+            ))
             stats = seed_result["statistics"] = summarize_episodes(episodes)
             if eval_seed == eval_seeds[-1]:
                 record["statistics"] = summarize_seed_results(record["seed_results"])
         finally:
             if episodes:
                 write_json(path, record)
-        print(f"Seed {eval_seed}: {stats['n_success']}/{count} successful ({stats['success_rate']:.2%})", flush=True)
+        print(f"Seed {eval_seed}: {stats['n_success']}/{len(episodes)} successful ({stats['success_rate']:.2%})", flush=True)
 
     stats = record["statistics"]
     std = stats["success_rate_std"]

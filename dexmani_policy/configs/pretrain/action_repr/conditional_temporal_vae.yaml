@@ -1,19 +1,25 @@
 # @package _global_
 defaults:
-  - temporal_vae
+  - /common
   - _self_
+  - /eval: dexjoco_env
 
 policy_name: pretrain/conditional_temporal_vae
+
+dataset:
+  sensor_modalities: [point_cloud, proprio]
 
 normalization:
   point_cloud: identity
 
-dataset:
-  _target_: dexmani_policy.datasets.demonstration.DemonstrationDataset
-  sensor_modalities: [point_cloud, proprio]
+dataloader:
+  batch_size: 256
+  num_workers: 0
+  drop_last: false
 
 agent:
   _target_: dexmani_policy.training.pretrain.action_repr.temporal_vae.LDPPretrain
+  action_dim: 22
   encoder:
     encoder_type: dp3
     pc_dim: 3
@@ -21,9 +27,22 @@ agent:
     state_dim: null
     state_out_dim: 64
     num_points: 1024
-    fps_random_config:
-      use_random: false
+    fps_random_start: false
+  vae:
+    segment_length: 4
+    latent_dim: 48
+    hidden_dim: 256
+  kl_weight: 1.0e-4
   smooth_weight: 0.0
+  delta_weight: 1.0
 
 optimizer:
   lr: 3.0e-4
+  betas: [0.9, 0.95]
+
+training:
+  num_epochs: 150
+  loop:
+    total_train_steps: null
+  lr_warmup_steps: 150
+  use_ema: false

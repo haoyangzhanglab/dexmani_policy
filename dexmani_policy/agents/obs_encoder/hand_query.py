@@ -17,7 +17,7 @@ from dexmani_policy.common.config import positive_float, positive_int
 
 
 class FourierPositionEncoding(nn.Module):
-    def __init__(self, num_bands: int = 4, scale: float = 0.10, *, include_distance: bool = False) -> None:
+    def __init__(self, num_bands: int, scale: float, *, include_distance: bool = False) -> None:
         super().__init__()
         positive_int(num_bands, "num_bands")
         self.scale = positive_float(scale, "scale")
@@ -56,8 +56,8 @@ class HandKinematicQueryEncoder(nn.Module):
     def __init__(
         self,
         channels: int,
-        position_num_bands: int = 4,
-        position_scale: float = 0.10,
+        position_num_bands: int,
+        position_scale: float,
     ) -> None:
         super().__init__()
         self.position_encoding = FourierPositionEncoding(position_num_bands, position_scale)
@@ -94,9 +94,9 @@ class PerFingerForceGate(nn.Module):
     def __init__(
         self,
         channels: int,
-        hidden_dim: int = 64,
-        force_scale: Sequence[float] = (1.0, 1.0, 1.0),
-        residual_scale: float = 0.1,
+        hidden_dim: int,
+        force_scale: Sequence[float],
+        residual_scale: float,
     ) -> None:
         super().__init__()
         scale = torch.as_tensor(tuple(force_scale), dtype=torch.float32)
@@ -117,11 +117,6 @@ class PerFingerForceGate(nn.Module):
         self.residual_scale = nn.Parameter(torch.tensor(float(residual_scale)))
 
     def forward(self, hand_queries: torch.Tensor, fingertip_force: torch.Tensor) -> torch.Tensor:
-        if fingertip_force.shape != (hand_queries.shape[0], 5, 3):
-            raise ValueError(
-                f"finger_tactile_force must have shape [B,5,3], got {tuple(fingertip_force.shape)}"
-            )
-
         force = fingertip_force.float() / self.force_scale
         force_tokens = self.force_encoder(force.to(self.force_encoder[0].weight.dtype))
         finger_embedding = self.finger_embedding.weight.to(force_tokens.dtype)
@@ -141,9 +136,9 @@ class GeometryAwareCrossAttention(nn.Module):
         channels: int,
         num_heads: int,
         num_scene_features: int,
-        geometry_num_bands: int = 4,
-        geometry_scale: float = 0.10,
-        geometry_hidden_dim: int = 64,
+        geometry_num_bands: int,
+        geometry_scale: float,
+        geometry_hidden_dim: int,
     ) -> None:
         super().__init__()
         self.num_heads = positive_int(num_heads, "geometry_num_heads")
@@ -206,33 +201,34 @@ class GeometryAwareCrossAttention(nn.Module):
 
 
 class GeometryAwareHandQueryObservationEncoder(nn.Module):
-    """Point-cloud K/V queried by six tactile-conditioned, spatially anchored hand tokens."""
+    """The wrist and five fingertips query the scene. Only fingertips receive optional tactile input."""
 
     def __init__(
         self,
-        pc_dim: int = 3,
-        num_points: int = 1024,
-        n_obs_steps: int = 2,
-        pc_encoder_config: dict | None = None,
-        fps_random_config: dict | None = None,
-        hand_position_num_bands: int = 4,
-        hand_position_scale: float = 0.10,
-        tactile_hidden_dim: int = 64,
-        tactile_force_scale: Sequence[float] = (1.0, 1.0, 1.0),
-        tactile_residual_scale: float = 0.1,
-        geometry_num_heads: int = 8,
-        geometry_num_bands: int = 4,
-        geometry_scale: float = 0.10,
-        geometry_hidden_dim: int = 64,
+        pc_dim: int,
+        num_points: int,
+        n_obs_steps: int,
+        pc_encoder_config: dict,
+        fps_random_start: bool,
+        hand_position_num_bands: int,
+        hand_position_scale: float,
+        use_tactile: bool,
+        tactile_hidden_dim: int,
+        tactile_force_scale: Sequence[float],
+        tactile_residual_scale: float,
+        geometry_num_heads: int,
+        geometry_num_bands: int,
+        geometry_scale: float,
+        geometry_hidden_dim: int,
+        include_scene: bool,
     ) -> None:
         super().__init__()
         self.n_obs_steps = n_obs_steps
-        pc_config = {"depth": 4, **(pc_encoder_config or {})}
         self.scene_encoder = PointTransformerEncoder(
             input_channels=pc_dim,
-            fps_random_config=fps_random_config,
+            fps_random_start=fps_random_start,
             num_points=num_points,
-            **pc_config,
+            **pc_encoder_config,
         )
         channels = self.scene_encoder.out_dim
         num_scene_features = len(self.scene_encoder.spatial_encoder.blocks) + 1
@@ -242,12 +238,14 @@ class GeometryAwareHandQueryObservationEncoder(nn.Module):
             position_num_bands=hand_position_num_bands,
             position_scale=hand_position_scale,
         )
-        self.tactile_gate = PerFingerForceGate(
-            channels,
-            hidden_dim=tactile_hidden_dim,
-            force_scale=tactile_force_scale,
-            residual_scale=tactile_residual_scale,
-        )
+        self.tactile_gate = None
+        if use_tactile:
+            self.tactile_gate = PerFingerForceGate(
+                channels,
+                hidden_dim=tactile_hidden_dim,
+                force_scale=tactile_force_scale,
+                residual_scale=tactile_residual_scale,
+            )
         self.geometry_attention = GeometryAwareCrossAttention(
             channels,
             num_heads=geometry_num_heads,
@@ -256,19 +254,18 @@ class GeometryAwareHandQueryObservationEncoder(nn.Module):
             geometry_scale=geometry_scale,
             geometry_hidden_dim=geometry_hidden_dim,
         )
-        self.out_dim = channels
-
-    def encode_hand_and_scene(
-        self, obs: dict[str, torch.Tensor],
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        scene_features, scene_xyz = self.scene_encoder(obs["point_cloud"])
-        hand_queries, hand_xyz = self.hand_encoder(obs["eef_pose"], obs["fingertip_xyz"])
-        hand_queries = self.tactile_gate(hand_queries, obs["finger_tactile_force"])
-        hand_tokens = self.geometry_attention(hand_queries, hand_xyz, scene_features, scene_xyz)
-        return hand_tokens, hand_xyz, scene_features[-1], scene_xyz
-
-    def encode_frame_tokens(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-        return self.encode_hand_and_scene(obs)[0]
+        self.include_scene = include_scene
+        self.out_dim = channels + 3 if include_scene else channels
 
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-        return self.encode_frame_tokens(obs).unflatten(0, (-1, self.n_obs_steps)).flatten(1, 2)
+        scene_features, scene_xyz = self.scene_encoder(obs["point_cloud"])
+        hand_queries, hand_xyz = self.hand_encoder(obs["eef_pose"], obs["fingertip_xyz"])
+        if self.tactile_gate is not None:
+            hand_queries = self.tactile_gate(hand_queries, obs["finger_tactile_force"])
+        hand_tokens = self.geometry_attention(hand_queries, hand_xyz, scene_features, scene_xyz)
+        if self.include_scene:
+            # SAR-HQ retrieves scene features and uses XYZ in the robot base frame.
+            hand = torch.cat((hand_tokens, hand_xyz), dim=-1)
+            scene = torch.cat((scene_features[-1], scene_xyz), dim=-1)
+            hand_tokens = torch.cat((hand, scene), dim=1)
+        return hand_tokens.unflatten(0, (-1, self.n_obs_steps)).flatten(1, 2)

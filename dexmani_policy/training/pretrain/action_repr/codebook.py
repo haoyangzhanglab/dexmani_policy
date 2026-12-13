@@ -13,8 +13,16 @@ from torch import Tensor
 from dexmani_policy.agents.action_repr.vqvae import HandVQVAE
 from dexmani_policy.common.io_util import atomic_path
 
+logger = logging.getLogger(__name__)
+
 DQ_RISE_EXPORT = "equal_weight_pc1_radians"
 XHAND_EXPORT = "xhand_learned_rvq_pc1"
+
+
+def validate_codebook_export(name: str) -> str:
+    if name not in (DQ_RISE_EXPORT, XHAND_EXPORT):
+        raise ValueError(f"Unsupported DQ-RISE codebook export {name!r}")
+    return name
 
 
 def load_codebook(
@@ -25,17 +33,15 @@ def load_codebook(
         poses = torch.from_numpy(data["hand_prototypes"])
         scale = torch.from_numpy(data["hand_normalizer_scale"])
         offset = torch.from_numpy(data["hand_normalizer_offset"])
-        logger = logging.getLogger(__name__)
         prior_task = data["task_name"].item()
         if prior_task != task_name:
             logger.warning("Using %s VQ codebook for policy task %s", prior_task, task_name)
         else:
-            fit_sources = set(data["train_source_episodes"].tolist())
-            validation_sources = set(data["val_source_episodes"].tolist())
-            held_out = fit_sources & val_sources
-            if export == XHAND_EXPORT:
-                # XHand selects its exported checkpoint by validation MAE.
-                held_out.update(validation_sources & val_sources)
+            fit_sources = set(data["train_episode_ids"].tolist())
+            validation_sources = set(data["val_episode_ids"].tolist())
+            # Only XHand uses validation MAE to choose the exported table.
+            used = fit_sources | validation_sources if export == XHAND_EXPORT else fit_sources
+            held_out = used & val_sources
             if held_out:
                 raise ValueError(f"VQ fitting or table-selection split overlaps {len(held_out)} held-out policy sources")
             extra_fit = fit_sources - train_sources
@@ -56,12 +62,6 @@ def load_codebook(
     if not all(torch.isfinite(value).all() for value in (poses, scale, offset)) or (scale == 0).any():
         raise ValueError("Hand poses and affine parameters must be finite with nonzero joint scales")
     return poses, scale, offset
-
-
-def validate_codebook_export(name: str) -> str:
-    if name not in (DQ_RISE_EXPORT, XHAND_EXPORT):
-        raise ValueError(f"Unsupported DQ-RISE codebook export {name!r}")
-    return name
 
 
 @torch.no_grad()
@@ -98,7 +98,8 @@ def ordered_hand_poses(
 ) -> Tensor:
     poses = build_hand_prototypes(model, hand_bounds.cpu(), use_learned_weights=use_learned_weights)
     # The learned table stores float32 radians. The equal-weight table stores normalized poses.
-    angles = ((poses if use_learned_weights else poses.double()) - offset) / scale
+    normalized = poses if use_learned_weights else poses.double()
+    angles = (normalized - offset) / scale
     centered = angles.double().numpy()
     centered = centered - centered.mean(axis=0)
     axis = np.linalg.svd(centered, full_matrices=False)[2][0]

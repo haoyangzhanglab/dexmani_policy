@@ -22,8 +22,8 @@ class ManiFlowEncoder(nn.Module):
         n_obs_steps: int,
         state_out_dim: int,
         pc_encoder_config: dict | None,
-        fps_random_config: dict | None,
-        state_key: str = "joint_state",
+        fps_random_start: bool,
+        state_key: str,
     ) -> None:
         super().__init__()
         self.pc_encoder = PointNetDense(input_channels=pc_dim, **(pc_encoder_config or {}))
@@ -31,16 +31,13 @@ class ManiFlowEncoder(nn.Module):
         self.state_encoder = StateEncoder(state_dim, state_out_dim)
         self.num_points = num_points
         self.n_obs_steps = n_obs_steps
-        self.fps_random_config = fps_random_config
+        self.fps_random_start = fps_random_start
 
         self.out_dim = self.pc_encoder.out_dim + self.state_encoder.out_dim
 
     def forward(self, obs: dict) -> torch.Tensor:
         pc = preprocess_point_cloud(
-            obs["point_cloud"],
-            self.num_points,
-            self.fps_random_config,
-            training=self.training,
+            obs["point_cloud"], self.num_points, random_start=self.training and self.fps_random_start,
         )
 
         pc_features = self.pc_encoder(pc)
@@ -58,7 +55,7 @@ class ManiFlow(Policy):
     requires_ema_for_loss = True
 
     def __init__(
-        self, horizon: int, n_obs_steps: int, n_action_steps: int, action_dim: int,
+        self, horizon: int, n_obs_steps: int, action_dim: int,
         encoder: dict, backbone: dict, decoder: dict, center_rotvec: bool = False,
     ) -> None:
         obs_encoder = ManiFlowEncoder(n_obs_steps=n_obs_steps, **encoder)
@@ -67,6 +64,4 @@ class ManiFlow(Policy):
             **backbone,
         )
         action_decoder = ConsistencyFlow(model, **decoder)
-        super().__init__(
-            obs_encoder, action_decoder, horizon, n_obs_steps, n_action_steps, action_dim, center_rotvec=center_rotvec,
-        )
+        super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, center_rotvec=center_rotvec)

@@ -26,15 +26,6 @@ def arm_hand_dims(action_dim: int) -> tuple[int, int]:
     raise ValueError(f"Unsupported single-arm action layout with {action_dim} dimensions")
 
 
-def instantiate_policy(cfg):
-    from hydra.utils import instantiate
-
-    return instantiate(
-        cfg["agent"], horizon=cfg["horizon"], n_obs_steps=cfg["n_obs_steps"],
-        n_action_steps=cfg["n_action_steps"], _convert_="all",
-    )
-
-
 def dexjoco_observation_processing(data_processing, sensor_modalities):
     fields = set(sensor_modalities)
     if "point_cloud" in fields:
@@ -89,6 +80,11 @@ def positive_int(value: int, name: str) -> int:
     if type(value) is not int or value <= 0:
         raise ValueError(f"{name} must be a positive integer, got {value!r}")
     return value
+
+
+def validate_control_dt(dt, expected):
+    if not np.isclose(dt, expected, rtol=1e-6, atol=1e-9):
+        raise ValueError(f"Control period mismatch: expected {expected} s, got {dt} s")
 
 
 def validate_action_window(horizon: int, n_obs_steps: int, n_action_steps: int) -> None:

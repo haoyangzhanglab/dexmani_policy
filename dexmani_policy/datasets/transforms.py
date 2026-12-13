@@ -1,120 +1,69 @@
+from functools import partial
+
 import numpy as np
 import torch
+
+from dexmani_policy.common.config import CALIBRATED_POINT_CLOUD_FIELDS
 
 BT601_LUMA = (0.299, 0.587, 0.114)
 
 
-def sample_range(bounds, rng):
-    return bounds[0] if bounds[0] == bounds[1] else rng.uniform(*bounds)
+def jitter_point_colors(points, rng, *, brightness=0.125, contrast=0.5, saturation=0.5):
+    """Apply one set of color factors across the observation window."""
+    rgb = points[..., -3:].copy()
+    if brightness:
+        rgb += rng.uniform(-brightness, brightness)
+    if contrast:
+        factor = rng.uniform(max(0, 1 - contrast), 1 + contrast)
+        mean = rgb.mean()
+        rgb -= mean
+        rgb *= factor
+        rgb += mean
+    if saturation:
+        factor = rng.uniform(max(0, 1 - saturation), 1 + saturation)
+        gray = rgb @ BT601_LUMA
+        gray *= 1 - factor
+        rgb *= factor
+        rgb += gray[..., None]
+    np.clip(rgb, 0, 1, out=points[..., -3:])
 
 
-def validate_color_strengths(*strengths):
-    if any(not isinstance(value, (int, float)) or not np.isfinite(value) or value < 0 for value in strengths):
-        raise ValueError("color strengths must be finite non-negative scalars")
+def drop_points(points, rng, *, max_dropout_ratio=0.8):
+    """Replace dropped rows with the first point, sampling a ratio per frame."""
+    if max_dropout_ratio == 0:
+        return
+    for frame in points:
+        ratio = max_dropout_ratio * rng.random()
+        drop = rng.random(len(frame)) <= ratio
+        # Keep at least one nonzero XYZ when the replacement point is the origin.
+        if not frame[0, :3].any() and not frame[~drop, :3].any():
+            drop[frame[:, :3].any(axis=1).argmax()] = False
+        frame[drop] = frame[0]
 
 
-class Augmentation:
-    """In-place transform; the dataset applies probability gating to owned sample arrays."""
-
-    def __init__(self, prob=1.0):
-        if not 0 <= prob <= 1:
-            raise ValueError("augmentation probability must be finite in [0,1]")
-        self.prob = prob
-
-    def augment(self, x, rng):
-        raise NotImplementedError
-
-
-class PointColorJitter(Augmentation):
-    """Additive brightness and shared contrast and saturation on the last RGB channels."""
-
-    def __init__(self, brightness=0.125, contrast=0.5, saturation=0.5, prob=1.0):
-        super().__init__(prob=prob)
-        validate_color_strengths(brightness, contrast, saturation)
-        self.brightness = (-brightness, brightness)
-        self.contrast = (max(0.0, 1.0 - contrast), 1.0 + contrast)
-        self.saturation = (max(0.0, 1.0 - saturation), 1.0 + saturation)
-
-    def augment(self, x, rng):
-        # Pack the interleaved RGB channels once for the repeated arithmetic passes.
-        target = x[..., -3:]
-        rgb = target.copy()
-        delta = sample_range(self.brightness, rng)
-        if delta != 0:
-            rgb += delta
-        contrast = sample_range(self.contrast, rng)
-        if contrast != 1:
-            mean = rgb.mean()
-            rgb -= mean
-            rgb *= contrast
-            rgb += mean
-        saturation = sample_range(self.saturation, rng)
-        if saturation != 1:
-            gray = rgb @ BT601_LUMA
-            gray *= 1.0 - saturation
-            rgb *= saturation
-            rgb += gray[..., None]
-        np.clip(rgb, 0.0, 1.0, out=target)
-
-
-class PointDropout(Augmentation):
-    """Replace dropped rows with the first point, sampling a dropout ratio per frame."""
-
-    def __init__(self, max_dropout_ratio=0.8, prob=1.0):
-        if not 0 <= max_dropout_ratio <= 1:
-            raise ValueError("max_dropout_ratio must be between 0 and 1")
-        super().__init__(prob=prob)
-        self.max_dropout_ratio = float(max_dropout_ratio)
-
-    def augment(self, x, rng):
-        if self.max_dropout_ratio <= 0:
-            return
-
-        for frame in x:
-            ratio = self.max_dropout_ratio * rng.random()
-            drop_mask = rng.random(len(frame)) <= ratio
-            # If the replacement is the origin, retain one nonzero XYZ so the augmented frame remains usable.
-            if not frame[0, :3].any() and not frame[~drop_mask, :3].any():
-                drop_mask[frame[:, :3].any(axis=1).argmax()] = False
-            frame[drop_mask] = frame[0]
-
-
-class GaussianNoise(Augmentation):
+def add_noise(values, rng, *, noise_std, clip_range=None):
     """Add clipped Gaussian noise in raw observation units."""
-
-    def __init__(self, noise_std, clip_range=None, prob=1.0):
-        super().__init__(prob=prob)
-        self.noise_std = noise_std
-        self.clip_range = 2 * noise_std if clip_range is None else clip_range
-        if not (0 <= noise_std < np.inf and 0 <= self.clip_range < np.inf):
-            raise ValueError("noise_std/clip_range must be finite and non-negative")
-
-    def augment(self, x, rng):
-        noise = rng.normal(0, self.noise_std, x.shape)
-        np.clip(noise, -self.clip_range, self.clip_range, out=noise)
-        x += noise.astype(x.dtype, copy=False)
+    limit = 2 * noise_std if clip_range is None else clip_range
+    noise = rng.normal(0, noise_std, values.shape)
+    np.clip(noise, -limit, limit, out=noise)
+    values += noise.astype(values.dtype, copy=False)
 
 
-class PointCoordinateNoise(GaussianNoise):
-    def augment(self, x, rng):
-        if self.noise_std:
-            super().augment(x[..., :3], rng)
+def jitter_xyz(points, rng, *, noise_std, clip_range=None):
+    if noise_std:
+        add_noise(points[..., :3], rng, noise_std=noise_std, clip_range=clip_range)
 
 
-def ImageAugmentation(brightness=0.6, contrast=0.3, saturation=0.3, hue=0.08,
-                      grayscale_prob=0.2, prob=1.0) -> torch.nn.Module | None:
+def build_image_augmentation(
+    brightness=0.6, contrast=0.3, saturation=0.3, hue=0.08, grayscale_prob=0.2, prob=1.0,
+) -> torch.nn.Module | None:
     """Build the window-shared torchvision transform for uint8 TCHW images."""
     from torchvision.transforms import v2
 
-    validate_color_strengths(brightness, contrast, saturation, hue)
-    if not (0 <= grayscale_prob <= 1 and 0 <= prob <= 1):
-        raise ValueError("RGB augmentation probabilities must be finite in [0,1]")
     operations = []
     if any((brightness, contrast, saturation, hue)):
-        operations.append(v2.ColorJitter(
-            brightness=brightness, contrast=contrast, saturation=saturation, hue=hue,
-        ))
-    if grayscale_prob > 0:
+        operations.append(v2.ColorJitter(brightness=brightness, contrast=contrast, saturation=saturation, hue=hue))
+    if grayscale_prob:
         operations.append(v2.RandomGrayscale(p=grayscale_prob))
     if not operations or prob == 0:
         return None
@@ -122,10 +71,32 @@ def ImageAugmentation(brightness=0.6, contrast=0.3, saturation=0.3, hue=0.08,
     return v2.Compose(operations) if prob == 1 else v2.RandomApply(operations, p=prob)
 
 
-# NumPy transforms run in this order before RGB processing.
-AUGMENTATION_SPECS = (
-    ("pc", PointCoordinateNoise, "coord_noise", "point_cloud"),
-    ("pc", PointColorJitter, "color", "point_cloud"),
-    ("pc", PointDropout, "dropout", "point_cloud"),
-    ("state", GaussianNoise, "noise", "joint_state"),
-)
+def build_augmentors(config, frame_shapes):
+    """Bind in-place transforms once, in the order used to draw their random numbers."""
+    pc = config.get("pc") or {}
+    state = config.get("state") or {}
+    augmentors = []
+    for field, transform, options in (
+        ("point_cloud", jitter_xyz, pc.get("coord_noise")),
+        ("point_cloud", jitter_point_colors, pc.get("color")),
+        ("point_cloud", drop_points, pc.get("dropout")),
+        ("joint_state", add_noise, state.get("noise")),
+    ):
+        if not options or field not in frame_shapes:
+            continue
+        kwargs = dict(options)
+        prob = kwargs.pop("prob", 1.0)
+        if not 0 <= prob <= 1:
+            raise ValueError("Augmentation probability must be in [0,1]")
+        if not prob:
+            continue
+        if any(v is not None and not 0 <= v < np.inf for v in kwargs.values()):
+            raise ValueError(f"Invalid augmentation strength for {field}: {kwargs}")
+        if kwargs.get("max_dropout_ratio", 0) > 1:
+            raise ValueError("max_dropout_ratio must be in [0,1]")
+        if transform is jitter_point_colors and frame_shapes[field][-1] < 6:
+            raise ValueError("Point color augmentation requires XYZRGB channels")
+        if transform is jitter_xyz and kwargs["noise_std"] and CALIBRATED_POINT_CLOUD_FIELDS.issubset(frame_shapes):
+            raise ValueError("Calibrated RGB/point clouds cannot use independent XYZ coordinate noise")
+        augmentors.append((field, prob, partial(transform, **kwargs)))
+    return augmentors

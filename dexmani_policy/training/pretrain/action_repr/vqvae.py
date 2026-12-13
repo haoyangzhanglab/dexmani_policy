@@ -5,30 +5,27 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-from math import isfinite
 from shutil import copyfile
-from typing import cast
 
+import numpy as np
 import torch
 from omegaconf import OmegaConf, open_dict
 from torch import Tensor
-from torch.utils.data import BatchSampler, DataLoader, Dataset, RandomSampler
+from torch.utils.data import BatchSampler, DataLoader, RandomSampler
 
 from dexmani_policy.agents.action_repr.codebook import codebook_distances
 from dexmani_policy.agents.action_repr.vqvae import HandVQVAE
 from dexmani_policy.common.config import arm_hand_dims, positive_int
 from dexmani_policy.common.io_util import atomic_path
-from dexmani_policy.common.normalizer import LinearNormalizer
-from dexmani_policy.common.pytorch_util import set_seed
+from dexmani_policy.common.normalizer import FieldNormalizer, fit_limits
 from dexmani_policy.datasets.episode_store import EpisodeStore
 from dexmani_policy.datasets.split import format_split_summary, split_episodes
 from dexmani_policy.training.config import (
-    check_fresh_output,
     load_config,
-    normalize_output_dir,
     save_run_config,
+    start_run,
 )
-from dexmani_policy.training.data import record_dataset_path
+from dexmani_policy.training.data import record_dataset_path, split_sources
 from dexmani_policy.training.logging import to_log_scalars
 from dexmani_policy.training.optimization import build_scheduler, clip_gradients
 from dexmani_policy.training.pretrain.action_repr.codebook import (
@@ -49,26 +46,50 @@ def codebook_chunk_size(num_codes: int) -> int:
 
 def load_hand_splits(cfg) -> tuple[Tensor, Tensor | None]:
     buffer = EpisodeStore(cfg.zarr_path, keys=[cfg.action_key])
-    train, val = split_episodes(
-        buffer.episode_groups, seed=cfg.dataset.seed,
-        val_episodes=cfg.dataset.val_episodes,
-        max_train_episodes=cfg.dataset.max_train_episodes,
-        val_after_train=True,
-    )
+    train, val = split_episodes(buffer.episode_ids, val_after_train=True, **cfg.dataset)
     record_dataset_path(cfg, buffer)
     with open_dict(cfg):
-        cfg.training_data = {
-            "train_source_episodes": sorted(buffer.source_groups(train)),
-            "val_source_episodes": sorted(buffer.source_groups(val)),
-        }
+        cfg.training_data = split_sources(buffer, train, val)
 
     arm_dim, _ = arm_hand_dims(buffer[cfg.action_key].shape[-1])
-    train_hand = torch.from_numpy(buffer.read_action_frames(cfg.action_key, train, start_dim=arm_dim))
-    val_hand = torch.from_numpy(buffer.read_action_frames(cfg.action_key, val, start_dim=arm_dim)) if val.any() else None
-    logger.info(
-        "VQ %s; train frames=%d", format_split_summary(buffer, train, val), len(train_hand),
-    )
-    return train_hand, val_hand
+
+    def read_hand(mask):
+        rows = np.flatnonzero(mask.repeat(buffer.episode_lengths))
+        return torch.from_numpy(buffer.read_vectors(cfg.action_key, rows, start_dim=arm_dim))
+
+    train_hand = read_hand(train)
+    logger.info("VQ %s; train frames=%d", format_split_summary(buffer, train, val), len(train_hand))
+    return train_hand, read_hand(val) if val.any() else None
+
+
+def train_epoch(model: HandVQVAE, loader: DataLoader, optimizer, scheduler, recipe) -> dict[str, float]:
+    model.train()
+    device = model.loss_weight.device
+    recon_weight, vq_weight = recipe.enc_loss_weight, recipe.vq_loss_weight
+    max_grad_norm = recipe.max_grad_norm
+    group = optimizer.param_groups[0]
+    sums = torch.zeros(3, device=device, dtype=torch.float32)
+    count = 0
+    for batch in loader:
+        batch = batch.to(device, non_blocking=True)
+        optimizer.zero_grad(set_to_none=True)
+        recon, commitment, mse = model(batch)
+        loss = recon_weight * recon + vq_weight * commitment
+        loss.backward()
+        clip_gradients(group["params"], loss.detach().isfinite(), max_grad_norm, step=scheduler.last_epoch + 1)
+        lr = group["lr"]
+        optimizer.step()
+        scheduler.step()
+
+        with torch.no_grad():
+            sums.add_(torch.stack((recon, commitment, mse)), alpha=len(batch))
+        count += len(batch)
+
+    recon, commitment, mse = (sums / count).tolist()
+    return {
+        "train_enc": recon, "train_vq": commitment, "train_mse": mse,
+        "train_total": recon_weight * recon + vq_weight * commitment, "lr": lr,
+    }
 
 
 @torch.no_grad()
@@ -98,39 +119,32 @@ def score_xhand_table(poses: Tensor, targets: Tensor) -> dict[str, float]:
 
 def train(cfg):
     recipe = cfg.vq_vae
-    for name in ("num_epochs", "batch_size", "save_epochs"):
-        positive_int(recipe[name], name)
+    num_epochs = positive_int(recipe.num_epochs, "num_epochs")
+    save_epochs = positive_int(recipe.save_epochs, "save_epochs")
+    batch_size = recipe.batch_size
     if not 0 <= recipe.max_grad_norm < float("inf"):
         raise ValueError("max_grad_norm must be finite and nonnegative")
     export = validate_codebook_export(recipe.codebook_export)
     selecting = export == XHAND_EXPORT
     if selecting and not cfg.dataset.val_episodes:
         raise ValueError("XHand table selection requires held-out source demonstrations")
-    output_dir = normalize_output_dir(cfg)
-    check_fresh_output(output_dir, "codebook.npz")
+    output_dir = start_run(cfg, recipe.seed, "codebook.npz")
     device = torch.device(recipe.device)
-    set_seed(recipe.seed)
-    torch.backends.cudnn.deterministic = False
-    torch.backends.cudnn.benchmark = True
+
     train_hand, val_targets = load_hand_splits(cfg)
     # Positive per-joint scales preserve the order of the training extrema.
     raw_bounds = torch.stack(torch.aminmax(train_hand, dim=0))
-    normalizer = LinearNormalizer()
-    normalizer.fit_field("hand", (raw_bounds,))
-    hand_affine = normalizer["hand"]
-    hand_bounds = hand_affine.normalize(raw_bounds).to(device)
+    hand_affine = FieldNormalizer(*fit_limits((raw_bounds,)), key="hand")
+    hand_bounds = hand_affine.normalize(raw_bounds)
     train_hand = hand_affine.normalize(train_hand)
-    checkpoint_dir = output_dir / "checkpoints"
-    checkpoint_dir.mkdir(parents=True)
-    logger.info("VQ run: %s", output_dir)
-    save_run_config(cfg)
-    # Index whole batches in the tensor. Drop the partial batch unless it is the only one.
-    batches = BatchSampler(RandomSampler(train_hand), recipe.batch_size, drop_last=len(train_hand) >= recipe.batch_size)
-    train_loader = DataLoader(
-        cast(Dataset[Tensor], train_hand), batch_size=None, sampler=batches, pin_memory=device.type == "cuda",
-    )
     if val_targets is not None and not selecting:
         val_targets = hand_affine.normalize(val_targets)
+        hand_bounds = hand_bounds.to(device)
+
+    # Index whole batches in the tensor. Drop the partial batch unless it is the only one.
+    batches = BatchSampler(RandomSampler(train_hand), batch_size, drop_last=len(train_hand) >= batch_size)
+    train_loader = DataLoader(train_hand, batch_size=None, sampler=batches, pin_memory=device.type == "cuda")
+
     model_config = {
         "hand_dim": train_hand.shape[1],
         "latent_dim": recipe.latent_dim,
@@ -143,103 +157,64 @@ def train(cfg):
         "threshold_ema_dead_code": recipe.threshold_ema_dead_code,
     }
     vqvae = HandVQVAE(**model_config).to(device)
-
-    parameters = list(vqvae.parameters())
     optimizer = torch.optim.AdamW(
-        parameters,
+        vqvae.parameters(),
         lr=recipe.lr,
         betas=tuple(recipe.betas),
         weight_decay=recipe.weight_decay,
         fused=device.type == "cuda",
     )
-    total_steps = len(train_loader) * recipe.num_epochs
     scheduler = build_scheduler(
-        optimizer, "cosine", num_warmup_steps=recipe.warmup_steps, num_training_steps=total_steps
+        optimizer, "cosine", num_warmup_steps=recipe.warmup_steps, num_training_steps=len(train_loader) * num_epochs,
     )
 
+    checkpoint_dir = output_dir / "checkpoints"
+    checkpoint_dir.mkdir(parents=True)
+    logger.info("VQ run: %s", output_dir)
+    save_run_config(cfg)
+    checkpoint = {
+        "normalizer_state_dict": hand_affine.state_dict(prefix="fields.hand."),
+        "model_config": model_config,
+        "codebook_export": export,
+        "hand_bounds": hand_bounds.cpu(),
+        "task_name": cfg.task_name,
+        "training_data": OmegaConf.to_container(cfg.training_data, resolve=True),
+    }
     last_path = checkpoint_dir / "last.pt"
     best_path = checkpoint_dir / "best_export.pt"
     best_mae = float("inf")
-    for epoch in range(1, recipe.num_epochs + 1):
-        vqvae.train()
-        sums = torch.zeros(3, device=device, dtype=torch.float32)
-        train_count = 0
-        for batch in train_loader:
-            batch = batch.to(device, non_blocking=True)
-            optimizer.zero_grad(set_to_none=True)
-            recon_loss, commitment_loss, recon_mse = vqvae(batch)
-            total_loss = recipe.enc_loss_weight * recon_loss + recipe.vq_loss_weight * commitment_loss
-            total_loss.backward()
-            clip_gradients(
-                parameters, torch.isfinite(total_loss.detach()),
-                recipe.max_grad_norm, step=scheduler.last_epoch,
-            )
-            lr = optimizer.param_groups[0]["lr"]
-            optimizer.step()
-            scheduler.step()
-
-            with torch.no_grad():
-                sums.add_(torch.stack((recon_loss, commitment_loss, recon_mse)), alpha=batch.shape[0])
-            train_count += batch.shape[0]
-
+    for epoch in range(1, num_epochs + 1):
+        metrics = train_epoch(vqvae, train_loader, optimizer, scheduler, recipe)
         layer_metrics = vqvae.quantizer.pop_epoch_metrics()
-        enc, vq, mse = (sums / train_count).tolist()
-        metrics = {
-            "train_enc": enc, "train_vq": vq, "train_mse": mse,
-            "train_total": recipe.enc_loss_weight * enc + recipe.vq_loss_weight * vq,
-            "lr": lr,
-        }
-        snapshot = epoch % recipe.save_epochs == 0 or epoch == recipe.num_epochs
-        if val_targets is not None and (not selecting or snapshot):
+        snapshot = epoch % save_epochs == 0 or epoch == num_epochs
+        if selecting and snapshot:
             vqvae.eval()
-            if selecting:
-                poses = ordered_hand_poses(
-                    vqvae, hand_bounds, hand_affine.scale, hand_affine.offset,
-                    use_learned_weights=True,
-                )
-                metrics.update(score_xhand_table(poses, val_targets))
-            else:
-                metrics.update(evaluate_vq(vqvae, val_targets, hand_bounds, recipe.batch_size))
-        for name, value in metrics.items():
-            if not isfinite(value):
-                raise FloatingPointError(f"VQ numerical failure: epoch={epoch}, invalid_metric={name}")
-        logger.info(
-            "epoch %4d | lr %.2e | train recon %.5f commitment %.5f recon_mse %.5f",
-            epoch,
-            metrics["lr"],
-            metrics["train_enc"],
-            metrics["train_vq"],
-            metrics["train_mse"],
-        )
-        if "val_lookup_mse" in metrics:
-            logger.info(
-                "val_recon_mse %.7f | val_lookup_mse %.7f", metrics["val_recon_mse"], metrics["val_lookup_mse"],
+            poses = ordered_hand_poses(
+                vqvae, hand_bounds, hand_affine.scale, hand_affine.offset, use_learned_weights=True,
             )
-        metrics.update(layer_metrics)
-        with (output_dir / "metrics.jsonl").open("a", encoding="utf-8") as file:
-            file.write(json.dumps({"epoch": epoch, **metrics}, allow_nan=False) + "\n")
+            metrics.update(score_xhand_table(poses, val_targets))
+        elif not selecting and val_targets is not None:
+            vqvae.eval()
+            metrics.update(evaluate_vq(vqvae, val_targets, hand_bounds, batch_size))
 
-        if snapshot:
-            path = last_path if epoch == recipe.num_epochs else checkpoint_dir / f"epoch_{epoch:04d}.pt"
-            payload = {
-                "epoch": int(epoch),
-                "model_state_dict": vqvae.state_dict(),
-                "normalizer_state_dict": normalizer.state_dict(),
-                "model_config": model_config,
-                "codebook_export": export,
-                "hand_bounds": hand_bounds.cpu(),
-                "task_name": cfg.task_name,
-                "training_data": OmegaConf.to_container(cfg.training_data, resolve=True),
-                "metrics": metrics,
-            }
-            with atomic_path(path) as temporary:
-                torch.save(payload, temporary)
-            logger.info("checkpoint saved: %s", path)
-            if selecting and metrics["val_mae_rad"] < best_mae:
-                best_mae = metrics["val_mae_rad"]
-                with atomic_path(best_path) as temporary:
-                    copyfile(path, temporary)
-                logger.info("best XHand table: epoch %d, validation MAE %.5f rad", epoch, best_mae)
+        logger.info("epoch %4d | %s", epoch, " | ".join(f"{k} {v:.6g}" for k, v in metrics.items()))
+        metrics.update(layer_metrics)
+        line = json.dumps({"epoch": epoch, **metrics}, allow_nan=False)
+        with (output_dir / "metrics.jsonl").open("a", encoding="utf-8") as file:
+            file.write(line + "\n")
+
+        if not snapshot:
+            continue
+        path = last_path if epoch == num_epochs else checkpoint_dir / f"epoch_{epoch:04d}.pt"
+        checkpoint.update(epoch=epoch, model_state_dict=vqvae.state_dict(), metrics=metrics)
+        with atomic_path(path) as temporary:
+            torch.save(checkpoint, temporary)
+        logger.info("checkpoint saved: %s", path)
+        if selecting and metrics["val_mae_rad"] < best_mae:
+            best_mae = metrics["val_mae_rad"]
+            with atomic_path(best_path) as temporary:
+                copyfile(path, temporary)
+            logger.info("best XHand table: epoch %d, validation MAE %.5f rad", epoch, best_mae)
 
     codebook_path = output_dir / "codebook.npz"
     source = best_path if selecting else last_path

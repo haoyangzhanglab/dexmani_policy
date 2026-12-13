@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 import imageio.v3 as iio
 import numpy as np
 
+from dexmani_policy.common.config import validate_control_dt
 from dexmani_policy.common.io_util import write_json
 from dexmani_policy.env_runner.video import open_video
 from dexmani_policy.evaluation.artifact import DEXJOCO_RNG_NAMES, load_artifact
@@ -21,10 +22,11 @@ EXPORT_MODALITIES = (*CAMERA_MODALITIES, "model_point_cloud")
 
 def select_episode(result: dict, eval_seed: int, episode_index: int) -> dict:
     for seed_result in result["seed_results"]:
-        if seed_result["eval_seed"] == eval_seed:
-            for episode in seed_result["episodes"]:
-                if episode["episode_index"] == episode_index:
-                    return episode
+        if seed_result["eval_seed"] != eval_seed:
+            continue
+        for episode in seed_result["episodes"]:
+            if episode["episode_index"] == episode_index:
+                return episode
     raise ValueError(f"No evaluation episode with seed {eval_seed}, index {episode_index}")
 
 
@@ -57,13 +59,19 @@ def replay_environment(protocol, state, *, eval_seed, episode_seed, width, heigh
             yield env, wrapper.dt, obs
 
 
-# Each DexJoCo reset/step already calls render_camera for these native pixel observations.
-def camera_views(simulator, task):
-    if simulator == "dexmani_sim":
-        return {"single_view_camera": None}
-    if task.startswith("bimanual_"):
-        return {"back": "ego", "handcam_rgb_left": "wrist_left", "handcam_rgb_right": "wrist_right"}
-    return {"front": "ego", "left": "ego_left", "right": "ego_right", "handcam_rgb": "wrist"}
+def camera_views(sim, task, cameras):
+    # DexJoCo reset/step already renders these views into obs["pixels"].
+    if sim:
+        views = {"single_view_camera": None}
+    elif task.startswith("bimanual_"):
+        views = {"back": "ego", "handcam_rgb_left": "wrist_left", "handcam_rgb_right": "wrist_right"}
+    else:
+        views = {"front": "ego", "left": "ego_left", "right": "ego_right", "handcam_rgb": "wrist"}
+    if tuple(cameras) == ("all",):
+        return views
+    if not cameras or set(cameras) - views.keys():
+        raise ValueError(f"Available cameras for {task}: {list(views)}")
+    return {name: views[name] for name in cameras}
 
 
 def dexjoco_camera(env, camera, rgb, fields, far):
@@ -73,20 +81,22 @@ def dexjoco_camera(env, camera, rgb, fields, far):
     data = {"rgb": rgb, "camera_extrinsic": policy_env.camera_extrinsic(env.data, cam_id, origin=np.zeros(3))}
     if "camera_intrinsic" in fields or "point_cloud" in fields:
         data["camera_intrinsic"] = policy_env.camera_intrinsic(*rgb.shape[:2], env.model.cam_fovy[cam_id])
-    if "depth" in fields or "point_cloud" in fields:
-        env.renderer.enable_depth_rendering()
-        try:
-            depth = env.render_camera(camera)
-        finally:
-            env.renderer.disable_depth_rendering()
-        data["depth"] = depth
-        data["valid_mask"] = policy_env.valid_depth(depth, far)
-        if "point_cloud" in fields:
-            n = np.count_nonzero(data["valid_mask"])
-            data["point_cloud"] = policy_env.depth_to_point_cloud(
-                rgb, depth, intrinsic=data["camera_intrinsic"], position=env.data.cam_xpos[cam_id],
-                rotation=env.data.cam_xmat[cam_id].reshape(3, 3), far=far, num_points=n,
-            ) if n else np.empty((0, 6), dtype=np.float32)
+    if fields.isdisjoint({"depth", "point_cloud"}):
+        return data
+
+    env.renderer.enable_depth_rendering()
+    try:
+        depth = env.render_camera(camera)
+    finally:
+        env.renderer.disable_depth_rendering()
+    data["depth"] = depth
+    data["valid_mask"] = policy_env.valid_depth(depth, far)
+    if "point_cloud" in fields:
+        n = np.count_nonzero(data["valid_mask"])
+        data["point_cloud"] = policy_env.depth_to_point_cloud(
+            rgb, depth, intrinsic=data["camera_intrinsic"], position=env.data.cam_xpos[cam_id],
+            rotation=env.data.cam_xmat[cam_id].reshape(3, 3), far=far, num_points=n,
+        ) if n else np.empty((0, 6), dtype=np.float32)
     return data
 
 
@@ -113,12 +123,23 @@ def replay_observations(env, obs, actions, sim):
     yield obs, outcome
 
 
-def export_frames(directory, env, observations, action_count, *, sim, dt, fps, width, height, views, modalities, stride):
-    max_keyframes = (action_count + stride - 1) // stride + 1
+def depth_buffers(directory, views, shape, dtype):
+    # At stride=1 the sampled depths and masks can exceed RAM.
+    (directory / "depth").mkdir()
+
+    def allocate(pixel_type):
+        with TemporaryFile(dir=directory) as stream:
+            return np.memmap(stream, mode="w+", dtype=pixel_type, shape=shape)
+
+    return {name: (allocate(dtype), allocate(np.bool_)) for name in views}
+
+
+def export_frames(directory, env, initial_obs, actions, *, sim, dt, fps, width, height, views, modalities, stride):
+    observations = replay_observations(env, initial_obs, actions, sim)
     keyframes: list[int] = []
-    keyframe_fields = modalities.intersection(CAMERA_MODALITIES)
-    video_fields = modalities & {"rgb"}
-    calibration: dict[str, dict[str, list]] = {name: {"extrinsics": []} for name in views}
+    keyframe_fields = frozenset(modalities.intersection(CAMERA_MODALITIES) | {"camera_extrinsic"})
+    video_fields = frozenset({"rgb", "camera_extrinsic"})
+    calibration = {name: {"extrinsics": []} for name in views}
     depth_range: dict[str, float] = {}
     if sim and "depth" in modalities:
         depth_range = {"near_m": env.camera.camera.near, "far_m": env.camera.camera.far}
@@ -126,21 +147,19 @@ def export_frames(directory, env, observations, action_count, *, sim, dt, fps, w
         clipping = env.model.vis.map
         extent = env.model.stat.extent
         depth_range = {"near_m": clipping.znear * extent, "far_m": clipping.zfar * extent}
-    writers, depths = {}, {}
+    depths = {}
+    if "depth" in modalities:
+        max_keyframes = (len(actions) + stride - 1) // stride + 1
+        shape = (max_keyframes, height, width)
+        depths = depth_buffers(directory, views, shape, np.uint16 if sim else np.float32)
+    writers = {}
     with ExitStack() as resources:
-        if "depth" in modalities:
-            (directory / "depth").mkdir()
-        for name in views:
-            if "rgb" in modalities:
+        if "rgb" in modalities:
+            for name in views:
                 (directory / "rgb" / name).mkdir(parents=True)
-                writers[name] = resources.enter_context(open_video(directory / "videos" / f"{name}.mp4", fps, width, height))
-            if "depth" in modalities:
-                # At stride=1 the sampled depths and masks can exceed RAM.
-                depths[name] = {
-                    key: np.memmap(resources.enter_context(TemporaryFile(dir=directory)), mode="w+",
-                                   dtype=dtype, shape=(max_keyframes, height, width))
-                    for key, dtype in (("depth", np.uint16 if sim else np.float32), ("valid_mask", np.bool_))
-                }
+                video = open_video(directory / "videos" / f"{name}.mp4", fps, width, height)
+                writers[name] = resources.enter_context(video)
+
         for index, (obs, outcome) in enumerate(observations):
             timestamp = index * dt
             keyframe = index % stride == 0 or outcome is not None
@@ -150,19 +169,17 @@ def export_frames(directory, env, observations, action_count, *, sim, dt, fps, w
                     clouds = env.get_observation(("hand_pointcloud", "object_pointcloud"))
                     for role in ("hand", "object"):
                         save_points(directory / "model_point_cloud" / role, clouds[f"{role}_pointcloud"], index, timestamp)
-            fields = keyframe_fields if keyframe else video_fields
-            if not fields:
+            elif not writers:
                 continue
-            camera_fields = fields | {"camera_extrinsic"}
+            fields = keyframe_fields if keyframe else video_fields
             if index == 0:
-                camera_fields.add("camera_intrinsic")
-            if sim:
-                env.scene.update_render()
+                fields = fields | {"camera_intrinsic"}
             for name, pixel_key in views.items():
                 if sim:
-                    data = env.camera.get_data(frozenset(camera_fields))
+                    env.scene.update_render()
+                    data = env.camera.get_data(fields)
                 else:
-                    data = dexjoco_camera(env, name, obs["pixels"][pixel_key], camera_fields, depth_range.get("far_m"))
+                    data = dexjoco_camera(env, name, obs["pixels"][pixel_key], fields, depth_range.get("far_m"))
                 camera_calibration = calibration[name]
                 if index == 0:
                     camera_calibration["intrinsics"] = data["camera_intrinsic"].reshape(3, 3).tolist()
@@ -177,23 +194,22 @@ def export_frames(directory, env, observations, action_count, *, sim, dt, fps, w
                 if "depth" in fields:
                     row = len(keyframes) - 1
                     depth = data["depth"]
-                    target = depths[name]["depth"][row]
-                    if depth.shape != target.shape or depth.dtype != target.dtype:
+                    values, masks = depths[name]
+                    if depth.shape != values.shape[1:] or depth.dtype != values.dtype:
                         raise ValueError(f"{name} rendered depth {depth.shape} {depth.dtype}, "
-                                         f"expected {target.shape} {target.dtype}")
-                    target[:] = depth
-                    depths[name]["valid_mask"][row] = depth > 0 if sim else data["valid_mask"]
+                                         f"expected {values.shape[1:]} {values.dtype}")
+                    values[row] = depth
+                    masks[row] = depth > 0 if sim else data["valid_mask"]
                 if "point_cloud" in fields:
                     points = data["point_cloud"].cpu().numpy() if sim else data["point_cloud"]
                     save_points(directory / "point_cloud" / name, points, index, timestamp)
 
-        for name, arrays in depths.items():
-            np.savez_compressed(
-                directory / "depth" / f"{name}.npz",
-                near_m=depth_range["near_m"], far_m=depth_range["far_m"],
-                depth=arrays["depth"][:len(keyframes)], valid_mask=arrays["valid_mask"][:len(keyframes)],
-                frame_indices=keyframes, timestamps=np.asarray(keyframes) * dt,
-            )
+    for name, (values, masks) in depths.items():
+        np.savez_compressed(
+            directory / "depth" / f"{name}.npz", **depth_range,
+            depth=values[:len(keyframes)], valid_mask=masks[:len(keyframes)],
+            frame_indices=keyframes, timestamps=np.asarray(keyframes) * dt,
+        )
     frames = {"keyframe_indices": keyframes, "frame_count": index + 1}
     if calibration:
         # Extrinsics follow video frames when RGB is exported and keyframes otherwise.
@@ -209,62 +225,60 @@ def replay_episode(
     directory = Path(eval_dir).expanduser().resolve()
     result = json.loads((directory / "result_details.json").read_text())
     episode = select_episode(result, eval_seed, episode_index)
-    if "replay_artifact" not in episode:
+    artifact = episode.get("replay_artifact")
+    if artifact is None:
         raise ValueError("No replay data for this episode. Run evaluation with --save-replay.")
     protocol = result["protocol"]
     simulator = protocol["simulator"]
     if simulator not in {"dexmani_sim", "dexjoco"}:
         raise ValueError(f"Unsupported replay simulator: {simulator}")
     sim = simulator == "dexmani_sim"
-    action_space = "joint" if sim else "rotvec"
-    actions, state = load_artifact(directory / episode["replay_artifact"])
     episode_seed = episode["episode_seed"]
     task = protocol["task_name"]
+
     selected = set(modalities)
-    if not selected or selected.difference(EXPORT_MODALITIES):
+    if not selected or not selected.issubset(EXPORT_MODALITIES):
         raise ValueError(f"Select one or more export modalities from {EXPORT_MODALITIES}, got {modalities!r}")
-    if "model_point_cloud" in selected and not sim:
+    model_point_cloud = "model_point_cloud" in selected
+    if model_point_cloud and not sim:
         raise ValueError("model_point_cloud requires DexManiSim")
-    views = {}
-    if selected.intersection(CAMERA_MODALITIES):
-        views = camera_views(simulator, task)
-        if list(cameras) != ["all"]:
-            if not cameras or set(cameras) - views.keys():
-                raise ValueError(f"Available cameras for {task}: {list(views)}")
-            views = {name: views[name] for name in cameras}
+    views = camera_views(sim, task, cameras) if selected.intersection(CAMERA_MODALITIES) else {}
     if min(width, height, frame_stride) <= 0 or (fps is not None and not (0 < fps < np.inf)):
         raise ValueError("Resolution, frame stride and FPS must be positive")
-    output = (Path(output_dir).expanduser().resolve() if output_dir else directory / "exports" /
-              f"seed_{eval_seed}" / f"episode_{episode_index:03d}_{width}x{height}")
+
+    if output_dir is None:
+        output_dir = directory / "exports" / f"seed_{eval_seed}" / f"episode_{episode_index:03d}_{width}x{height}"
+    output = Path(output_dir).expanduser().resolve()
     if output.exists() and any(output.iterdir()):
         raise FileExistsError(f"Export directory must be empty: {output}")
+    actions, state = load_artifact(directory / artifact)
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent, prefix=f".{output.name}-") as temporary:
         staging = Path(temporary)
         with replay_environment(protocol, state, eval_seed=eval_seed, episode_seed=episode_seed,
-                                width=width, height=height,
-                                model_point_cloud="model_point_cloud" in selected) as (env, dt, obs):
-            if not np.isclose(dt, protocol["control_dt_s"], rtol=1e-6, atol=1e-9):
-                raise ValueError(f"Replay control period mismatch: recorded {protocol['control_dt_s']} s, current {dt} s")
+                                width=width, height=height, model_point_cloud=model_point_cloud) as (env, dt, obs):
+            validate_control_dt(dt, protocol["control_dt_s"])
             action_dim = env.robot.dof if sim else env.action_space.shape[0]
             if (actions.ndim != 2 or not len(actions) or actions.shape[1] != action_dim
                     or actions.dtype.kind not in "fiu" or not np.isfinite(actions).all()):
                 raise ValueError(f"Replay requires finite actions of shape (steps>0, {action_dim}), got {actions.shape}")
             if fps is None:
                 fps = 1 / dt if sim else env.metadata["render_fps"]
-            observations = replay_observations(env, obs, actions, sim)
-            frames, outcome = export_frames(staging, env, observations, len(actions), sim=sim, dt=dt, fps=fps,
-                                            width=width, height=height, views=views, modalities=selected,
-                                            stride=frame_stride)
+            frames, outcome = export_frames(
+                staging, env, obs, actions, sim=sim, dt=dt, fps=fps, width=width, height=height,
+                views=views, modalities=selected, stride=frame_stride,
+            )
         changes = [f"{key}: {episode[key]} → {value}" for key, value in outcome.items() if episode[key] != value]
         if changes:
             warnings.warn(f"Replay outcome differs from evaluation ({', '.join(changes)})", stacklevel=2)
         metadata = {
-            "replay_artifact": episode["replay_artifact"],
+            "replay_artifact": artifact,
             "simulator": simulator, "task_name": task, "eval_seed": eval_seed, "episode_index": episode_index,
-            "action_space": action_space, **({"episode_seed": episode_seed} if sim else {}),
-            "modalities": sorted(selected), "dt": dt, "timestamp_unit": "s", **outcome, **frames,
+            "action_space": "joint" if sim else "rotvec",
         }
+        if sim:
+            metadata["episode_seed"] = episode_seed
+        metadata.update(modalities=sorted(selected), dt=dt, timestamp_unit="s", **outcome, **frames)
         if views:
             metadata.update(width=width, height=height, camera_intrinsic="OpenCV K, integer pixel centers",
                             camera_extrinsic="world to OpenCV camera [R|t], m")

@@ -48,7 +48,7 @@ class SAT(Policy):
     supported_action_keys = ("action", "action_rotvec")
 
     def __init__(
-        self, horizon: int, n_obs_steps: int, n_action_steps: int, action_dim: int,
+        self, horizon: int, n_obs_steps: int, action_dim: int,
         encoder: dict, backbone: dict, decoder: dict, center_rotvec: bool = False,
     ) -> None:
         joints = PANDA_EEF_ALLEGRO_JOINTS if encoder["state_key"] == "proprio" else XARM7_XHAND_JOINTS
@@ -58,9 +58,7 @@ class SAT(Policy):
         obs_encoder = SATObservationEncoder(n_obs_steps=n_obs_steps, out_dim=backbone["hidden_dim"], **encoder)
         model = OfficialSATBackbone(horizon=horizon, joints=joints, **backbone)
         action_decoder = RectifiedFlow(model, **decoder)
-        super().__init__(
-            obs_encoder, action_decoder, horizon, n_obs_steps, n_action_steps, action_dim, center_rotvec=center_rotvec,
-        )
+        super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, center_rotvec=center_rotvec)
 
     def optimizer_groups(
         self, lr: float, obs_lr: float, weight_decay: float, obs_weight_decay: float,

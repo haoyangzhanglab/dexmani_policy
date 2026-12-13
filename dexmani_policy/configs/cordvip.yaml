@@ -1,30 +1,44 @@
-defaults:
-  - common_diffusion
-  - _self_
+defaults: [common, _self_]
 
 policy_name: cordvip
 n_obs_steps: 3
 
 initialization:
-  encoder: null
+  encoder: null  # 可指定预训练导出的 encoder.pt。
+
+dataset:
+  sensor_modalities: [hand_pointcloud, object_pointcloud, joint_state]
+  pc_dim: 3
+  augmentation_cfg: null
 
 normalization:
+  joint_state: limits
   hand_pointcloud: limits
   object_pointcloud: limits
 
 dataloader:
   drop_last: false
 
-dataset:
-  pc_dim: 3
-  sensor_modalities: [hand_pointcloud, object_pointcloud, joint_state]
-  augmentation_cfg: null
-
 agent:
   _target_: dexmani_policy.agents.policies.cordvip.CordViP
+
   backbone:
-    down_dims: [512, 1024, 2048]
     diffusion_step_embed_dim: 64
+    down_dims: [512, 1024, 2048]
+    kernel_size: 5
+    n_groups: 8
+    cond_predict_scale: true
+
+  decoder:
+    action_repeat: 1
+    clip_sample: true
+    num_training_steps: 100
+    num_inference_steps: 10
+    prediction_type: sample
+
+optimizer:
+  obs_lr: 1.0e-4
+  obs_weight_decay: 1.0e-6
 
 training:
   max_grad_norm: 0
