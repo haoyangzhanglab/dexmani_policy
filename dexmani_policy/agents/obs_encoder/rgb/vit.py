@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Literal
 
 import torch
@@ -5,10 +6,30 @@ from torch import nn
 from transformers import AutoConfig, AutoModel, SiglipVisionConfig, SiglipVisionModel
 
 
+def apply_lora(backbone, kind):
+    from peft import LoraConfig, get_peft_model
+
+    if kind == "dino":
+        swiglu = getattr(backbone.config, "use_swiglu_ffn", False)
+        ffn = ["weights_in", "weights_out"] if swiglu else ["fc1", "fc2"]
+        targets = ["query", "key", "value", "dense", *ffn]
+    elif kind == "dinov3":
+        targets = [
+            name for name, module in backbone.named_modules()
+            if name.startswith("blocks.") and isinstance(module, nn.Linear)
+        ]
+    else:
+        targets = ["q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2"]
+    config = LoraConfig(
+        r=16, lora_alpha=32, lora_dropout=0.05, target_modules=targets, bias="none", use_rslora=True,
+    )
+    return get_peft_model(backbone, config)
+
+
 class ViTEncoder(nn.Module):
     def __init__(
         self,
-        kind: Literal["dino", "dinov3", "siglip"],
+        kind: str,
         *,
         architecture: dict,
         tune_mode: Literal["freeze", "full", "lora"] = "freeze",
@@ -50,39 +71,43 @@ class ViTEncoder(nn.Module):
                 1 + int(getattr(config, "num_register_tokens", 0)) if kind == "dino" else 0
             )
         self.out_dim = hidden_dim if out_dim is None else int(out_dim)
+        self.proj = nn.Identity() if self.out_dim == hidden_dim else nn.Linear(hidden_dim, self.out_dim)
 
-        self.proj = (
-            nn.Identity()
-            if self.out_dim == hidden_dim
-            else nn.Linear(hidden_dim, self.out_dim)
-        )
         if tune_mode == "lora":
-            from peft import LoraConfig, get_peft_model
-
-            if kind == "dino":
-                ffn_targets = (
-                    ["weights_in", "weights_out"]
-                    if getattr(self.backbone.config, "use_swiglu_ffn", False)
-                    else ["fc1", "fc2"]
-                )
-                targets = ["query", "key", "value", "dense", *ffn_targets]
-            elif kind == "dinov3":
-                targets = [
-                    name for name, module in self.backbone.named_modules()
-                    if name.startswith("blocks.") and isinstance(module, nn.Linear)
-                ]
-            else:
-                targets = ["q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2"]
-            self.backbone = get_peft_model(self.backbone, LoraConfig(
-                r=16, lora_alpha=32, lora_dropout=0.05,
-                target_modules=targets, bias="none", use_rslora=True,
-            ))
+            self.backbone = apply_lora(self.backbone, kind)
         elif tune_mode in ("freeze", "full"):
             self.backbone.requires_grad_(tune_mode == "full")
         else:
             raise ValueError(f"Unsupported tune_mode: {tune_mode}")
 
-        self.backbone.train(self.training and tune_mode != "freeze")
+        self.backbone.train(tune_mode != "freeze")
+
+    def load_pretrained(self, source):
+        backbone = self.backbone.get_base_model() if self.tune_mode == "lora" else self.backbone
+        if self.kind == "dinov3":
+            from huggingface_hub import hf_hub_download
+            from safetensors.torch import load_file
+
+            path = Path(source).expanduser()
+            weights = path / "model.safetensors" if path.is_dir() else hf_hub_download(source, "model.safetensors")
+            state = load_file(str(weights))
+        else:
+            model_class = AutoModel if self.kind == "dino" else SiglipVisionModel
+            pretrained, info = model_class.from_pretrained(
+                source, config=backbone.config, torch_dtype=torch.float32, output_loading_info=True,
+            )
+            if info["missing_keys"]:
+                raise ValueError(f"Pretrained RGB weights are missing parameters: {info['missing_keys']}")
+            state = pretrained.state_dict()
+
+        if self.tune_mode == "lora":
+            # PEFT inserts base_layer in adapted Linear paths. Keep the freshly initialized adapters.
+            for key, value in backbone.state_dict().items():
+                if ".lora_" in key:
+                    state[key] = value
+                elif ".base_layer." in key:
+                    state[key] = state.pop(key.replace(".base_layer.", "."))
+        backbone.load_state_dict(state)
 
     def train(self, mode: bool = True):
         super().train(mode)

@@ -36,14 +36,12 @@ class EMAVectorQuantizer(nn.Module):
         self,
         dim: int,
         codebook_size: int,
-        decay: float = 0.8,
-        eps: float = 1e-5,
-        threshold_ema_dead_code: float = 0,
+        decay: float,
+        threshold_ema_dead_code: float,
     ) -> None:
         super().__init__()
         self.codebook_size = codebook_size
         self.decay = decay
-        self.eps = eps
         self.threshold_ema_dead_code = threshold_ema_dead_code
 
         # Preserve DQ-RISE's fan-in for its original (1, K, D) embedding.
@@ -61,7 +59,8 @@ class EMAVectorQuantizer(nn.Module):
         self.cluster_size.lerp_(counts, 1 - self.decay)
         self.embedding_sum.lerp_(sums, 1 - self.decay)
         total = self.cluster_size.sum()
-        smoothed = (self.cluster_size + self.eps) / (total + self.codebook_size * self.eps) * total
+        eps = 1e-5
+        smoothed = (self.cluster_size + eps) / (total + self.codebook_size * eps) * total
         self.embed.copy_(self.embedding_sum / smoothed[:, None])
 
         threshold = self.threshold_ema_dead_code
@@ -89,13 +88,13 @@ class EMAVectorQuantizer(nn.Module):
 class ResidualVectorQuantizer(nn.Module):
     """Residual quantization with learned, softmax-normalized layer weights."""
 
-    def __init__(self, dim: int, num_quantizers: int, codebook_size: int, **kwargs) -> None:
+    def __init__(self, dim: int, num_quantizers: int, codebook_size: int, decay: float, threshold_ema_dead_code: float):
         super().__init__()
         positive_int(num_quantizers, "num_quantizers")
         positive_int(codebook_size, "codebook_size")
         self.layer_weights = nn.Parameter(torch.full((num_quantizers,), 0.5))
         self.layers = nn.ModuleList(
-            [EMAVectorQuantizer(dim, codebook_size, **kwargs) for _ in range(num_quantizers)]
+            EMAVectorQuantizer(dim, codebook_size, decay, threshold_ema_dead_code) for _ in range(num_quantizers)
         )
 
     def forward(self, x: Tensor) -> tuple[Tensor, Tensor]:
@@ -146,13 +145,13 @@ class HandVQVAE(nn.Module):
         self,
         hand_dim: int,
         loss_weight: Sequence[float],
-        latent_dim: int = 256,
-        hidden_dim: int = 512,
-        num_groups: int = 2,
-        codebook_size: int = 4,
-        num_layers: int = 6,
-        vq_decay: float = 0.8,
-        threshold_ema_dead_code: float = 0,
+        latent_dim: int,
+        hidden_dim: int,
+        num_groups: int,
+        codebook_size: int,
+        num_layers: int,
+        vq_decay: float,
+        threshold_ema_dead_code: float,
     ) -> None:
         super().__init__()
         if len(loss_weight) != hand_dim:

@@ -5,57 +5,37 @@ from torch.nn import functional as F
 from dexmani_policy.agents.modules import build_mlp
 
 
-def build_point_mlp(input_channels: int) -> nn.Sequential:
-    if input_channels not in (3, 6):
-        raise ValueError("input_channels must be 3 (XYZ) or 6 (XYZRGB)")
+def pointnet_layers(input_channels: int, output_channels: int):
     channels = [input_channels, 64, 128, 256]
     if input_channels == 6:
         channels.append(512)
-    return build_mlp(channels, activation=nn.ReLU, activate_last=input_channels == 3)
+    mlp = build_mlp(channels, activation=nn.ReLU, activate_last=input_channels == 3)
+    projection = nn.Sequential(nn.Linear(channels[-1], output_channels), nn.LayerNorm(output_channels))
+    return mlp, projection
 
 
 class PointNet(nn.Module):
-    """Encode a point cloud into one global token, pooling before projection."""
+    """Pool the point features into one global token before projection."""
 
-    def __init__(
-        self,
-        input_channels: int = 3,
-        output_channels: int = 256,
-    ):
+    def __init__(self, input_channels: int, output_channels: int):
         super().__init__()
         self.out_dim = output_channels
-
-        self.mlp = build_point_mlp(input_channels)
-        self.output_projection = nn.Sequential(
-            nn.Linear(512 if input_channels == 6 else 256, output_channels),
-            nn.LayerNorm(output_channels),
-        )
+        self.mlp, self.output_projection = pointnet_layers(input_channels, output_channels)
 
     def forward(self, pointcloud: torch.Tensor) -> torch.Tensor:
-        point_feature = self.mlp(pointcloud)
-        return self.output_projection(point_feature.max(dim=1).values)
+        return self.output_projection(self.mlp(pointcloud).max(dim=1).values)
 
 
 class PointNetDense(nn.Module):
-    """Encode each point independently into a dense token sequence [B, N, D]."""
+    """ManiFlow retains one token per point for cross-attention."""
 
-    def __init__(
-        self,
-        input_channels: int = 3,
-        out_channels: int = 128,
-    ):
+    def __init__(self, input_channels: int, out_channels: int = 128):
         super().__init__()
         self.out_dim = out_channels
-
-        self.mlp = build_point_mlp(input_channels)
-        self.final_proj = nn.Sequential(
-            nn.Linear(512 if input_channels == 6 else 256, out_channels),
-            nn.LayerNorm(out_channels),
-        )
+        self.mlp, self.final_proj = pointnet_layers(input_channels, out_channels)
 
     def forward(self, pointcloud: torch.Tensor) -> torch.Tensor:
-        point_feature = self.mlp(pointcloud)
-        return self.final_proj(point_feature)
+        return self.final_proj(self.mlp(pointcloud))
 
 
 class MultiStagePointNet(nn.Module):
@@ -63,36 +43,24 @@ class MultiStagePointNet(nn.Module):
 
     def __init__(
         self,
-        input_channels: int = 3,
-        output_channels: int = 128,
+        input_channels: int,
+        output_channels: int,
         hidden_channels: int = 128,
         num_layers: int = 4,
     ):
         super().__init__()
-        if num_layers <= 0:
-            raise ValueError(f"num_layers must be positive, but got {num_layers}")
-
         self.out_dim = output_channels
 
         self.input_projection = nn.Conv1d(input_channels, hidden_channels, kernel_size=1)
         self.activation = nn.ReLU(inplace=False)
-        self.output_projection = nn.Conv1d(
-            hidden_channels * num_layers, output_channels, kernel_size=1
-        )
-
-        self.point_layers = nn.ModuleList(
-            [nn.Conv1d(hidden_channels, hidden_channels, kernel_size=1) for _ in range(num_layers)]
-        )
+        self.output_projection = nn.Conv1d(hidden_channels * num_layers, output_channels, 1)
+        self.point_layers = nn.ModuleList(nn.Conv1d(hidden_channels, hidden_channels, 1) for _ in range(num_layers))
         self.global_fusion_layers = nn.ModuleList(
-            [
-                nn.Conv1d(hidden_channels * 2, hidden_channels, kernel_size=1)
-                for _ in range(num_layers)
-            ]
+            nn.Conv1d(hidden_channels * 2, hidden_channels, 1) for _ in range(num_layers)
         )
 
     def forward(self, pointcloud: torch.Tensor) -> torch.Tensor:
-        point_feature = pointcloud.transpose(1, 2)
-        point_feature = self.activation(self.input_projection(point_feature))
+        point_feature = self.activation(self.input_projection(pointcloud.transpose(1, 2)))
 
         stage_feature_list = []
         for point_layer, global_fusion_layer in zip(self.point_layers, self.global_fusion_layers):
@@ -104,7 +72,4 @@ class MultiStagePointNet(nn.Module):
             point_feature = self.activation(local + global_context)
             stage_feature_list.append(point_feature)
 
-        point_feature = torch.cat(stage_feature_list, dim=1)
-        point_feature = self.output_projection(point_feature)
-        global_token = point_feature.amax(dim=-1)
-        return global_token
+        return self.output_projection(torch.cat(stage_feature_list, dim=1)).amax(dim=-1)

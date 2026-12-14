@@ -5,7 +5,7 @@ import hydra
 import numpy as np
 import torch
 from omegaconf import open_dict
-from torch.utils.data import DataLoader, Sampler
+from torch.utils.data import DataLoader
 
 from dexmani_policy.common.config import (
     FIXED_OBSERVATION_SHAPES,
@@ -15,6 +15,7 @@ from dexmani_policy.common.config import (
 )
 from dexmani_policy.common.normalizer import LinearNormalizer, fit_limits, fit_mean_std
 from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
+from dexmani_policy.datasets.sampler import EpochBatchSampler
 from dexmani_policy.datasets.split import format_split_summary
 
 
@@ -27,10 +28,9 @@ def record_dataset_path(cfg, store):
 def fit_normalizer(dataset, normalizer: LinearNormalizer, modes, *, inherited=None, center_rotvec=False):
     """Keep pretrained coordinates and fit all remaining fields on training frames."""
     inherited = inherited or {}
-    for key, state in inherited.items():
-        normalizer[key].load_state_dict(state)
     for key, field in normalizer.fields.items():
         if key in inherited:
+            field.load_state_dict(inherited[key])
             continue
         source = dataset.action_key if key == "action" else key
         if source in dataset.sampler.vectors:
@@ -39,10 +39,8 @@ def fit_normalizer(dataset, normalizer: LinearNormalizer, modes, *, inherited=No
             chunks = dataset.episode_store.iter_chunks(source, dataset.train_mask)
         # Preserve structured fields (e.g. five fingertips), pool cloud points across frames.
         values = (torch.as_tensor(chunk).reshape(-1, *field.scale.shape) for chunk in chunks)
-        if key == "action" and center_rotvec:
-            values = map(rebase_eef_rotvec, values)
         fit = fit_limits if modes[key] == "limits" else fit_mean_std
-        scale, offset = fit(values)
+        scale, offset = fit(map(rebase_eef_rotvec, values) if key == "action" and center_rotvec else values)
         field.scale.copy_(scale)
         field.offset.copy_(offset)
         if source == "action_ee":
@@ -53,6 +51,14 @@ def fit_normalizer(dataset, normalizer: LinearNormalizer, modes, *, inherited=No
 
 
 def build_dataset(cfg, *, resume=False):
+    policy = hydra.utils.get_class(cfg.agent._target_)
+    runner = hydra.utils.get_class(cfg.env_runner._target_)
+    for component in (policy, runner):
+        if cfg.action_key not in component.supported_action_keys:
+            raise ValueError(
+                f"{component.__name__} does not support action_key={cfg.action_key!r}. "
+                f"Supported keys: {', '.join(component.supported_action_keys)}"
+            )
     encoder = cfg.agent.get("encoder", {})
     if encoder.get("use_tactile") is False:
         cfg.dataset.sensor_modalities = [
@@ -61,6 +67,7 @@ def build_dataset(cfg, *, resume=False):
     dataset = hydra.utils.instantiate(
         cfg.dataset, zarr_path=cfg.zarr_path, action_key=cfg.action_key, horizon=cfg.horizon,
         obs_horizon=cfg.n_obs_steps, n_action_steps=cfg.n_action_steps,
+        mask_action_padding=policy.mask_action_padding,
         pc_dim=encoder.get("pc_dim", cfg.dataset.get("pc_dim")), _convert_="all",
     )
     buffer = dataset.episode_store
@@ -118,54 +125,18 @@ def record_dataset(cfg, dataset, *, resume, **metadata):
             cfg.update(metadata)
 
 
-def split_sources(store, train_mask, val_mask):
-    return {
-        "train_episode_ids": sorted(store.source_groups(train_mask)),
-        "val_episode_ids": sorted(store.source_groups(val_mask)),
-    }
-
-
-class EpochWindowSampler(Sampler):
-    """Recreate an epoch's window order from its seed, starting at any offset."""
-
-    def __init__(self, dataset, *, seed, shuffle):
-        self.dataset = dataset
-        self.seed = seed
-        self.shuffle = shuffle
-        self.epoch = self.start = 0
-
-    def set_epoch(self, epoch, start=0):
-        self.epoch, self.start = epoch, start
-
-    def __iter__(self):
-        size = len(self.dataset)
-        if self.shuffle:
-            generator = torch.Generator().manual_seed(self.seed + self.epoch)
-            order = torch.randperm(size, generator=generator).numpy()
-            indices = map(int, order[self.start:])
-        else:
-            indices = range(self.start, size)
-        if not self.dataset.has_random_augmentation:
-            return iter(indices)
-        # Augmentation depends on the window and epoch, independent of worker assignment.
-        key = np.random.SeedSequence((self.seed, self.epoch)).generate_state(1, dtype=np.uint64).item()
-        return ((index, key ^ index) for index in indices)
-
-    def __len__(self):
-        return len(self.dataset) - self.start
-
-
 def build_train_loader(cfg, dataset):
     options = dict(cfg.dataloader)
     if options["num_workers"] == 0:
         options["persistent_workers"] = False
         options.pop("prefetch_factor", None)
-    sampler = EpochWindowSampler(dataset, seed=cfg.training.seed, shuffle=options.pop("shuffle"))
+    batches = EpochBatchSampler(
+        dataset, seed=cfg.training.seed, batch_size=options.pop("batch_size"),
+        shuffle=options.pop("shuffle"), drop_last=options.pop("drop_last", False),
+    )
     # Creating an iterator draws a worker base seed, even with num_workers=0.
     generator = torch.Generator().manual_seed(cfg.training.seed)
-    loader = DataLoader(dataset, sampler=sampler, generator=generator, **options)
-    if len(loader) == 0:
-        raise ValueError(
-            "Training DataLoader is empty; check dataset length, batch_size and drop_last"
-        )
+    loader = DataLoader(dataset, batch_size=None, sampler=batches, generator=generator, **options)
+    if not len(loader):
+        raise ValueError("Empty training split after batching. Check batch_size and drop_last.")
     return loader

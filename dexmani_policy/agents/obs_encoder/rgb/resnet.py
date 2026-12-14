@@ -1,18 +1,10 @@
+from functools import partial
 from typing import Literal
 
 import torch
 import torchvision
 from torch import nn
 from torchvision.ops import FrozenBatchNorm2d
-
-from dexmani_policy.common.config import positive_int
-
-
-def build_group_norm(channels: int) -> nn.GroupNorm:
-    groups = min(32, channels)
-    while channels % groups:
-        groups -= 1
-    return nn.GroupNorm(groups, channels)
 
 
 class SpatialSoftmax(nn.Module):
@@ -48,7 +40,9 @@ class ResNetEncoder(nn.Module):
         spatial_softmax_keypoints: int | None = None,
     ):
         super().__init__()
-        norm_layers = {"batch_norm": nn.BatchNorm2d, "frozen_bn": FrozenBatchNorm2d, "group_norm": build_group_norm}
+        norm_layers = {
+            "batch_norm": nn.BatchNorm2d, "frozen_bn": FrozenBatchNorm2d, "group_norm": partial(nn.GroupNorm, 32),
+        }
         self.tune_mode = tune_mode
         self.model_name = model_name
         self.norm_mode = norm_mode
@@ -58,21 +52,27 @@ class ResNetEncoder(nn.Module):
         )
 
         self.backbone = nn.Sequential(*list(backbone.children())[:-2])
-        hidden_dim = int(backbone.fc.in_features)
+        hidden_dim = backbone.fc.in_features
         if spatial_softmax_keypoints is None:
             self.spatial_softmax = None
-            self.out_dim = hidden_dim if out_dim is None else int(out_dim)
+            self.out_dim = hidden_dim if out_dim is None else out_dim
             self.proj = nn.Identity() if self.out_dim == hidden_dim else nn.Conv2d(hidden_dim, self.out_dim, 1)
         else:
-            count = positive_int(spatial_softmax_keypoints, "spatial_softmax_keypoints")
-            self.spatial_softmax = SpatialSoftmax(hidden_dim, count)
-            self.out_dim = 2 * count if out_dim is None else int(out_dim)
-            self.proj = nn.Linear(2 * count, self.out_dim)
+            self.spatial_softmax = SpatialSoftmax(hidden_dim, spatial_softmax_keypoints)
+            self.out_dim = 2 * spatial_softmax_keypoints if out_dim is None else out_dim
+            self.proj = nn.Linear(2 * spatial_softmax_keypoints, self.out_dim)
 
         if tune_mode not in ("freeze", "full"):
             raise ValueError(f"Unsupported tune_mode: {tune_mode}")
         self.backbone.requires_grad_(tune_mode == "full")
-        self.backbone.train(self.training and tune_mode != "freeze")
+        self.backbone.train(tune_mode != "freeze")
+
+    def load_pretrained(self, source):
+        pretrained = getattr(torchvision.models, self.model_name)(weights=source)
+        trunk = nn.Sequential(*list(pretrained.children())[:-2])
+        # GroupNorm reuses convolution and affine parameters without BatchNorm buffers.
+        state = dict(trunk.named_parameters()) if self.norm_mode == "group_norm" else trunk.state_dict()
+        self.backbone.load_state_dict(state)
 
     def train(self, mode: bool = True):
         super().train(mode)

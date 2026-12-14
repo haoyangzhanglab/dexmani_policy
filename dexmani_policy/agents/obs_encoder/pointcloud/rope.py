@@ -9,11 +9,11 @@ from torch import nn
 class RotaryPositionEmbedding3D(nn.Module):
     """Continuous metric XYZ RoPE; relative-position encoding, not SE(3) equivariance."""
 
-    def __init__(self, head_dim: int, scale: float = 0.05, base: float = 100.0) -> None:
+    def __init__(self, head_dim: int, scale: float, base: float) -> None:
         super().__init__()
         if head_dim <= 0 or head_dim % 6:
             raise ValueError("head_dim must be positive and divisible by 6")
-        if not math.isfinite(scale) or scale <= 0 or not math.isfinite(base) or base <= 1:
+        if not (0 < scale < math.inf and 1 < base < math.inf):
             raise ValueError("RoPE requires finite scale > 0 and base > 1")
         axis_dim = head_dim // 3
         self.scale = scale

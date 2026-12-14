@@ -5,11 +5,10 @@ from dexmani_policy.common.config import FIXED_OBSERVATION_SHAPES
 
 
 class FieldNormalizer(nn.Module):
-    def __init__(self, scale, offset, *, key="field"):
+    def __init__(self, scale, offset):
         super().__init__()
         self.register_buffer("scale", torch.as_tensor(scale, dtype=torch.float32))
         self.register_buffer("offset", torch.as_tensor(offset, dtype=torch.float32))
-        self.validate(key)
 
     def validate(self, key="field") -> None:
         if self.scale.shape != self.offset.shape:
@@ -18,24 +17,18 @@ class FieldNormalizer(nn.Module):
         if not valid.all():
             raise ValueError(f"Invalid affine parameters for {key}: expected finite values and nonzero scale")
 
-    def normalize(self, value, *, channels: slice | None = None) -> torch.Tensor:
+    def normalize(self, value: torch.Tensor, *, channels: slice | None = None) -> torch.Tensor:
         scale, offset = self.scale, self.offset
         if channels is not None:
             scale, offset = scale[..., channels], offset[..., channels]
-        value = torch.as_tensor(value, dtype=scale.dtype, device=scale.device)
         return torch.addcmul(offset, value, scale)
 
-    def unnormalize(self, value) -> torch.Tensor:
-        scale, offset = self.scale, self.offset
-        value = torch.as_tensor(value, dtype=scale.dtype, device=scale.device)
-        return (value - offset).div_(scale)
+    def unnormalize(self, value: torch.Tensor) -> torch.Tensor:
+        return (value - self.offset).div_(self.scale)
 
 
 def fit_limits(chunks):
-    extrema = (
-        torch.aminmax(values if values.is_floating_point() else values.float(), dim=0)
-        for values in chunks
-    )
+    extrema = (torch.aminmax(values, dim=0) for values in chunks)
     low, high = next(extrema)
     for chunk_min, chunk_max in extrema:
         low = torch.minimum(low, chunk_min)

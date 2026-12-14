@@ -2,7 +2,6 @@
 
 import argparse
 
-from dexmani_policy.evaluation.rollout import evaluate_policy
 from dexmani_policy.evaluation.seeds import (
     DEFAULT_EPISODES_PER_SEED,
     DEFAULT_EVAL_SEEDS,
@@ -33,7 +32,11 @@ def main(argv=None):
                         help="Only read frames used for inference (without video)")
     parser.add_argument("--env-rebuild-interval", type=int,
                         help="Build a fresh DexManiSim environment every N episodes (0 disables periodic rebuilds)")
-    evaluate_policy(**vars(parser.parse_args(argv)))
+    args = parser.parse_args(argv)
+
+    from dexmani_policy.evaluation.rollout import evaluate_policy
+
+    evaluate_policy(**vars(args))
 
 
 if __name__ == "__main__":

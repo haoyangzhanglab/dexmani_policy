@@ -32,11 +32,11 @@ class CrossAttentionTransformer(nn.Module):
 
     def forward(self, query: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
         normalized = self.encoder_norm1(context)
-        context = context + self.encoder_attention(normalized, normalized, normalized)
+        context = context + self.encoder_attention(normalized, normalized)
         context = self.encoder_norm(context + self.encoder_ffn(self.encoder_norm2(context)))
         normalized = self.decoder_norm1(query)
-        query = query + self.decoder_attention(normalized, normalized, normalized)
-        query = query + self.cross_attention(self.decoder_norm2(query), context, context)
+        query = query + self.decoder_attention(normalized, normalized)
+        query = query + self.cross_attention(self.decoder_norm2(query), context)
         return self.decoder_norm(query + self.decoder_ffn(self.decoder_norm3(query)))
 
 
@@ -56,20 +56,17 @@ class SampleLayerNorm(nn.Module):
 class MultiheadAttention(nn.Module):
     def __init__(self, heads, features):
         super().__init__()
-        self.head_dim = features // heads
         self.heads = heads
         linear = nn.Linear(features, features)
         self.linears = nn.ModuleList([linear, *(copy.deepcopy(linear) for _ in range(3))])
 
-    def forward(self, query, key, value):
-        batch_size = query.size(0)
-        query, key, value = [
-            linear(x).view(batch_size, -1, self.heads, self.head_dim).transpose(1, 2)
-            for linear, x in zip(self.linears, (query, key, value))
+    def forward(self, query, context):
+        q, k, v = [
+            linear(x).unflatten(-1, (self.heads, -1)).transpose(1, 2)
+            for linear, x in zip(self.linears, (query, context, context))
         ]
-        x = F.scaled_dot_product_attention(query, key, value, dropout_p=0.0)
-        x = x.transpose(1, 2).reshape(batch_size, -1, self.heads * self.head_dim)
-        return self.linears[-1](x)
+        update = F.scaled_dot_product_attention(q, k, v)
+        return self.linears[-1](update.transpose(1, 2).flatten(2))
 
 
 class ContactCoordinationEncoder(nn.Module):

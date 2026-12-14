@@ -65,3 +65,9 @@ class ManiFlow(Policy):
         )
         action_decoder = ConsistencyFlow(model, **decoder)
         super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, center_rotvec=center_rotvec)
+
+    def forward(self, batch: dict, *, log_metrics: bool = True, ema_decoder: ConsistencyFlow | None = None):
+        return self.action_decoder.compute_loss(
+            self.encode_obs(batch["obs"]), self.encode_actions(batch["action"]),
+            ema_decoder=ema_decoder, log_metrics=log_metrics,
+        )

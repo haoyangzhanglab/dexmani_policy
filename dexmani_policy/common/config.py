@@ -33,8 +33,11 @@ def dexjoco_observation_processing(data_processing, sensor_modalities):
     return {key: data_processing[key] for key in sorted(fields)}
 
 
-def validate_observation_shape(name: str, shape: tuple[int, ...], *, width: int | None = None) -> None:
-    """Validate the stored or supplied shape of one observation frame."""
+def validate_frame_array(name: str, array, *, width: int | None = None) -> None:
+    """Check a Zarr array or live history without reading its frame data."""
+    if array.ndim < 2 or array.dtype.kind not in "uif":
+        raise InvalidObservationError(f"{name} requires numeric (T, ...) input, got {array.shape}, {array.dtype}")
+    shape = array.shape[1:]
     if name in FIXED_OBSERVATION_SHAPES:
         expected = FIXED_OBSERVATION_SHAPES[name]
         if shape != expected:
@@ -44,35 +47,46 @@ def validate_observation_shape(name: str, shape: tuple[int, ...], *, width: int 
         if len(shape) != 2 or not shape[0] or shape[1] < channels:
             raise InvalidObservationError(f"{name} requires frame shape (N>0, C>={channels}), got {shape}")
     elif name == "rgb":
+        if array.dtype != np.uint8:
+            raise InvalidObservationError("RGB requires dtype uint8")
         if len(shape) != 3 or shape[2] != 3 or min(shape[:2]) <= 0:
             raise InvalidObservationError(f"RGB requires frame shape (H, W, 3), got {shape}")
-    elif name == "proprio" and (len(shape) != 1 or not shape[0]):
-        raise InvalidObservationError(f"proprio requires one vector per frame, got {shape}")
-    elif width is not None and (not shape or shape[-1] != width):
+    elif name in ("proprio", "action", "action_ee", "action_rotvec") and (len(shape) != 1 or not shape[0]):
+        raise InvalidObservationError(f"{name} requires one nonempty vector per frame, got {shape}")
+    elif width is not None and shape[-1] != width:
         raise InvalidObservationError(f"{name} requires feature width {width}, got frame shape {shape}")
 
 
-def validate_point_cloud(name, points, *, describe_frame=None) -> None:
-    """Check finite values and nonempty geometry in each [..., N, C] frame."""
-    finite = np.isfinite(points).all(axis=(-2, -1))
-    has_xyz = points[..., :3].any(axis=(-2, -1))
-    valid = finite & has_xyz
-    if valid.all():
+def validate_frames(name, frames, rows=None, *, start_dim=0) -> None:
+    """Check selected values and report their indices in the original array."""
+    if name == "rgb":
+        return  # uint8
+    finite = np.isfinite(frames)
+    if not finite.all():
+        frame, *channel = np.unravel_index(finite.argmin(), finite.shape)
+        channel[0] += start_dim
+        reason = f"nonfinite value at {tuple(channel)}"
+    elif name in POINT_CLOUD_FIELDS:
+        nonempty = frames[..., :3].any(axis=(1, 2))
+        if nonempty.all():
+            return
+        frame = nonempty.argmin()
+        reason = "all XYZ are zero"
+    else:
         return
-    # Resolve source rows and point/channel indices only on failure.
-    frame = np.unravel_index(valid.argmin(), valid.shape)
-    location = describe_frame(*frame) if describe_frame is not None else f"frame={frame}"
-    reason = "all XYZ are zero"
-    if not finite[frame]:
-        mask = np.isfinite(points[frame])
-        point, channel = np.unravel_index(mask.argmin(), mask.shape)
-        reason = f"nonfinite channel (NaN/Inf), point={point}, channel={channel}"
+    location = f"row={rows[frame]}" if rows is not None else f"frame={frame}"
     raise InvalidObservationError(f"{name}: {reason}, {location}")
 
 
 def positive_float(value: float, name: str) -> float:
-    if not math.isfinite(value) or value <= 0:
+    if not 0 < value < math.inf:
         raise ValueError(f"{name} must be finite and positive, got {value!r}")
+    return float(value)
+
+
+def nonnegative_float(value: float, name: str) -> float:
+    if not 0 <= value < math.inf:
+        raise ValueError(f"{name} must be finite and nonnegative, got {value!r}")
     return float(value)
 
 

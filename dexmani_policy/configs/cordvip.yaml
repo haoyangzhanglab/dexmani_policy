@@ -1,4 +1,4 @@
-defaults: [common, _self_]
+defaults: [common, diffusion, _self_]
 
 policy_name: cordvip
 n_obs_steps: 3
@@ -21,24 +21,9 @@ dataloader:
 
 agent:
   _target_: dexmani_policy.agents.policies.cordvip.CordViP
-
   backbone:
     diffusion_step_embed_dim: 64
     down_dims: [512, 1024, 2048]
-    kernel_size: 5
-    n_groups: 8
-    cond_predict_scale: true
-
-  decoder:
-    action_repeat: 1
-    clip_sample: true
-    num_training_steps: 100
-    num_inference_steps: 10
-    prediction_type: sample
-
-optimizer:
-  obs_lr: 1.0e-4
-  obs_weight_decay: 1.0e-6
 
 training:
   max_grad_norm: 0

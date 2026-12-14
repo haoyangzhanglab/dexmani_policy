@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import torch
+
 from dexmani_policy.common.io_util import atomic_path
 
 
@@ -10,10 +12,7 @@ def module_state(state, name):
 
 
 def save_checkpoint(path: str | Path, checkpoint: dict, *, update_latest: bool = False) -> None:
-    import torch
-
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = Path(path).expanduser()
     with atomic_path(path) as temporary:
         torch.save(checkpoint, temporary)
     if update_latest:
@@ -23,6 +22,4 @@ def save_checkpoint(path: str | Path, checkpoint: dict, *, update_latest: bool =
 
 
 def load_checkpoint(path: str | Path) -> dict:
-    import torch
-
-    return torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+    return torch.load(Path(path).expanduser(), map_location="cpu", weights_only=True, mmap=True)

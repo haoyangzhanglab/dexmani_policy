@@ -1,110 +1,18 @@
-from __future__ import annotations
-
-from collections import deque
+import os
 from collections.abc import Generator
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
-from dexmani_policy.common.config import positive_int, validate_control_dt
+from dexmani_policy.common.config import validate_control_dt
 from dexmani_policy.common.pytorch_util import set_seed
-from dexmani_policy.deployment import PolicyRuntime
-from dexmani_policy.evaluation.artifact import save_artifact
+from dexmani_policy.env_runner.base import EpisodeRunner
 from dexmani_policy.evaluation.seeds import sample_episode_seeds
-
-
-class EpisodeRunner:
-    simulator: str
-    action_blender = None
-
-    def __init__(
-        self,
-        policy: PolicyRuntime,
-        *,
-        action_steps: int | None,
-        env_kwargs: dict[str, Any] | None = None,
-        skip_intermediate_observations: bool = False,
-    ):
-        self.policy = policy
-        self.env_kwargs = env_kwargs or {}
-        if action_steps is None:
-            action_steps = policy.info.n_action_steps
-        elif positive_int(action_steps, "action_steps") > policy.info.future_steps:
-            raise ValueError(f"action_steps must not exceed future_steps ({policy.info.future_steps})")
-        self.action_steps = action_steps
-        self.skip_intermediate_observations = skip_intermediate_observations
-        self.skip_steps = max(0, action_steps - policy.info.n_obs_steps) if skip_intermediate_observations else 0
-        self.physics_kwargs = {}
-
-    def rollout(self, env, initial_observation, episode_seed: int, actions: list[np.ndarray] | None):
-        n_obs_steps = self.policy.info.n_obs_steps
-        # Pad once at reset. Environments may overwrite their arrays on the next step.
-        history = {
-            name: deque([initial_observation[name].copy()] * n_obs_steps, maxlen=n_obs_steps)
-            for name in self.policy.info.observation_fields
-        }
-        self.policy.reset_episode(seed=episode_seed)
-
-        task_done_step = None
-        remaining = None
-        while True:
-            plan = self.policy.predict(history)
-            if self.action_blender is not None:
-                if remaining is not None:
-                    self.action_blender(remaining, plan[:len(remaining)])
-                remaining = plan[self.action_steps:]
-            for index, action in enumerate(plan[:self.action_steps]):
-                if index < self.skip_steps:
-                    _, _, done, truncated, info = env.step_physics(action, **self.physics_kwargs)
-                else:
-                    obs, _, done, truncated, info = env.step(action)
-                    if not (done or truncated):
-                        for name, frames in history.items():
-                            frames.append(obs[name].copy())
-                if actions is not None:
-                    actions.append(info["executed_joint_action"] if self.simulator == "dexmani_sim" else action.copy())
-                if info["success_condition"] and task_done_step is None:
-                    task_done_step = env.action_cnt
-
-                if done or truncated:
-                    return task_done_step, info, bool(done), bool(truncated)
-
-    def run_episode(
-        self, env, observation, *, eval_dir: Path, eval_seed: int, index: int, video: bool,
-        replay_state: dict | None, episode_seed: int,
-    ) -> dict[str, Any]:
-        actions: list[np.ndarray] = []
-        steps, info, terminated, truncated = self.rollout(
-            env, observation, episode_seed, actions if replay_state is not None else None,
-        )
-        result: dict[str, Any] = {
-            "episode_index": index, "episode_seed": episode_seed, "steps": steps, "total_steps": env.action_cnt,
-            "success": bool(info["success"]), "terminated": terminated, "truncated": truncated,
-        }
-        if self.simulator == "dexmani_sim":
-            result["failed"] = bool(info["failed"])
-        else:
-            diagnostics = {k: v for k, v in info.items() if k not in {"success", "success_condition", "is_success"}}
-            if diagnostics:
-                result["task_info"] = diagnostics
-        if video:
-            from dexmani_policy.env_runner.video import save_episode_video
-
-            path = Path("videos") / f"seed_{eval_seed}" / f"episode_{index}.mp4"
-            fps = 1 / env.dt if self.simulator == "dexmani_sim" else env.metadata["render_fps"]
-            save_episode_video(env.get_video(), fps, eval_dir / path)
-            result["video"] = path.as_posix()
-        if replay_state is not None:
-            path = Path("replay") / f"seed_{eval_seed}" / f"episode_{index:03d}.npz"
-            save_artifact(eval_dir / path, np.stack(actions), replay_state)
-            result["replay_artifact"] = path.as_posix()
-        return result
 
 
 class SimRunner(EpisodeRunner):
     simulator = "dexmani_sim"
+    supported_action_keys = ("action", "action_ee")
 
     def __init__(self, policy, *, env_rebuild_interval=25, blend_actions=False, **kwargs):
         super().__init__(policy, **kwargs)
@@ -115,7 +23,9 @@ class SimRunner(EpisodeRunner):
         self.env_rebuild_interval = env_rebuild_interval
         control_mode = {"joint": "joint", "eef": "ee"}[policy.info.action_mode]
         self.env_kwargs = {"render_mode": "rgb_array", **self.env_kwargs, "control_mode": control_mode}
-        if self.skip_steps:
+        if self.env_kwargs["render_mode"] == "human" and not os.environ.get("DISPLAY"):
+            raise RuntimeError("Viewer requires an X11/XWayland DISPLAY")
+        if self.skip_intermediate_observations and self.history_start:
             from dexmani_sim import TACTILE_OBSERVATION_KEYS
 
             self.physics_kwargs["collect_tactile"] = not set(policy.info.observation_fields).isdisjoint(

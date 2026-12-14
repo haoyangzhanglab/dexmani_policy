@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from itertools import compress
 from pathlib import Path
 
@@ -6,9 +7,8 @@ import zarr
 
 from dexmani_policy.common.config import (
     POINT_CLOUD_FIELDS,
-    InvalidObservationError,
-    validate_observation_shape,
-    validate_point_cloud,
+    validate_frame_array,
+    validate_frames,
 )
 
 
@@ -34,6 +34,7 @@ class EpisodeStore:
             raise ValueError("Episode boundaries must be positive and strictly increasing")
 
         self.n_episodes = len(ends)
+        self.episode_ids: Sequence[int | str]
         if self.attrs.get("format") == "dexmani.real.canonical":
             sources = self.attrs["source_episodes"]
             if not isinstance(sources, list) or len(sources) != self.n_episodes or not all(
@@ -57,16 +58,11 @@ class EpisodeStore:
             processing["point_cloud"] = processing[point_cloud_key]
         self.frame_shapes = {}
         for key, array in self.data.items():
+            width = pc_dim if key in POINT_CLOUD_FIELDS else None
+            validate_frame_array(key, array, width=width)
             if array.shape[0] != ends[-1]:
                 raise ValueError(f"{key} must have {ends[-1]} frames, got {array.shape[0]}")
-            if key == "rgb" and array.dtype != np.uint8:
-                raise ValueError("Stored RGB must have dtype uint8")
-            if array.dtype.kind not in "uif":
-                raise ValueError(f"{key} must contain real numeric values")
-            shape = array.shape[1:]
-            width = pc_dim if key in POINT_CLOUD_FIELDS else None
-            validate_observation_shape(key, shape, width=width)
-            self.frame_shapes[key] = shape if width is None else (shape[0], width)
+            self.frame_shapes[key] = array.shape[1:] if width is None else (array.shape[1], width)
 
     def __getitem__(self, key):
         return self.data[key]
@@ -77,7 +73,7 @@ class EpisodeStore:
     def read_vectors(self, key, rows, *, start_dim=0):
         """Load selected action or state frames once, in episode order."""
         values = self[key].oindex[rows, start_dim:].astype(np.float32, copy=False)
-        self.validate_rows(key, values, rows, start_dim)
+        validate_frames(key, values, rows, start_dim=start_dim)
         return values
 
     def read_rows_by_chunk(self, key, rows):
@@ -99,13 +95,13 @@ class EpisodeStore:
             first = selected[0]
             block = array[first:selected[-1] + 1, ..., :shape[-1]]
             output[positions] = block[selected - first]
-        self.validate_rows(key, output, flat)
+        validate_frames(key, output, flat)
         return output.reshape(rows.shape + shape)
 
     def read_chunk(self, key, start, stop):
         data = self[key][start:stop, ..., :self.frame_shapes[key][-1]]
         values = np.asarray(data, dtype=np.uint8 if key == "rgb" else np.float32, order="C")
-        self.validate_rows(key, values, range(start, stop))
+        validate_frames(key, values, range(start, stop))
         return values
 
     def iter_chunks(self, key, episode_mask):
@@ -118,18 +114,3 @@ class EpisodeStore:
                 stop = min(end, (start // step + 1) * step)
                 yield self.read_chunk(key, start, stop)
                 start = stop
-
-    def validate_rows(self, key, values, rows, start_dim=0):
-        def describe_frame(frame):
-            row = rows[frame]
-            episode = self.episode_ends.searchsorted(row, side="right")
-            return f"path={self.path}, episode={episode}, source={self.episode_ids[episode]!r}, row={row}"
-
-        if key in POINT_CLOUD_FIELDS:
-            validate_point_cloud(key, values, describe_frame=describe_frame)
-        elif key != "rgb":
-            finite = np.isfinite(values)
-            if not finite.all():
-                frame, *channel = map(int, np.unravel_index(finite.argmin(), finite.shape))
-                channel[-1] += start_dim
-                raise InvalidObservationError(f"Nonfinite {key}: {describe_frame(frame)}, channel={tuple(channel)}")

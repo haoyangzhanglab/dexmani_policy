@@ -12,18 +12,8 @@ POS_ENCODING_BASE = 10000.0
 WEIGHT_INIT_STD = 0.02
 
 
-def batch_timesteps(timestep, reference: torch.Tensor, *, dtype=None) -> torch.Tensor:
-    return (
-        torch.as_tensor(timestep, device=reference.device, dtype=dtype)
-        .reshape(-1)
-        .expand(reference.shape[0])
-    )
-
-
 def add_temporal_embedding(tokens, frame_embedding):
     """Frame-major observation tokens share one temporal embedding per frame."""
-    if tokens.shape[1] == 0:
-        raise ValueError("context must contain observation tokens")
     tokens = tokens.unflatten(1, (frame_embedding.shape[1], -1))
     return (tokens + frame_embedding.unsqueeze(2)).flatten(1, 2)
 

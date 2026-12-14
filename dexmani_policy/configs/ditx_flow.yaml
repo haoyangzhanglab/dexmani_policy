@@ -1,0 +1,18 @@
+# Hand Query 和 FlowMatch 系列共用的 DiT-X 与 Rectified Flow。
+agent:
+  backbone:
+    n_layers: 6
+    hidden_dim: 768
+    n_head: 8
+    mlp_ratio: 4.0
+    p_drop_attn: 0.1
+    qkv_bias: false
+    qk_norm: true
+    timestep_embed_dim: 128
+    factorized: false  # 开启后分别编码手臂和手指动作。
+
+  decoder:
+    action_repeat: 4
+    num_inference_steps: 10
+    time_sample_mode: beta
+    time_shift_alpha: 3.0  # 仅用于 shifted_uniform。

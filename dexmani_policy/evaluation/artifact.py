@@ -1,4 +1,7 @@
+"""Replay controls, reset state and episode video files."""
+
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +12,6 @@ DEXJOCO_RNG_NAMES = ("reset_rng", "dynamics_rng", "visual_rng")
 
 
 def save_artifact(path: Path, actions: np.ndarray, state: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(state, default=lambda value: value.tolist(), allow_nan=False)
     with atomic_path(path) as temporary, temporary.open("wb") as stream:
         np.savez_compressed(stream, actions=actions, metadata=payload)
@@ -18,3 +20,22 @@ def save_artifact(path: Path, actions: np.ndarray, state: dict) -> None:
 def load_artifact(path: Path) -> tuple[np.ndarray, dict]:
     with np.load(path, allow_pickle=False) as data:
         return data["actions"], json.loads(data["metadata"].item())
+
+
+@contextmanager
+def open_video(path: Path, fps: float, width: int, height: int):
+    import imageio.v3 as iio
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with iio.imopen(path, "w", plugin="pyav") as writer:
+        writer.init_video_stream("libx264", fps=float(fps), pixel_format="yuv444p" if width % 2 or height % 2 else "yuv420p")
+        yield writer
+
+
+def save_episode_video(frames: np.ndarray | None, fps: float, path: Path) -> None:
+    if frames is None or len(frames) == 0:
+        raise ValueError(f"No video frames for {path}")
+    _, height, width, _ = frames.shape
+    with open_video(path, fps, width, height) as writer:
+        for frame in frames:
+            writer.write_frame(frame)

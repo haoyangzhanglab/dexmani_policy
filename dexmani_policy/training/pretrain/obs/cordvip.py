@@ -12,23 +12,17 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from dexmani_policy.agents.modules import build_mlp
-from dexmani_policy.agents.obs_encoder.interaction.correspondence import (
-    ContactCoordinationEncoder,
-)
+from dexmani_policy.agents.obs_encoder.cordvip import ContactCoordinationEncoder
 from dexmani_policy.common.checkpoint import (
     load_checkpoint,
     module_state,
     save_checkpoint,
 )
-from dexmani_policy.common.config import positive_int
-from dexmani_policy.common.io_util import atomic_path
 from dexmani_policy.common.normalizer import LinearNormalizer
+from dexmani_policy.datasets.sampler import EpochBatchSampler
+from dexmani_policy.datasets.split import split_sources
 from dexmani_policy.training.config import load_config, start_run
-from dexmani_policy.training.data import (
-    fit_normalizer,
-    record_dataset,
-    split_sources,
-)
+from dexmani_policy.training.data import fit_normalizer, record_dataset
 from dexmani_policy.training.trainer import Trainer
 
 
@@ -128,26 +122,11 @@ def export_encoder(checkpoint: dict, output_path: str | Path) -> None:
     }
     payload["task_name"] = cfg["task_name"]
     payload["train_episode_ids"] = cfg["training_data"]["train_episode_ids"]
-    output_path = Path(output_path).expanduser()
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with atomic_path(output_path) as temporary:
-        torch.save(payload, temporary)
+    save_checkpoint(output_path, payload)
 
 
 class CordViPTrainer(Trainer):
     """Validate by epoch and keep only the latest pretraining checkpoint."""
-
-    def __init__(self, cfg, model, dataset, *, checkpoint):
-        names, parameters = zip(*model.named_parameters())
-        options = dict(cfg.optimizer, betas=tuple(cfg.optimizer.betas))
-        optimizer = torch.optim.AdamW([{"params": parameters, "param_names": list(names)}], **options)
-        super().__init__(cfg, model, dataset, optimizer, checkpoint=checkpoint)
-        validation = dataset.get_validation_dataset()
-        if validation is not None:
-            self.val_interval = positive_int(cfg.training.val_every_epochs, "val_every_epochs") * self.updates_per_epoch
-            # Keep validation iterator creation independent of the training RNG.
-            self.val_loader = DataLoader(validation, batch_size=self.loader.batch_size, generator=torch.Generator())
-            print(f"[Dataset] val windows={len(validation):,}")
 
     def save(self, *, final):
         saved = self.checkpoint()
@@ -176,7 +155,21 @@ def build_cordvip_trainer(cfg: DictConfig, *, checkpoint=None) -> CordViPTrainer
         model.load_state_dict(checkpoint["model_state"])
         model.normalizer.validate()
     model.to(device=cfg.training.device, dtype=torch.float32)
-    return CordViPTrainer(cfg, model, dataset, checkpoint=checkpoint)
+
+    names, parameters = zip(*model.named_parameters())
+    options = dict(cfg.optimizer, betas=tuple(cfg.optimizer.betas))
+    optimizer = torch.optim.AdamW([{"params": parameters, "param_names": list(names)}], **options)
+
+    val_loader = None
+    validation = dataset.get_validation_dataset()
+    if validation is not None:
+        # Keep validation iterator creation independent of the training RNG.
+        batches = EpochBatchSampler(
+            validation, seed=cfg.training.seed, batch_size=cfg.dataloader.batch_size, shuffle=False,
+        )
+        val_loader = DataLoader(validation, batch_size=None, sampler=batches, generator=torch.Generator())
+        print(f"[Dataset] val windows={len(validation):,}")
+    return CordViPTrainer(cfg, model, dataset, optimizer, checkpoint=checkpoint, val_loader=val_loader)
 
 
 def main(argv=None):
@@ -187,7 +180,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.export_encoder is not None:
         checkpoint_path, output_path = args.export_encoder
-        export_encoder(load_checkpoint(Path(checkpoint_path).expanduser()), output_path)
+        export_encoder(load_checkpoint(checkpoint_path), output_path)
         return
 
     cfg = load_config(args.config, args.overrides)

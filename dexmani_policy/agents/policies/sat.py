@@ -11,11 +11,7 @@ from dexmani_policy.agents.action_decoders.backbones.sat import (
 from dexmani_policy.agents.action_decoders.flow import RectifiedFlow
 from dexmani_policy.agents.obs_encoder.pointcloud.pointnet import PointNet
 from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
-from dexmani_policy.agents.policies.base import (
-    Policy,
-    module_parameter_group,
-    parameter_groups,
-)
+from dexmani_policy.agents.policies.base import Policy
 from dexmani_policy.common.config import CALIBRATED_POINT_CLOUD_FIELDS
 
 
@@ -46,6 +42,7 @@ class SATObservationEncoder(nn.Module):
 class SAT(Policy):
     required_identity_fields = CALIBRATED_POINT_CLOUD_FIELDS
     supported_action_keys = ("action", "action_rotvec")
+    decay_all_decoder_params = True  # SAT applies AdamW decay to the whole action backbone.
 
     def __init__(
         self, horizon: int, n_obs_steps: int, action_dim: int,
@@ -59,12 +56,3 @@ class SAT(Policy):
         model = OfficialSATBackbone(horizon=horizon, joints=joints, **backbone)
         action_decoder = RectifiedFlow(model, **decoder)
         super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, center_rotvec=center_rotvec)
-
-    def optimizer_groups(
-        self, lr: float, obs_lr: float, weight_decay: float, obs_weight_decay: float,
-    ) -> list[dict]:
-        # Official SAT applies AdamW decay to the whole action backbone.
-        return [
-            module_parameter_group(self.action_decoder, lr=lr, weight_decay=weight_decay),
-            *parameter_groups(self.obs_encoder, lr=obs_lr, weight_decay=obs_weight_decay),
-        ]

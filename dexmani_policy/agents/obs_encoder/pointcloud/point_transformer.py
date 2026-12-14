@@ -47,7 +47,7 @@ class LocalGeometryEmbedding(nn.Module):
     ) -> torch.Tensor:
         grouped_points = index_points(points, neighbors)
         grouped_points[..., :3].sub_(centers.unsqueeze(2)).div_(self.geometry_scale)
-        features = self.point_mlp(grouped_points.to(self.point_mlp[0].weight.dtype))
+        features = self.point_mlp(grouped_points)
         context = features.amax(dim=2, keepdim=True)
         features = self.point_projection(features) + self.context_projection(context)
         features = self.context_mlp(features)
@@ -70,13 +70,10 @@ class LocalPatchEncoder(nn.Module):
         num_points: int,
     ) -> None:
         super().__init__()
-        if input_channels not in (3, 6):
-            raise ValueError("input_channels must be 3 (XYZ) or 6 (XYZRGB)")
-        self.out_dim = positive_int(channels, "channels")
+        self.out_dim = channels
         self.num_patches = positive_int(num_patches, "num_patches")
         self.group_size = positive_int(group_size, "group_size")
         self.num_points = positive_int(num_points, "num_points")
-        positive_int(local_hidden_dim, "local_hidden_dim")
         self.fps_random_start = fps_random_start
 
         self.geometry_embedding = LocalGeometryEmbedding(
@@ -95,7 +92,7 @@ class LocalPatchEncoder(nn.Module):
 
         tokens = self.geometry_embedding(points, centers, neighbors)
         # Preserve absolute metric position alongside relative geometry.
-        position = self.position_embedding(centers.to(self.position_embedding[0].weight.dtype))
+        position = self.position_embedding(centers)
         tokens = tokens + position.to(tokens.dtype)
         return tokens, centers
 
@@ -106,11 +103,11 @@ class SpatialTransformerBlock(nn.Module):
     def __init__(self, channels: int, num_heads: int, mlp_ratio: float) -> None:
         super().__init__()
         self.num_heads = num_heads
-        self.head_dim = channels // num_heads
+        head_dim = channels // num_heads
         self.norm1 = nn.LayerNorm(channels)
         self.qkv = nn.Linear(channels, 3 * channels)
-        self.q_norm = nn.LayerNorm(self.head_dim)
-        self.k_norm = nn.LayerNorm(self.head_dim)
+        self.q_norm = nn.LayerNorm(head_dim)
+        self.k_norm = nn.LayerNorm(head_dim)
         self.projection = nn.Linear(channels, channels)
         self.norm2 = nn.LayerNorm(channels)
         hidden = int(channels * mlp_ratio)
@@ -119,13 +116,12 @@ class SpatialTransformerBlock(nn.Module):
         self.ffn_gain = nn.Parameter(torch.full((channels,), 0.1))
 
     def forward(self, tokens: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-        b, m, d = tokens.shape
-        qkv = self.qkv(self.norm1(tokens)).reshape(b, m, 3, self.num_heads, self.head_dim)
-        q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(0)
+        qkv = self.qkv(self.norm1(tokens)).unflatten(-1, (3, self.num_heads, -1))
+        q, k, v = qkv.transpose(1, 3).unbind(2)
         q = apply_rotary(self.q_norm(q), cos, sin)
         k = apply_rotary(self.k_norm(k), cos, sin)
-        update = F.scaled_dot_product_attention(q, k, v, dropout_p=0.0)
-        update = update.transpose(1, 2).reshape(b, m, d)
+        update = F.scaled_dot_product_attention(q, k, v)
+        update = update.transpose(1, 2).flatten(2)
 
         tokens = tokens + self.attention_gain.to(tokens.dtype) * self.projection(update)
         return tokens + self.ffn_gain.to(tokens.dtype) * self.ffn(self.norm2(tokens))
@@ -139,11 +135,8 @@ class SpatialContextEncoder(nn.Module):
         mlp_ratio: float, rope_scale: float, rope_base: float,
     ) -> None:
         super().__init__()
-        self.out_dim = positive_int(channels, "channels")
+        self.out_dim = channels
         positive_int(depth, "depth")
-        positive_int(num_heads, "num_heads")
-        if channels % num_heads:
-            raise ValueError("channels must be divisible by num_heads")
         if int(channels * mlp_ratio) < 1:
             raise ValueError("mlp_ratio must produce a positive hidden dimension")
         self.rope = RotaryPositionEmbedding3D(channels // num_heads, rope_scale, rope_base)

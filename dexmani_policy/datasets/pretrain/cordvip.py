@@ -4,15 +4,14 @@ from copy import copy
 
 import numpy as np
 import torch
-from torch.utils.data import Dataset
 
 from dexmani_policy.common.config import positive_int
 from dexmani_policy.datasets.episode_store import EpisodeStore
-from dexmani_policy.datasets.sampler import SequenceSampler
+from dexmani_policy.datasets.sampler import SequenceSampler, WindowDataset
 from dexmani_policy.datasets.split import split_episodes
 
 
-class CordViPPretrainDataset(Dataset):
+class CordViPPretrainDataset(WindowDataset):
     sensor_modalities = ("hand_pointcloud", "object_pointcloud", "joint_state")
     has_random_augmentation = False
 
@@ -37,23 +36,13 @@ class CordViPPretrainDataset(Dataset):
             self.episode_store, self.obs_horizon, obs_horizon=self.obs_horizon, episode_mask=mask,
         )
 
-    def __len__(self) -> int:
-        return len(self.sampler)
-
-    def __getitem__(self, index: int):
-        return self.__getitems__([index])[0]
-
-    def __getitems__(self, indices: list[int]):
+    def get_batch(self, indices):
         batch, _, rows = self.sampler.sample_batch(indices)
-        history = torch.from_numpy(rows < rows[:, -1:])
-        samples = []
-        for i, mask in enumerate(history):
-            obs = {key: torch.from_numpy(batch[key][i]) for key in self.sensor_modalities}
-            item = {"obs": obs, "joint_history_mask": mask}
-            if "contact_map" in batch:
-                item["contact_map"] = torch.from_numpy(batch["contact_map"][i])
-            samples.append(item)
-        return samples
+        obs = {key: torch.from_numpy(batch[key]) for key in self.sensor_modalities}
+        result = {"obs": obs, "joint_history_mask": torch.from_numpy(rows < rows[:, -1:])}
+        if "contact_map" in batch:
+            result["contact_map"] = torch.from_numpy(batch["contact_map"])
+        return result
 
     def get_validation_dataset(self) -> CordViPPretrainDataset | None:
         if not self.val_mask.any():

@@ -1,4 +1,4 @@
-defaults: [common, _self_]
+defaults: [common, diffusion, _self_]
 
 policy_name: dp3
 
@@ -21,21 +21,3 @@ agent:
     pc_out_dim: 64
     num_points: 1024
     fps_random_start: false
-
-  backbone:
-    diffusion_step_embed_dim: 128
-    down_dims: [256, 512, 1024]
-    kernel_size: 5
-    n_groups: 8
-    cond_predict_scale: true
-
-  decoder:
-    action_repeat: 1
-    clip_sample: true
-    num_training_steps: 100
-    num_inference_steps: 10
-    prediction_type: sample
-
-optimizer:
-  obs_lr: 1.0e-4
-  obs_weight_decay: 1.0e-6

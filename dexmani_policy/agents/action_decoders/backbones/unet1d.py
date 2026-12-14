@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from .modules import TimestepMLP, batch_timesteps
+from .modules import TimestepMLP
 
 
 class ConvBlock1D(nn.Module):
@@ -35,19 +35,13 @@ class ConditionalResidualBlock1D(nn.Module):
     ):
         super().__init__()
 
-        self.blocks = nn.ModuleList(
-            [
-                ConvBlock1D(in_channels, out_channels, kernel_size, n_groups=n_groups),
-                ConvBlock1D(out_channels, out_channels, kernel_size, n_groups=n_groups),
-            ]
-        )
+        self.blocks = nn.ModuleList([
+            ConvBlock1D(in_channels, out_channels, kernel_size, n_groups),
+            ConvBlock1D(out_channels, out_channels, kernel_size, n_groups),
+        ])
 
         self.cond_predict_scale = cond_predict_scale
-        self.residual_conv = (
-            nn.Conv1d(in_channels, out_channels, 1)
-            if in_channels != out_channels
-            else nn.Identity()
-        )
+        self.residual_conv = nn.Conv1d(in_channels, out_channels, 1) if in_channels != out_channels else nn.Identity()
 
         cond_channels = out_channels * 2 if cond_predict_scale else out_channels
         self.cond_encoder = nn.Linear(cond_dim, cond_channels)
@@ -81,8 +75,6 @@ class ConditionalUNet1D(nn.Module):
         super().__init__()
 
         self.action_shape = (horizon, input_dim)
-        if not down_dims:
-            raise ValueError("UNet down_dims must be nonempty")
         divisor = 2 ** (len(down_dims) - 1)
         if horizon % divisor:
             raise ValueError(f"UNet horizon must be divisible by {divisor}, got {horizon}")
@@ -92,48 +84,27 @@ class ConditionalUNet1D(nn.Module):
         self.diffusion_step_encoder = TimestepMLP(
             pos_emb_dim=diffusion_step_embed_dim, output_dim=diffusion_step_embed_dim
         )
-        cond_dim = diffusion_step_embed_dim + context_dim
-        block_kwargs = {
-            "cond_dim": cond_dim,
-            "kernel_size": kernel_size,
-            "n_groups": n_groups,
-            "cond_predict_scale": cond_predict_scale,
-        }
 
-        all_dims = [input_dim] + list(down_dims)
-        in_out = list(pairwise(all_dims))
+        def residual(src, dst):
+            return ConditionalResidualBlock1D(
+                src, dst, diffusion_step_embed_dim + context_dim, kernel_size, n_groups, cond_predict_scale,
+            )
 
-        mid_dim = all_dims[-1]
-        self.mid_modules = nn.ModuleList(
-            ConditionalResidualBlock1D(mid_dim, mid_dim, **block_kwargs)
-            for _ in range(2)
+        levels = list(pairwise([input_dim, *down_dims]))
+        self.mid_modules = nn.ModuleList(residual(down_dims[-1], down_dims[-1]) for _ in range(2))
+        self.down_modules = nn.ModuleList(
+            nn.ModuleList([
+                residual(src, dst), residual(dst, dst),
+                nn.Conv1d(dst, dst, 3, 2, 1) if i < len(levels) - 1 else nn.Identity(),
+            ])
+            for i, (src, dst) in enumerate(levels)
         )
-
-        self.down_modules = nn.ModuleList()
-        for index, (dim_in, dim_out) in enumerate(in_out):
-            is_last = index == len(in_out) - 1
-            self.down_modules.append(
-                nn.ModuleList(
-                    [
-                        ConditionalResidualBlock1D(dim_in, dim_out, **block_kwargs),
-                        ConditionalResidualBlock1D(dim_out, dim_out, **block_kwargs),
-                        nn.Conv1d(dim_out, dim_out, 3, 2, 1) if not is_last else nn.Identity(),
-                    ]
-                )
-            )
-
-        self.up_modules = nn.ModuleList()
-        for dim_in, dim_out in reversed(in_out[1:]):
-            self.up_modules.append(
-                nn.ModuleList(
-                    [
-                        ConditionalResidualBlock1D(dim_out * 2, dim_in, **block_kwargs),
-                        ConditionalResidualBlock1D(dim_in, dim_in, **block_kwargs),
-                        nn.ConvTranspose1d(dim_in, dim_in, 4, 2, 1),
-                    ]
-                )
-            )
-
+        self.up_modules = nn.ModuleList(
+            nn.ModuleList([
+                residual(2 * dst, src), residual(src, src), nn.ConvTranspose1d(src, src, 4, 2, 1),
+            ])
+            for src, dst in reversed(levels[1:])
+        )
         start_dim = down_dims[0]
         self.final_conv = nn.Sequential(
             ConvBlock1D(start_dim, start_dim, kernel_size=kernel_size, n_groups=n_groups),
@@ -145,9 +116,8 @@ class ConditionalUNet1D(nn.Module):
     ) -> torch.Tensor:
         x = x.transpose(1, 2)
 
-        timestep = batch_timesteps(timestep, x)
+        timestep = torch.as_tensor(timestep, device=x.device).reshape(-1).expand(x.shape[0])
         t_embed = self.diffusion_step_encoder(timestep)
-
         activated_cond = F.mish(torch.cat([t_embed, context], dim=-1))
 
         skips = []
@@ -167,5 +137,4 @@ class ConditionalUNet1D(nn.Module):
             x = resnet2(x, activated_cond)
             x = upsample(x)
 
-        x = self.final_conv(x)
-        return x.transpose(1, 2)
+        return self.final_conv(x).transpose(1, 2)

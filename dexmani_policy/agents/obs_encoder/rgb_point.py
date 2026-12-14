@@ -3,17 +3,87 @@
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 
-from .pointcloud.camera_projection import project_to_image
+from dexmani_policy.common.image_util import resize_affine_xy
+
 from .pointcloud.point_transformer import (
     LocalPatchEncoder,
     SpatialContextEncoder,
     split_point_config,
 )
-from .pointcloud.rgb_patch_fusion import RGBPatchFusion
 from .proprio import StateEncoder
 from .rgb.build import build_rgb_encoder
+
+
+@torch.no_grad()
+def project_to_image(
+    points: torch.Tensor,
+    intrinsics: torch.Tensor,
+    extrinsics: torch.Tensor,
+    input_hw: tuple[int, int],
+    image_hw: tuple[int, int],
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Project metric XYZ from the point frame to the OpenCV camera with the supplied extrinsics.
+
+    Return FP32 grid coordinates [BT,N,2] and a frustum validity mask [BT,N].
+    """
+    height, width = image_hw
+    with torch.autocast(device_type=points.device.type, enabled=False):
+        points = points.float()
+        transform = extrinsics.float()
+        camera_intrinsics = intrinsics.float()
+        resize = resize_affine_xy(input_hw, image_hw)
+        scale, shift, size = points.new_tensor((*resize, (width, height))).unbind()
+        # Explicit FP32 products avoid TF32 rounding at image boundaries.
+        camera = (points[:, :, None, :] * transform[..., None, :3, :3]).sum(-1)
+        camera.add_(transform[..., None, :3, 3])
+
+        homogeneous = (camera[..., None, :] * camera_intrinsics[..., None, :, :]).sum(-1)
+        depth = camera[..., 2]
+        denominator = homogeneous[..., 2:3]
+        valid = (
+            torch.isfinite(homogeneous).all(-1)
+            & (depth > 1e-6)
+            & (denominator[..., 0].abs() > 1e-6)
+        )
+        pixels = homogeneous[..., :2] / torch.where(valid[..., None], denominator, 1)
+        pixels.mul_(scale).add_(shift)
+        valid &= ((pixels >= -0.5) & (pixels < size - 0.5)).all(-1)
+        grid = (pixels + 0.5).div_(size).mul_(2).sub_(1)
+        # A valid pixel just inside the right edge can round to exactly +1.
+        grid.clamp_(-1, 1 - torch.finfo(torch.float32).eps / 2)
+        return torch.where(valid[..., None], grid, 0.0), valid
+
+
+class RGBPatchFusion(nn.Module):
+    out_dim = 192
+
+    def __init__(self, image_channels: int, geometry_channels: int):
+        super().__init__()
+        self.rgb_norm = nn.LayerNorm(image_channels)
+        self.semantic_projection = nn.Linear(image_channels, geometry_channels)
+        self.geometry_norm = nn.LayerNorm(geometry_channels)
+        self.fusion_projection = nn.Linear(2 * geometry_channels, self.out_dim)
+
+    def forward(
+        self,
+        geometry_tokens: torch.Tensor,
+        rgb_grid: torch.Tensor,
+        grid_xy: torch.Tensor,
+        valid: torch.Tensor,
+    ) -> torch.Tensor:
+        with torch.autocast(device_type=rgb_grid.device.type, enabled=False):
+            sampled = F.grid_sample(
+                rgb_grid.permute(0, 3, 1, 2).float(), grid_xy.unsqueeze(2),
+                mode="bilinear", padding_mode="border", align_corners=False,
+            ).squeeze(-1).transpose(1, 2)
+        semantic = self.semantic_projection(self.rgb_norm(sampled))
+        # Mask after the projection so its bias cannot fill unsupported patches.
+        semantic = torch.where(valid.unsqueeze(-1), semantic, 0.0)
+        geometry = self.geometry_norm(geometry_tokens)
+        return self.fusion_projection(torch.cat((geometry, semantic.to(geometry.dtype)), dim=-1))
 
 
 class RGBPointObservationEncoder(nn.Module):
@@ -33,8 +103,6 @@ class RGBPointObservationEncoder(nn.Module):
         state_key: str,
     ) -> None:
         super().__init__()
-        if rgb_backbone_name not in ("dino", "dinov3", "siglip"):
-            raise ValueError("rgb_backbone_name must be 'dino', 'dinov3' or 'siglip'")
         self.n_obs_steps = n_obs_steps
         self.state_key = state_key
 

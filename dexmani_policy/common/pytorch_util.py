@@ -3,12 +3,11 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
+import torch
 
 
 def quaternion_to_rotvec(quaternion):
     """Convert batched wxyz quaternions to principal rotation vectors."""
-    import torch
-
     quat = quaternion.float()
     quat = quat / quat.norm(dim=-1, keepdim=True)
     w, xyz = quat[..., :1], quat[..., 1:]
@@ -22,8 +21,6 @@ def quaternion_to_rotvec(quaternion):
 
 def rebase_eef_rotvec(actions):
     """Change the rotation reference by Rx(pi), its own inverse in SO(3)."""
-    import torch
-
     arms = actions.unflatten(-1, (actions.shape[-1] // 22, 22))
     rotvec = arms[..., 3:6].float()
     half_angle = 0.5 * rotvec.norm(dim=-1, keepdim=True)
@@ -37,8 +34,6 @@ def rebase_eef_rotvec(actions):
 
 
 def set_seed(seed: int) -> None:
-    import torch
-
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -46,8 +41,6 @@ def set_seed(seed: int) -> None:
 
 def get_rng_state(device="cpu") -> dict[str, Any]:
     """Capture process RNG, excluding DataLoader worker state."""
-    import torch
-
     device = torch.device(device)
     # NumPy accepts lists for its state arrays; torch.load(weights_only=True) can read them.
     numpy_state = dict_apply(
@@ -62,8 +55,6 @@ def get_rng_state(device="cpu") -> dict[str, Any]:
 
 
 def set_rng_state(state: dict[str, Any], device="cpu") -> None:
-    import torch
-
     device = torch.device(device)
     if device.type == "cuda":
         if state["torch_cuda"] is None:
@@ -76,10 +67,7 @@ def set_rng_state(state: dict[str, Any], device="cpu") -> None:
 
 
 def dict_apply(x: dict, func: Callable[[Any], Any]) -> dict:
-    result = {}
-    for key, value in x.items():
-        if isinstance(value, dict):
-            result[key] = dict_apply(value, func)
-        else:
-            result[key] = func(value)
-    return result
+    return {
+        key: dict_apply(value, func) if isinstance(value, dict) else func(value)
+        for key, value in x.items()
+    }

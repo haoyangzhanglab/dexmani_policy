@@ -13,7 +13,7 @@ from dexmani_policy.agents.modules import build_mlp
 from dexmani_policy.agents.obs_encoder.pointcloud.point_transformer import (
     PointTransformerEncoder,
 )
-from dexmani_policy.common.config import positive_float, positive_int
+from dexmani_policy.common.config import nonnegative_float, positive_float, positive_int
 
 
 class FourierPositionEncoding(nn.Module):
@@ -102,8 +102,6 @@ class PerFingerForceGate(nn.Module):
         scale = torch.as_tensor(tuple(force_scale), dtype=torch.float32)
         if scale.shape != (3,) or not torch.isfinite(scale).all() or (scale <= 0).any():
             raise ValueError("force_scale must contain three finite positive values")
-        if not math.isfinite(residual_scale) or residual_scale < 0:
-            raise ValueError("residual_scale must be finite and nonnegative")
         self.register_buffer("force_scale", scale, persistent=False)
         self.force_encoder = nn.Sequential(
             nn.Linear(3, hidden_dim, bias=False),
@@ -114,11 +112,11 @@ class PerFingerForceGate(nn.Module):
         self.finger_embedding = nn.Embedding(5, channels)
         gate_hidden = max(channels // 2, 16)
         self.gate = build_mlp([2 * channels, gate_hidden, 1], normalize=False)
-        self.residual_scale = nn.Parameter(torch.tensor(float(residual_scale)))
+        self.residual_scale = nn.Parameter(torch.tensor(nonnegative_float(residual_scale, "residual_scale")))
 
     def forward(self, hand_queries: torch.Tensor, fingertip_force: torch.Tensor) -> torch.Tensor:
         force = fingertip_force.float() / self.force_scale
-        force_tokens = self.force_encoder(force.to(self.force_encoder[0].weight.dtype))
+        force_tokens = self.force_encoder(force)
         finger_embedding = self.finger_embedding.weight.to(force_tokens.dtype)
         wrist, fingers = hand_queries.split((1, 5), dim=1)
         gate_input = torch.cat((fingers.to(force_tokens.dtype), force_tokens + finger_embedding), dim=-1)
@@ -141,10 +139,7 @@ class GeometryAwareCrossAttention(nn.Module):
         geometry_hidden_dim: int,
     ) -> None:
         super().__init__()
-        self.num_heads = positive_int(num_heads, "geometry_num_heads")
-        if channels % num_heads:
-            raise ValueError("channels must be divisible by num_heads")
-        self.head_dim = channels // num_heads
+        self.num_heads = num_heads
 
         fused_dim = channels * num_scene_features
         self.scene_feature_fusion = nn.Sequential(
@@ -184,7 +179,7 @@ class GeometryAwareCrossAttention(nn.Module):
         query = self.query_projection(self.query_norm(hand_queries))
         key = self.key_projection(self.key_norm(scene_tokens))
         value = self.value_projection(scene_tokens)
-        heads = (self.num_heads, self.head_dim)
+        heads = (self.num_heads, -1)
         query = query.unflatten(-1, heads).transpose(1, 2)
         key = key.unflatten(-1, heads).transpose(1, 2)
         value = value.unflatten(-1, heads).transpose(1, 2)

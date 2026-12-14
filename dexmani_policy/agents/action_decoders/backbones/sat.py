@@ -152,7 +152,7 @@ class OfficialSATBackbone(nn.Module):
     ) -> None:
         super().__init__()
         self.action_shape = (horizon, len(joints))
-        if positive_int(hidden_dim, "hidden_dim") % 4:
+        if hidden_dim % 4:
             raise ValueError("hidden_dim must be divisible by 4")
         positive_int(depth, "depth")
         self.register_buffer(

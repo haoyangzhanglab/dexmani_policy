@@ -1,3 +1,5 @@
+import logging
+
 import numpy as np
 
 from dexmani_policy.common.config import positive_int
@@ -33,3 +35,25 @@ def split_episodes(
     # VQ table selection follows the fitting subset. Policy validation stays at the end.
     val_start = train_count if val_after_train else available
     return positions < train_count, (val_start <= positions) & (positions < val_start + val_episodes)
+
+
+def split_sources(store, train_mask, val_mask):
+    return {
+        "train_episode_ids": sorted(store.source_groups(train_mask)),
+        "val_episode_ids": sorted(store.source_groups(val_mask)),
+    }
+
+
+def check_pretraining_sources(dataset, name, task_name, sources):
+    """Count both fitting and model selection against the policy's training budget."""
+    store = dataset.episode_store
+    logger = logging.getLogger(__name__)
+    if task_name != store.attrs["task_name"]:
+        logger.warning("Using %s from %s for policy task %s", name, task_name, store.attrs["task_name"])
+        return
+    held_out = sources & store.source_groups(dataset.val_mask)
+    if held_out:
+        raise ValueError(f"{name} used {len(held_out)} held-out policy sources")
+    extra = sources - store.source_groups(dataset.train_mask)
+    if extra:
+        logger.warning("%s used %d sources outside the policy training split", name, len(extra))

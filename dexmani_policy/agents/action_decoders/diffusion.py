@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 import torch
 import torch.nn.functional as F
 from diffusers.schedulers.scheduling_ddim import DDIMScheduler
@@ -9,7 +11,7 @@ from torch import nn
 
 from dexmani_policy.common.config import positive_int
 
-from .sampling.rtc import guided_ddim
+from .rtc import ddim_guidance, denoised_estimate, prefix_correction, soft_mask
 
 
 class Diffusion(nn.Module):
@@ -53,25 +55,22 @@ class Diffusion(nn.Module):
         if self.action_repeat > 1:
             cond = cond.repeat_interleave(self.action_repeat, dim=0)
             actions = actions.repeat_interleave(self.action_repeat, dim=0)
+        scheduler = self.noise_scheduler
         noise = torch.randn_like(actions)
         timestep = torch.randint(
-            self.noise_scheduler.config.num_train_timesteps,
+            scheduler.config.num_train_timesteps,
             (actions.shape[0],),
             device=actions.device,
         )
 
-        self.noise_scheduler.alphas_cumprod = self.noise_scheduler.alphas_cumprod.to(actions.device)
+        scheduler.alphas_cumprod = scheduler.alphas_cumprod.to(actions.device)
         # BF16 can round alpha_bar to one and erase low-noise training steps.
-        alpha_bar = self.noise_scheduler.alphas_cumprod[timestep].float().view(-1, 1, 1)
+        alpha_bar = scheduler.alphas_cumprod[timestep].float().view(-1, 1, 1)
         alpha, sigma = alpha_bar.sqrt(), (1 - alpha_bar).sqrt()
         noisy_samples = (alpha * actions + sigma * noise).to(actions.dtype)
-        pred = self.model(
-            x=noisy_samples,
-            timestep=timestep,
-            context=cond,
-        )
+        pred = self.model(x=noisy_samples, timestep=timestep, context=cond)
 
-        pred_type = self.noise_scheduler.config.prediction_type
+        pred_type = scheduler.config.prediction_type
         if pred_type == "epsilon":
             target = noise
         elif pred_type == "sample":
@@ -82,7 +81,6 @@ class Diffusion(nn.Module):
         loss = F.mse_loss(pred.float(), target.float())
         return loss, {"loss": loss.detach()} if log_metrics else {}
 
-    @torch.no_grad()
     def predict_action(
         self,
         cond: torch.Tensor,
@@ -98,15 +96,29 @@ class Diffusion(nn.Module):
         scheduler = self.noise_scheduler
         scheduler.alphas_cumprod = scheduler.alphas_cumprod.to(cond.device)
         scheduler.final_alpha_cumprod = scheduler.final_alpha_cumprod.to(cond.device)
-        if rtc_prefix is not None:
-            return guided_ddim(
-                self, cond, action_shape, rtc_prefix, delay=delay_steps, offset=history_offset,
-                beta=rtc_guidance_cap, generator=generator,
-            )
-        sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
-        timesteps = scheduler.timesteps.to(cond.device)
-        for index, timestep in enumerate(scheduler.timesteps.tolist()):
-            output = self.model(x=sample, timestep=timesteps[index], context=cond)
-            sample = scheduler.step(output, timestep, sample, generator=generator).prev_sample
+        guided = rtc_prefix is not None
+        rtc_context = torch.inference_mode(False) if guided else nullcontext()
+        with rtc_context, torch.no_grad():
+            timesteps = scheduler.timesteps.to(cond.device)
+            if guided:
+                # An inference tensor cannot be saved for the gradient with respect to x.
+                cond = cond.detach().clone()
+                weights = soft_mask(rtc_prefix, delay_steps)
+                clip_range = scheduler.config.clip_sample_range if scheduler.config.clip_sample else None
+                alpha, sigma, guidance = ddim_guidance(scheduler, timesteps, rtc_guidance_cap)
 
-        return sample
+            sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
+            for i, timestep in enumerate(scheduler.timesteps.tolist()):
+                with torch.set_grad_enabled(guided):
+                    sample.requires_grad_(guided)
+                    output = self.model(x=sample, timestep=timesteps[i], context=cond)
+                    if guided:
+                        clean = denoised_estimate(output, sample, alpha[i], sigma[i], scheduler.config.prediction_type)
+                        correction = prefix_correction(clean, sample, rtc_prefix, weights, history_offset, clip_range)
+                sample = scheduler.step(output.detach(), timestep, sample, generator=generator).prev_sample
+                if guided:
+                    sample.add_(guidance[i] * correction)
+
+            if guided and clip_range is not None:
+                sample.clamp_(-clip_range, clip_range)
+            return sample

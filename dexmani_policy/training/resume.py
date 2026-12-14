@@ -5,9 +5,7 @@ from pathlib import Path
 
 from omegaconf import OmegaConf
 
-from dexmani_policy.common.checkpoint import load_checkpoint
 from dexmani_policy.common.config import positive_int
-from dexmani_policy.training.trainer import build_trainer
 
 
 def main(argv=None):
@@ -19,6 +17,8 @@ def main(argv=None):
     parser.add_argument("--num-workers", type=int)
     parser.add_argument("--wandb", action="store_true")
     args = parser.parse_args(argv)
+
+    from dexmani_policy.common.checkpoint import load_checkpoint
 
     directory = args.run.expanduser().resolve()
     checkpoint = load_checkpoint(directory / "checkpoints/latest.pt")
@@ -38,6 +38,8 @@ def main(argv=None):
         return
 
     if "agent" in cfg:
+        from dexmani_policy.training.trainer import build_trainer
+
         trainer = build_trainer(cfg, checkpoint=checkpoint)
     else:
         from dexmani_policy.training.pretrain.obs.cordvip import build_cordvip_trainer

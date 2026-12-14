@@ -1,19 +1,17 @@
 import json
 import os
 from contextlib import ExitStack, contextmanager
-from pathlib import Path
 
 import torch
 from omegaconf import OmegaConf
 
-from dexmani_policy.training.config import save_run_config
+from dexmani_policy.training.config import init_run_output
 
 
 @contextmanager
 def experiment_logger(cfg, *, resume_step=0):
     workspace = cfg.workspace
-    directory = Path(workspace.output_dir)
-    directory.mkdir(parents=True, exist_ok=True)
+    directory = init_run_output(cfg, resume=bool(resume_step))
     with ExitStack() as resources:
         metrics = resources.enter_context((directory / "metrics.jsonl").open("a+b"))
         if resume_step:
@@ -23,7 +21,6 @@ def experiment_logger(cfg, *, resume_step=0):
                 if not line.endswith(b"\n") or json.loads(line)["step"] > resume_step:
                     metrics.truncate(metrics.tell() - len(line))
                     break
-        save_run_config(cfg)
         run = None
         if workspace.get("wandb_enabled", True) and workspace.wandb_cfg is not None:
             os.environ.setdefault("WANDB_SILENT", "true")

@@ -8,8 +8,25 @@ from torch.nn import functional as F
 
 from dexmani_policy.common.config import positive_float, positive_int
 
-from .sampling.rtc import rtc_flow_velocity
-from .sampling.time_sampling import sample_time
+from .rtc import prefix_correction, soft_mask
+
+
+def sample_time(
+    actions: torch.Tensor, mode: str, *,
+    num_steps: int | None = None, time_shift_alpha: float | None = None,
+) -> torch.Tensor:
+    batch_size, device = actions.shape[0], actions.device
+    if mode == "discrete" and num_steps is not None:
+        return torch.randint(0, num_steps, (batch_size,), device=device).float() / num_steps
+    t = torch.rand(batch_size, device=device, dtype=torch.float32)
+    if mode == "uniform":
+        return t
+    if mode == "beta":
+        # Inverse CDF of Beta(1, 1.5).
+        return 0.999 * (1.0 - (1.0 - t).pow(2.0 / 3.0))
+    if mode == "shifted_uniform" and time_shift_alpha is not None:
+        return t if time_shift_alpha == 1.0 else t / (t + time_shift_alpha * (1.0 - t))
+    raise ValueError(f"Unsupported time sampling mode: {mode}")
 
 
 def interpolate_flow(noise, target, timestep):
@@ -19,6 +36,7 @@ def interpolate_flow(noise, target, timestep):
 class FlowDecoder(nn.Module):
     target_t_sample_mode: str | None = None
     inference_init = "gaussian"
+    share_context_kv = False
 
     def __init__(self, model: nn.Module, num_inference_steps: int, action_repeat: int):
         super().__init__()
@@ -26,25 +44,15 @@ class FlowDecoder(nn.Module):
         self.num_inference_steps = positive_int(num_inference_steps, "num_inference_steps")
         self.action_repeat = positive_int(action_repeat, "action_repeat")
 
-    def build_sampling_velocity(self, cond, timesteps, dt):
-        kwargs = {"context": cond}
-        if not self.model.training and len(timesteps) > 1:
-            kwargs["context_kv"] = self.model.prepare_context_kv(cond)
-
-        target_times = None
-        if self.target_t_sample_mode is not None:
-            target_times = (
-                torch.full_like(timesteps, dt)
-                if self.target_t_sample_mode == "relative" else timesteps + dt
-            )
-
-        def velocity(sample, index, timestep):
-            t = timestep.expand(sample.shape[0])
-            if target_times is not None:
-                kwargs["target_t"] = target_times[index].expand_as(t)
-            return self.model(x=sample, timestep=t, **kwargs)
-
-        return velocity
+    def repeat_batch(self, cond, actions):
+        # After repetition, divisibility alone cannot tell which actions belong to each observation.
+        if cond.shape[0] != actions.shape[0]:
+            raise ValueError(f"Observation and action batch sizes differ: {cond.shape[0]} vs {actions.shape[0]}")
+        if self.action_repeat > 1:
+            actions = actions.repeat_interleave(self.action_repeat, dim=0)
+            if not self.share_context_kv:
+                cond = cond.repeat_interleave(self.action_repeat, dim=0)
+        return cond, actions
 
     def predict_action(
         self,
@@ -59,23 +67,42 @@ class FlowDecoder(nn.Module):
         action_shape = (cond.shape[0], *self.model.action_shape)
         steps = self.num_inference_steps
         dt = 1.0 / steps
-        rtc_context = torch.inference_mode(False) if rtc_prefix is not None else nullcontext()
+        guided = rtc_prefix is not None
+        rtc_context = torch.inference_mode(False) if guided else nullcontext()
         with rtc_context, torch.no_grad():
-            if rtc_prefix is not None:
+            timesteps = torch.arange(steps, device=cond.device, dtype=torch.float32) / steps
+            if guided:
                 # RTC differentiates through x, and autograd may need to save the condition.
                 cond = cond.detach().clone()
+                weights = soft_mask(rtc_prefix, delay_steps)
+                # Capping the RTC coefficient also handles the singularity at t=0.
+                guidance = (timesteps.square() + (1 - timesteps).square()) / (timesteps * (1 - timesteps))
+                guidance.clamp_(max=rtc_guidance_cap)
+            kwargs = {"context": cond}
+            if not self.model.training and steps > 1:
+                kwargs["context_kv"] = self.model.prepare_context_kv(cond)
+            target_times = None
+            if self.target_t_sample_mode == "relative":
+                target_times = torch.full_like(timesteps, dt)
+            elif self.target_t_sample_mode == "absolute":
+                target_times = timesteps + dt
+
             if self.inference_init == "zeros":
                 sample = torch.zeros(action_shape, device=cond.device, dtype=torch.float32)
             else:
                 sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
-            timesteps = torch.arange(steps, device=cond.device, dtype=torch.float32) / steps
-            velocity = self.build_sampling_velocity(cond, timesteps, dt)
-            if rtc_prefix is not None:
-                velocity = rtc_flow_velocity(
-                    velocity, timesteps, rtc_prefix, delay_steps, history_offset, rtc_guidance_cap,
-                )
             for index, timestep in enumerate(timesteps):
-                sample = torch.add(sample, velocity(sample, index, timestep), alpha=dt)
+                t = timestep.expand(cond.shape[0])
+                if target_times is not None:
+                    kwargs["target_t"] = target_times[index].expand_as(t)
+                with torch.set_grad_enabled(guided):
+                    sample.requires_grad_(guided)
+                    velocity = self.model(x=sample, timestep=t, **kwargs)
+                    if guided:
+                        denoised = sample + (1 - timestep) * velocity
+                        correction = prefix_correction(denoised, sample, rtc_prefix, weights, history_offset)
+                        velocity = velocity.detach() + guidance[index] * correction
+                sample = torch.add(sample, velocity, alpha=dt)
             return sample
 
 
@@ -109,18 +136,12 @@ class RectifiedFlow(FlowDecoder):
         *,
         log_metrics: bool = True,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        model_kwargs = {}
-        if self.action_repeat > 1:
-            actions = actions.repeat_interleave(self.action_repeat, dim=0)
-            if self.share_context_kv:
-                model_kwargs["action_repeat"] = self.action_repeat
-            else:
-                cond = cond.repeat_interleave(self.action_repeat, dim=0)
+        cond, actions = self.repeat_batch(cond, actions)
         noise = torch.randn_like(actions)
         t = sample_time(actions, self.time_sample_mode, time_shift_alpha=self.time_shift_alpha)
         xt = interpolate_flow(noise, actions, t[:, None, None])
         target_v = actions - noise
-        pred_v = self.model(x=xt, timestep=t, context=cond, **model_kwargs)
+        pred_v = self.model(x=xt, timestep=t, context=cond)
         loss = F.mse_loss(pred_v.float(), target_v.float())
         return loss, {"loss": loss.detach()} if log_metrics else {}
 
@@ -201,10 +222,8 @@ class ConsistencyFlow(FlowDecoder):
             )
 
         flow_batch_size = max(1, min(batch_size - 1, int(batch_size * self.flow_batch_ratio)))
-        if self.action_repeat > 1:
-            actions = actions.repeat_interleave(self.action_repeat, dim=0)
-            cond = cond.repeat_interleave(self.action_repeat, dim=0)
-            flow_batch_size *= self.action_repeat
+        cond, actions = self.repeat_batch(cond, actions)
+        flow_batch_size *= self.action_repeat
 
         x_flow, t_flow, target_t_flow, v_flow = self.sample_flow_targets(actions[:flow_batch_size])
         x_cons, t_cons, target_t_cons, v_cons = self.sample_consistency_targets(

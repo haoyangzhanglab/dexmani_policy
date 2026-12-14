@@ -10,7 +10,7 @@ from dexmani_policy.common.config import (
     validate_control_dt,
 )
 from dexmani_policy.common.pytorch_util import set_seed
-from dexmani_policy.env_runner.sim_runner import EpisodeRunner
+from dexmani_policy.env_runner.base import EpisodeRunner
 from dexmani_policy.evaluation.artifact import DEXJOCO_RNG_NAMES
 
 
@@ -35,6 +35,7 @@ def blend_action_overlap(previous: np.ndarray, current: np.ndarray) -> None:
 
 class DexJoCoRunner(EpisodeRunner):
     simulator = "dexjoco"
+    supported_action_keys = ("action_rotvec",)
 
     def __init__(self, policy, *, env_rebuild_interval=0, blend_actions=False, **kwargs):
         super().__init__(policy, **kwargs)

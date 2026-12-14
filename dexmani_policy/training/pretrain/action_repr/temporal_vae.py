@@ -24,9 +24,9 @@ def vae_batches(dataset: DemonstrationDataset, obs_keys, device):
 
 
 class ActionWindowDataset(DemonstrationDataset):
-    def __getitems__(self, indices):
+    def get_batch(self, indices):
         batch, _, _ = self.sampler.sample_batch(indices)
-        return [{"action": action} for action in torch.from_numpy(batch[self.action_key])]
+        return {"action": torch.from_numpy(batch[self.action_key])}
 
 
 class CoLAPretrain(Policy):

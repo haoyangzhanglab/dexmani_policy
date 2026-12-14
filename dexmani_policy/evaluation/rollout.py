@@ -1,4 +1,3 @@
-import os
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -11,8 +10,6 @@ from hydra.utils import get_class
 from dexmani_policy.common.config import positive_int
 from dexmani_policy.common.io_util import write_json
 from dexmani_policy.deployment import restore_policy
-from dexmani_policy.env_runner.dexjoco_runner import DexJoCoRunner
-from dexmani_policy.env_runner.sim_runner import SimRunner
 from dexmani_policy.evaluation.metrics import summarize_episodes, summarize_seed_results
 from dexmani_policy.evaluation.seeds import (
     DEFAULT_EPISODES_PER_SEED,
@@ -52,8 +49,6 @@ def evaluate_policy(
     checkpoint = Path(policy.info.checkpoint_path)
     options = dict(cfg["env_runner"], action_steps=action_steps, blend_actions=blend_actions)
     runner_class = get_class(options.pop("_target_"))
-    if not issubclass(runner_class, (SimRunner, DexJoCoRunner)):
-        raise TypeError(f"Unsupported simulator runner: {runner_class.__name__}")
     if env_rebuild_interval is not None:
         options["env_rebuild_interval"] = env_rebuild_interval
     if skip_intermediate_observations is not None:
@@ -69,9 +64,7 @@ def evaluate_policy(
         "deterministic_cudnn": deterministic_cudnn,
         "env_kwargs": runner.env_kwargs,
     }
-    if isinstance(runner, SimRunner):
-        if runner.env_kwargs["render_mode"] == "human" and not os.environ.get("DISPLAY"):
-            raise RuntimeError("Viewer requires an X11/XWayland DISPLAY")
+    if runner.simulator == "dexmani_sim":
         protocol["env_rebuild_interval"] = runner.env_rebuild_interval
     else:
         protocol["train_group"] = cfg["train_group"]

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import logging
 from pathlib import Path
 
 import numpy as np
@@ -11,9 +10,9 @@ import torch
 from torch import Tensor
 
 from dexmani_policy.agents.action_repr.vqvae import HandVQVAE
+from dexmani_policy.common.checkpoint import load_checkpoint
 from dexmani_policy.common.io_util import atomic_path
-
-logger = logging.getLogger(__name__)
+from dexmani_policy.datasets.split import check_pretraining_sources
 
 DQ_RISE_EXPORT = "equal_weight_pc1_radians"
 XHAND_EXPORT = "xhand_learned_rvq_pc1"
@@ -25,33 +24,16 @@ def validate_codebook_export(name: str) -> str:
     return name
 
 
-def load_codebook(
-    path: str | Path, *, hand_dim: int, task_name: str, train_sources, val_sources,
-) -> tuple[Tensor, Tensor, Tensor]:
+def load_codebook(path: str | Path, *, hand_dim: int, dataset) -> tuple[Tensor, Tensor, Tensor]:
     with np.load(Path(path).expanduser(), allow_pickle=False) as data:
         export = validate_codebook_export(data["codebook_export"].item())
         poses = torch.from_numpy(data["hand_prototypes"])
         scale = torch.from_numpy(data["hand_normalizer_scale"])
         offset = torch.from_numpy(data["hand_normalizer_offset"])
-        prior_task = data["task_name"].item()
-        if prior_task != task_name:
-            logger.warning("Using %s VQ codebook for policy task %s", prior_task, task_name)
-        else:
-            fit_sources = set(data["train_episode_ids"].tolist())
-            validation_sources = set(data["val_episode_ids"].tolist())
-            # Only XHand uses validation MAE to choose the exported table.
-            used = fit_sources | validation_sources if export == XHAND_EXPORT else fit_sources
-            held_out = used & val_sources
-            if held_out:
-                raise ValueError(f"VQ fitting or table-selection split overlaps {len(held_out)} held-out policy sources")
-            extra_fit = fit_sources - train_sources
-            extra_val = validation_sources - (train_sources | val_sources)
-            if extra_fit or extra_val:
-                logger.warning(
-                    "VQ training used %d sources outside policy training, "
-                    "VQ validation used %d outside policy training/validation",
-                    len(extra_fit), len(extra_val),
-                )
+        used = set(data["train_episode_ids"].tolist())
+        if export == XHAND_EXPORT:  # Validation MAE selects the exported table.
+            used.update(data["val_episode_ids"].tolist())
+        check_pretraining_sources(dataset, "VQ codebook", data["task_name"].item(), used)
     if poses.ndim != 2 or poses.shape[1] != hand_dim or len(poses) == 0:
         raise ValueError(f"Hand codebook requires hand_prototypes shape [K>0,{hand_dim}]")
     if scale.shape != (hand_dim,) or offset.shape != (hand_dim,):
@@ -115,13 +97,13 @@ def export_codebook(checkpoint_path: str | Path, output_path: str | Path, *, ove
     if output.exists() and not overwrite:
         raise FileExistsError(f"Codebook already exists at {output}. Use --overwrite to replace it.")
 
-    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    checkpoint = load_checkpoint(checkpoint_path)
     export = validate_codebook_export(checkpoint["codebook_export"])
     learned = export == XHAND_EXPORT
     # The checkpoint supplies every parameter and EMA buffer for this read-only export.
     with torch.device("meta"):
         model = HandVQVAE(**checkpoint["model_config"])
-    model.load_state_dict(checkpoint["model_state_dict"], strict=True, assign=True)
+    model.load_state_dict(checkpoint["model_state_dict"], assign=True)
     model.float().eval()
     state = checkpoint["normalizer_state_dict"]
     scale, offset = state["fields.hand.scale"], state["fields.hand.offset"]
@@ -137,7 +119,6 @@ def export_codebook(checkpoint_path: str | Path, output_path: str | Path, *, ove
     )
     if learned:
         table["rvq_layer_weights"] = model.quantizer.layer_weights.softmax(0)
-    output.parent.mkdir(parents=True, exist_ok=True)
     with atomic_path(output) as temporary, temporary.open("wb") as file:
         np.savez(file, **table)
     return len(poses)

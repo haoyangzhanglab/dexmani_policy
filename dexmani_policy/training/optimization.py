@@ -1,7 +1,11 @@
 from copy import deepcopy
 
 import torch
+from torch import nn
 from torch.nn.modules.batchnorm import _BatchNorm
+from torch.nn.modules.conv import _ConvNd
+
+from dexmani_policy.common.config import nonnegative_float
 
 
 @torch.no_grad()
@@ -17,6 +21,26 @@ def clip_gradients(parameters, finite_loss, max_grad_norm=0.0, *, step):
     return norm
 
 
+def parameter_groups(module, lr, weight_decay, *, decay_all):
+    """Keep registration order for full decay and name order for split AdamW groups."""
+    parameters = [(name, p) for name, p in module.named_parameters() if p.requires_grad]
+    if decay_all:
+        return [{"params": [p for _, p in parameters], "lr": lr, "weight_decay": weight_decay}]
+
+    modules = dict(module.named_modules())
+    decay, no_decay = [], []
+    for name, param in sorted(parameters):
+        owner, _, field = name.rpartition(".")
+        if field.endswith("weight") and isinstance(modules[owner], (nn.Linear, _ConvNd, nn.MultiheadAttention)):
+            decay.append(param)
+        else:
+            no_decay.append(param)
+    return [
+        {"params": decay, "lr": lr, "weight_decay": weight_decay},
+        {"params": no_decay, "lr": lr, "weight_decay": 0.0},
+    ]
+
+
 def build_optimizer(
     model,
     lr: float,
@@ -27,11 +51,10 @@ def build_optimizer(
     eps: float = 1e-8,
 ) -> torch.optim.AdamW:
     """Check trainable parameter coverage and retain parameter names for resume."""
-    obs_lr = lr if obs_lr is None else obs_lr
-    if obs_lr < 0:
-        raise ValueError("optimizer.obs_lr must be non-negative")
+    obs_lr = lr if obs_lr is None else nonnegative_float(obs_lr, "optimizer.obs_lr")
     obs_weight_decay = obs_weight_decay if obs_weight_decay is not None else weight_decay
-    groups = model.optimizer_groups(lr, obs_lr, weight_decay, obs_weight_decay)
+    groups = parameter_groups(model.action_decoder, lr, weight_decay, decay_all=model.decay_all_decoder_params)
+    groups += parameter_groups(model.obs_encoder, obs_lr, obs_weight_decay, decay_all=model.decay_all_encoder_params)
     groups = [group for group in groups if group["params"]]
     names = {param: name for name, param in model.named_parameters() if param.requires_grad}
     for group in groups:
@@ -54,13 +77,14 @@ class EMA:
         self.cfg = dict(cfg)
         self.model = deepcopy(model).eval().requires_grad_(False)
         # Pair each tensor once, including tied weights. BatchNorm tracks live statistics.
-        averaged, copied = {}, {}
-        for source, target in zip(model.modules(), self.model.modules(), strict=True):
+        averaged: dict[torch.Tensor, torch.Tensor] = {}
+        copied: dict[torch.Tensor, torch.Tensor] = {}
+        for source, target in zip(model.modules(), self.model.modules()):
             batch_norm = isinstance(source, _BatchNorm)
             if batch_norm and source.training:
-                copied.update(zip(source.buffers(recurse=False), target.buffers(recurse=False), strict=True))
+                copied.update(zip(source.buffers(recurse=False), target.buffers(recurse=False)))
             pairs = copied if batch_norm else averaged
-            for param, shadow in zip(source.parameters(recurse=False), target.parameters(recurse=False), strict=True):
+            for param, shadow in zip(source.parameters(recurse=False), target.parameters(recurse=False)):
                 if param.requires_grad:
                     pairs[param] = shadow
 

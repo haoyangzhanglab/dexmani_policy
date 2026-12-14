@@ -1,19 +1,17 @@
 """仿真与真机共用的策略恢复、观测准备及物理动作输出。"""
 
-import math
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from dexmani_policy.common.checkpoint import load_checkpoint
 from dexmani_policy.common.config import (
     POINT_CLOUD_FIELDS,
     InvalidObservationError,
-    validate_observation_shape,
-    validate_point_cloud,
+    nonnegative_float,
+    validate_frame_array,
+    validate_frames,
 )
-from dexmani_policy.common.image_util import preprocess_rgb
 
 __all__ = ["PolicyInfo", "PolicyRuntime", "load_policy"]
 
@@ -44,6 +42,7 @@ def load_policy(path, *, weights=None, inference_steps=None, device="cuda:0", se
 def restore_policy(path, *, weights, inference_steps, device, seed=0):
     """Restore one inference runtime and the experiment settings used for evaluation."""
     from dexmani_policy.agents.policies.base import instantiate_policy
+    from dexmani_policy.common.checkpoint import load_checkpoint
     from dexmani_policy.common.pytorch_util import get_rng_state, set_rng_state
 
     if type(seed) is not int or seed < 0:
@@ -115,8 +114,7 @@ class PolicyRuntime:
         info = self.info
         if type(delay_steps) is not int or delay_steps < 0:
             raise ValueError("delay_steps must be a nonnegative integer")
-        if not math.isfinite(rtc_guidance_cap) or rtc_guidance_cap < 0:
-            raise ValueError("RTC guidance cap must be finite and nonnegative")
+        nonnegative_float(rtc_guidance_cap, "rtc_guidance_cap")
         if not info.supports_rtc and (rtc_prefix is not None or delay_steps or rtc_guidance_cap):
             raise NotImplementedError(f"{type(self.agent).__name__} does not support RTC")
         if rtc_prefix is None:
@@ -189,26 +187,17 @@ def prepare_observations(observation, *, observation_dims, n_obs_steps, rgb_prep
     tensors = {}
     for name, width in observation_dims.items():
         value = np.asarray(observation[name])
-        if value.ndim < 2 or value.dtype.kind not in "uif":
-            raise InvalidObservationError(
-                f"Policy history {name} requires real numeric (T, ...) input, got {value.shape}, {value.dtype}"
-            )
+        validate_frame_array(name, value, width=width)
         if len(value) < n_obs_steps:
             raise InvalidObservationError(f"Policy history {name} requires at least {n_obs_steps} frames")
         value = value[-n_obs_steps:]
-        validate_observation_shape(name, value.shape[1:], width=width)
         if name in POINT_CLOUD_FIELDS:
-            value = contiguous_numpy(value[..., :width], dtype=np.float32)
-            validate_point_cloud(name, value)
-        elif name == "rgb":
-            if value.dtype != np.uint8:
-                raise InvalidObservationError("RGB input requires dtype uint8")
-            value = contiguous_numpy(value)
-        else:
-            value = contiguous_numpy(value, dtype=np.float32)
-            if not np.isfinite(value).all():
-                raise InvalidObservationError(f"Nonfinite policy observation: {name}")
-        tensors[name] = torch.from_numpy(value)
+            value = value[..., :width]
+        value = contiguous_numpy(value, dtype=np.uint8 if name == "rgb" else np.float32)
+        validate_frames(name, value)
+        tensors[name] = torch.from_numpy(value).unsqueeze(0)
     if "rgb" in tensors:
+        from dexmani_policy.common.image_util import preprocess_rgb
+
         preprocess_rgb(tensors, **rgb_preprocessing)
-    return {name: tensor.unsqueeze(0).to(device) for name, tensor in tensors.items()}
+    return {name: tensor.to(device) for name, tensor in tensors.items()}

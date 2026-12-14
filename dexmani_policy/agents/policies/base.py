@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from typing import Any
-
 import torch
 from hydra.utils import instantiate
 from torch import nn
 
-from dexmani_policy.common.config import positive_int, validate_action_window
+from dexmani_policy.common.config import validate_action_window
 from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
 
@@ -16,8 +14,7 @@ def instantiate_policy(cfg) -> Policy:
     horizon, n_obs_steps = cfg["horizon"], cfg["n_obs_steps"]
     validate_action_window(horizon, n_obs_steps, cfg["n_action_steps"])
     agent = cfg["agent"]
-    action_dim = positive_int(agent["action_dim"], "action_dim")
-    if agent.get("center_rotvec") and action_dim not in (22, 44):
+    if agent.get("center_rotvec") and (cfg["action_key"] != "action_rotvec" or agent["action_dim"] not in (22, 44)):
         raise ValueError("agent.center_rotvec requires a 22- or 44-component action_rotvec")
     if agent.get("decoder", {}).get("clip_sample") and cfg["normalization"]["action"] != "limits":
         raise ValueError(
@@ -31,44 +28,15 @@ def instantiate_policy(cfg) -> Policy:
     return policy
 
 
-def parameter_groups(module: nn.Module, *, lr: float, weight_decay: float) -> list[dict]:
-    """Decay linear, convolution and attention weights; group each trainable parameter once."""
-    decay_types = (
-        nn.Linear,
-        nn.Conv1d,
-        nn.Conv2d,
-        nn.Conv3d,
-        nn.ConvTranspose1d,
-        nn.ConvTranspose2d,
-        nn.ConvTranspose3d,
-        nn.MultiheadAttention,
-    )
-    groups: list[dict[str, Any]] = [
-        {"params": [], "lr": lr, "weight_decay": weight_decay},
-        {"params": [], "lr": lr, "weight_decay": 0.0},
-    ]
-    modules = dict(module.named_modules())
-    parameters = ((name, param) for name, param in module.named_parameters() if param.requires_grad)
-    for name, param in sorted(parameters):
-        owner, _, field = name.rpartition(".")
-        decay = field.endswith("weight") and isinstance(modules[owner], decay_types)
-        groups[0 if decay else 1]["params"].append(param)
-    return groups
-
-
-def module_parameter_group(module: nn.Module, *, lr: float, weight_decay: float) -> dict:
-    return {
-        "params": [p for p in module.parameters() if p.requires_grad],
-        "lr": lr, "weight_decay": weight_decay,
-    }
-
-
 class Policy(nn.Module):
     normalizer: LinearNormalizer
     required_identity_fields: frozenset[str] = frozenset()
     supported_action_keys: tuple[str, ...] = ("action", "action_ee")
     supports_rtc: bool = False
+    mask_action_padding = False
     requires_ema_for_loss: bool = False
+    decay_all_decoder_params = False
+    decay_all_encoder_params = False
 
     def __init__(
         self,
@@ -89,9 +57,9 @@ class Policy(nn.Module):
 
     def load_weights(self, state_dict: dict, device: str | torch.device) -> None:
         """Assign checkpoint parameters before constructing the optimizer."""
-        self.load_state_dict(state_dict, strict=True, assign=True)
-        self.to(device=device, dtype=torch.float32)
+        self.load_state_dict(state_dict, assign=True)
         self.normalizer.validate()
+        self.to(device=device, dtype=torch.float32)
 
     def load_for_inference(self, state_dict: dict, device: str | torch.device) -> None:
         self.load_weights(state_dict, device)
@@ -131,10 +99,10 @@ class Policy(nn.Module):
         """Denominator for combining microbatch means into one optimizer update."""
         return batch["action"].shape[0]
 
-    def forward(self, batch: dict, *, log_metrics: bool = True, **loss_kwargs) -> tuple[torch.Tensor, dict]:
+    def forward(self, batch: dict, *, log_metrics: bool = True) -> tuple[torch.Tensor, dict]:
         condition = self.encode_obs(batch["obs"])
         target = self.encode_actions(batch["action"])
-        return self.action_decoder.compute_loss(condition, target, log_metrics=log_metrics, **loss_kwargs)
+        return self.action_decoder.compute_loss(condition, target, log_metrics=log_metrics)
 
     @torch.no_grad()
     def predict_action(
@@ -160,12 +128,5 @@ class Policy(nn.Module):
         actions = self.decode_actions(prediction)
         return actions[:, self.action_start_index:]
 
-    def compile_backbone(self, **compile_kwargs: Any) -> None:
+    def compile_backbone(self, **compile_kwargs) -> None:
         self.action_decoder.model.compile(**compile_kwargs)
-
-    def optimizer_groups(
-        self, lr: float, obs_lr: float, weight_decay: float, obs_weight_decay: float
-    ) -> list[dict]:
-        return parameter_groups(
-            self.action_decoder, lr=lr, weight_decay=weight_decay
-        ) + parameter_groups(self.obs_encoder, lr=obs_lr, weight_decay=obs_weight_decay)

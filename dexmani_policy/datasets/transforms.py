@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from functools import partial
 
 import numpy as np
@@ -75,13 +76,14 @@ def build_augmentors(config, frame_shapes):
     """Bind in-place transforms once, in the order used to draw their random numbers."""
     pc = config.get("pc") or {}
     state = config.get("state") or {}
-    augmentors = []
-    for field, transform, options in (
+    operations: list[tuple[str, Callable, dict | None]] = [
         ("point_cloud", jitter_xyz, pc.get("coord_noise")),
         ("point_cloud", jitter_point_colors, pc.get("color")),
         ("point_cloud", drop_points, pc.get("dropout")),
         ("joint_state", add_noise, state.get("noise")),
-    ):
+    ]
+    augmentors = []
+    for field, transform, options in operations:
         if not options or field not in frame_shapes:
             continue
         kwargs = dict(options)

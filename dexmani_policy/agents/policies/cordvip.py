@@ -3,10 +3,7 @@ from __future__ import annotations
 import torch
 from torch import nn
 
-from dexmani_policy.agents.obs_encoder.interaction.correspondence import (
-    ContactCoordinationEncoder,
-)
-from dexmani_policy.agents.policies.base import module_parameter_group
+from dexmani_policy.agents.obs_encoder.cordvip import ContactCoordinationEncoder
 from dexmani_policy.agents.policies.dp import DP
 
 
@@ -28,6 +25,8 @@ class CordViPEncoder(nn.Module):
 class CordViP(DP):
     encoder_class = CordViPEncoder
     supported_action_keys = ("action",)
+    decay_all_encoder_params = True
+    decay_all_decoder_params = True
 
     def __init__(
         self, horizon: int, n_obs_steps: int, action_dim: int,
@@ -39,9 +38,3 @@ class CordViP(DP):
         super().__init__(
             horizon, n_obs_steps, action_dim, encoder={}, backbone=backbone, decoder=decoder,
         )
-
-    def optimizer_groups(self, lr, obs_lr, weight_decay, obs_weight_decay):
-        return [
-            module_parameter_group(self.action_decoder, lr=lr, weight_decay=weight_decay),
-            module_parameter_group(self.obs_encoder, lr=obs_lr, weight_decay=obs_weight_decay),
-        ]

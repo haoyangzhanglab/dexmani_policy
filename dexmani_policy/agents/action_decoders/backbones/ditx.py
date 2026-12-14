@@ -12,7 +12,6 @@ from .modules import (
     FlowTimestepEmbedding,
     TimestepMLP,
     add_temporal_embedding,
-    batch_timesteps,
     initialize_linear,
     modulate,
 )
@@ -22,7 +21,9 @@ def grouped_cross_attention(query, context_kv, q_norm):
     """Attend all R action sequences of an observation to one set of keys and values."""
     k, v = context_kv
     batch, heads, _, head_dim = k.shape
-    q = query.reshape(batch, -1, heads, head_dim).transpose(1, 2)
+    # Split the batch before joining repeats and tokens so windows never cross samples.
+    q = query.unflatten(0, (batch, -1)).flatten(1, 2)
+    q = q.unflatten(-1, (heads, head_dim)).transpose(1, 2)
     update = F.scaled_dot_product_attention(q_norm(q), k, v)
     return update.transpose(1, 2).reshape_as(query)
 
@@ -112,6 +113,18 @@ class DiTXBackbone(nn.Module):
         if self.action_io is None:
             self.final_layer = DiTXOutput(hidden_dim, self.action_shape[1])
 
+    def initialize_io(self, *time_embedders):
+        if self.action_io is None:
+            nn.init.normal_(self.input_embedder.weight, std=WEIGHT_INIT_STD)
+            nn.init.normal_(self.input_pos_embed, std=WEIGHT_INIT_STD)
+            nn.init.zeros_(self.final_layer.ffn_final.fc2.weight)
+        nn.init.normal_(self.context_embedder.weight, std=WEIGHT_INIT_STD)
+        nn.init.zeros_(self.context_frame_pos_embed)
+        for embedder in time_embedders:
+            for layer in embedder.net:
+                if isinstance(layer, nn.Linear):
+                    nn.init.normal_(layer.weight, std=WEIGHT_INIT_STD)
+
     def embed_context(self, context):
         tokens = self.context_embedder(context)
         return add_temporal_embedding(tokens, self.context_frame_pos_embed.to(tokens.dtype))
@@ -138,10 +151,8 @@ class DiTX(DiTXBackbone):
             timestep_embed_dim, hidden_dim, embedding=FlowTimestepEmbedding(timestep_embed_dim),
         )
         self.build_blocks(hidden_dim, **block_config)
-        self.initialize_weights()
 
-    def initialize_weights(self) -> None:
-        # Action I/O owns its initialization, including the zero velocity head.
+        # FactorizedActionIO initializes its own arm and hand heads.
         for module in self.children():
             if module is not self.action_io:
                 module.apply(initialize_linear)
@@ -149,24 +160,12 @@ class DiTX(DiTXBackbone):
             nn.init.xavier_uniform_(block.self_attn.in_proj_weight)
             nn.init.zeros_(block.self_attn.in_proj_bias)
         nn.init.zeros_(self.adaln_modulation.projection.weight)
-
-        if self.action_io is None:
-            nn.init.normal_(self.input_embedder.weight, std=WEIGHT_INIT_STD)
-            nn.init.normal_(self.input_pos_embed, std=WEIGHT_INIT_STD)
-        nn.init.normal_(self.context_embedder.weight, std=WEIGHT_INIT_STD)
-        nn.init.zeros_(self.context_frame_pos_embed)
-        for layer in self.timestep_embedder.net:
-            if isinstance(layer, nn.Linear):
-                nn.init.normal_(layer.weight, std=WEIGHT_INIT_STD)
-        if self.action_io is None:
-            nn.init.zeros_(self.final_layer.ffn_final.fc2.weight)
+        self.initialize_io(self.timestep_embedder)
 
     def forward(
-        self, x: torch.Tensor, timestep, context: torch.Tensor, *, context_kv=None, action_repeat=1,
+        self, x: torch.Tensor, timestep, context: torch.Tensor, *, context_kv=None,
     ) -> torch.Tensor:
-        if context.shape[0] * action_repeat != x.shape[0]:
-            raise ValueError("action batch size must equal context batch size times action_repeat")
-        time = self.timestep_embedder(batch_timesteps(timestep, x, dtype=torch.float32))
+        time = self.timestep_embedder(timestep)
         modulations = self.adaln_modulation(time)
         if self.action_io is None:
             x = self.input_embedder(x)
@@ -189,39 +188,24 @@ class ConsistencyDiTX(DiTXBackbone):
         self.target_t_embedder = TimestepMLP(target_t_embed_dim, hidden_dim)
         self.timestep_and_target_t_fusion = nn.Linear(hidden_dim * 2, hidden_dim)
         self.build_blocks(hidden_dim, **block_config)
-        self.initialize_weights()
 
-    def initialize_weights(self):
+        # Preserve ManiFlow's initialization order for seeded experiments.
         for block in self.ditx_blocks:
             nn.init.xavier_uniform_(block.self_attn.in_proj_weight)
             nn.init.zeros_(block.self_attn.in_proj_bias)
             nn.init.xavier_uniform_(block.self_attn.out_proj.weight)
 
         self.apply(initialize_linear)
-
         nn.init.zeros_(self.adaln_modulation.projection.weight)
-
-        nn.init.normal_(self.input_embedder.weight, std=WEIGHT_INIT_STD)
-        nn.init.normal_(self.input_pos_embed, std=WEIGHT_INIT_STD)
-
-        nn.init.normal_(self.context_embedder.weight, std=WEIGHT_INIT_STD)
-        nn.init.zeros_(self.context_frame_pos_embed)
-
-        for encoder in (self.timestep_embedder, self.target_t_embedder):
-            for layer in encoder.net:
-                if isinstance(layer, nn.Linear):
-                    nn.init.normal_(layer.weight, std=WEIGHT_INIT_STD)
-
+        self.initialize_io(self.timestep_embedder, self.target_t_embedder)
         nn.init.normal_(self.timestep_and_target_t_fusion.weight, std=WEIGHT_INIT_STD)
-
-        nn.init.zeros_(self.final_layer.ffn_final.fc2.weight)
 
     def forward(self, x, timestep, target_t, context, *, context_kv=None):
         x = self.input_embedder(x)
         x = x + self.input_pos_embed.to(dtype=x.dtype)
 
-        time = self.timestep_embedder(batch_timesteps(timestep, x))
-        target = self.target_t_embedder(batch_timesteps(target_t, x))
+        time = self.timestep_embedder(timestep)
+        target = self.target_t_embedder(target_t)
         condition = self.timestep_and_target_t_fusion(torch.cat((time, target), dim=-1))
         modulations = self.adaln_modulation(condition)
         x = self.forward_blocks(x, modulations, context, context_kv)

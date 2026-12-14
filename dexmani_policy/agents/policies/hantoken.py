@@ -37,6 +37,7 @@ class HanTokenObservationEncoder(RGBPointObservationEncoder):
 class HanToken(Policy):
     required_identity_fields = CALIBRATED_POINT_CLOUD_FIELDS
     supported_action_keys = ("action_rotvec",)
+    mask_action_padding = True
 
     def __init__(
         self, horizon: int, n_obs_steps: int, action_dim: int,
