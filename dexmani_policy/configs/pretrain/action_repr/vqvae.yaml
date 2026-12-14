@@ -2,13 +2,17 @@
 task_name: pick_apple_messy
 zarr_path: robot_data/dexmani_sim/${task_name}.zarr
 action_key: action
+codebook_export: equal_weight_pc1_radians
 
 dataset:
   seed: 42
   val_episodes: 0  # 末轮导出码本。
   max_train_episodes: null
 
-vq_vae:
+dataloader:
+  batch_size: 256
+
+model:
   latent_dim: 256
   hidden_dim: 512
   num_groups: 2  # 码本总大小为 codebook_size ** num_groups。
@@ -20,19 +24,20 @@ vq_vae:
   # 关节顺序：拇指×3、食指×3、中指×2、无名指×2、小指×2。
   loss_weight: [1.0, 1.0, 1.0,  1.0, 1.0, 1.0,  1.0, 1.0,  0.5, 0.5,  0.5, 0.5]
 
-  num_epochs: 1500
-  batch_size: 256
-  codebook_export: equal_weight_pc1_radians
+optimizer:
   lr: 3.0e-4
   betas: [0.95, 0.999]
   weight_decay: 1.0e-6
-  enc_loss_weight: 3.0  # L1 重建损失权重。
-  vq_loss_weight: 5.0  # commitment loss 权重。
-  max_grad_norm: 0.0
-  warmup_steps: 150
-  save_epochs: 100
+
+training:
   seed: 233
   device: cuda
+  num_epochs: 1500
+  save_every_epochs: 100
+  lr_warmup_steps: 150
+  max_grad_norm: 0.0
+  enc_loss_weight: 3.0  # L1 重建损失权重。
+  vq_loss_weight: 5.0  # commitment loss 权重。
 
 workspace:
-  output_dir: experiments/pretrain/vqvae/${task_name}/${now:%Y-%m-%d_%H-%M-%S}_seed${vq_vae.seed}
+  output_dir: experiments/pretrain/vqvae/${task_name}/${now:%Y-%m-%d_%H-%M-%S}_seed${training.seed}

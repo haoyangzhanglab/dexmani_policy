@@ -1,6 +1,4 @@
-"""Export and load PC1-ordered hand poses for DQ-RISE."""
-
-from __future__ import annotations
+"""Export PC1-ordered hand poses for DQ-RISE."""
 
 import argparse
 from pathlib import Path
@@ -9,41 +7,9 @@ import numpy as np
 import torch
 from torch import Tensor
 
+from dexmani_policy.agents.action_repr.codebook import LEARNED_RVQ_WEIGHTS
 from dexmani_policy.agents.action_repr.vqvae import HandVQVAE
-from dexmani_policy.common.checkpoint import load_checkpoint
-from dexmani_policy.common.io_util import atomic_path
-from dexmani_policy.datasets.split import check_pretraining_sources
-
-DQ_RISE_EXPORT = "equal_weight_pc1_radians"
-XHAND_EXPORT = "xhand_learned_rvq_pc1"
-
-
-def validate_codebook_export(name: str) -> str:
-    if name not in (DQ_RISE_EXPORT, XHAND_EXPORT):
-        raise ValueError(f"Unsupported DQ-RISE codebook export {name!r}")
-    return name
-
-
-def load_codebook(path: str | Path, *, hand_dim: int, dataset) -> tuple[Tensor, Tensor, Tensor]:
-    with np.load(Path(path).expanduser(), allow_pickle=False) as data:
-        export = validate_codebook_export(data["codebook_export"].item())
-        poses = torch.from_numpy(data["hand_prototypes"])
-        scale = torch.from_numpy(data["hand_normalizer_scale"])
-        offset = torch.from_numpy(data["hand_normalizer_offset"])
-        used = set(data["train_episode_ids"].tolist())
-        if export == XHAND_EXPORT:  # Validation MAE selects the exported table.
-            used.update(data["val_episode_ids"].tolist())
-        check_pretraining_sources(dataset, "VQ codebook", data["task_name"].item(), used)
-    if poses.ndim != 2 or poses.shape[1] != hand_dim or len(poses) == 0:
-        raise ValueError(f"Hand codebook requires hand_prototypes shape [K>0,{hand_dim}]")
-    if scale.shape != (hand_dim,) or offset.shape != (hand_dim,):
-        raise ValueError(f"Hand normalizer requires {hand_dim} scales and offsets")
-    if any(value.is_complex() or value.dtype == torch.bool for value in (poses, scale, offset)):
-        raise ValueError("Hand codebook requires real numeric values")
-    poses, scale, offset = poses.float(), scale.float(), offset.float()
-    if not all(torch.isfinite(value).all() for value in (poses, scale, offset)) or (scale == 0).any():
-        raise ValueError("Hand poses and affine parameters must be finite with nonzero joint scales")
-    return poses, scale, offset
+from dexmani_policy.common.io import atomic_path, load_checkpoint
 
 
 @torch.no_grad()
@@ -52,7 +18,7 @@ def build_hand_prototypes(
 ) -> Tensor:
     """Directly decode all RVQ combinations in the VQ training coordinates."""
     device = hand_bounds.device
-    embeddings = model.codebooks.to(device)
+    embeddings = torch.stack([layer.embed for layer in model.quantizer.layers]).to(device)
     num_groups, codebook_size, _ = embeddings.shape
     codes = torch.arange(codebook_size, device=device)
     indices = torch.cartesian_prod(*([codes] * num_groups)).reshape(-1, num_groups)
@@ -98,8 +64,8 @@ def export_codebook(checkpoint_path: str | Path, output_path: str | Path, *, ove
         raise FileExistsError(f"Codebook already exists at {output}. Use --overwrite to replace it.")
 
     checkpoint = load_checkpoint(checkpoint_path)
-    export = validate_codebook_export(checkpoint["codebook_export"])
-    learned = export == XHAND_EXPORT
+    export = checkpoint["codebook_export"]
+    learned = LEARNED_RVQ_WEIGHTS[export]
     # The checkpoint supplies every parameter and EMA buffer for this read-only export.
     with torch.device("meta"):
         model = HandVQVAE(**checkpoint["model_config"])

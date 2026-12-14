@@ -1,142 +1,119 @@
-from math import prod
+"""Open demonstration windows and bind one experiment to the observed training split."""
+
 from pathlib import Path
 
-import hydra
 import numpy as np
 import torch
-from omegaconf import open_dict
-from torch.utils.data import DataLoader
+from hydra.utils import get_class, instantiate
 
-from dexmani_policy.common.config import (
-    FIXED_OBSERVATION_SHAPES,
-    dexjoco_observation_processing,
-    positive_float,
-    validate_control_dt,
-)
-from dexmani_policy.common.normalizer import LinearNormalizer, fit_limits, fit_mean_std
-from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
-from dexmani_policy.datasets.sampler import EpochBatchSampler
-from dexmani_policy.datasets.split import format_split_summary
+from dexmani_policy.common.actions import validate_control_dt
+from dexmani_policy.common.observations import dexjoco_observation_processing
+from dexmani_policy.common.validation import positive_float, positive_int
+from dexmani_policy.datasets.loader import WindowLoader
+from dexmani_policy.training.config import prepare_run
 
 
-def record_dataset_path(cfg, store):
-    if store.attrs["task_name"] != cfg.task_name:
-        raise ValueError(f"Dataset task mismatch: dataset={store.attrs['task_name']}, config={cfg.task_name}")
-    cfg.zarr_path = store.path
+def action_component(target, key):
+    component = get_class(target)
+    if key not in component.supported_action_keys:
+        raise ValueError(f"{component.__name__} does not support action_key={key!r}")
+    return component
 
 
-def fit_normalizer(dataset, normalizer: LinearNormalizer, modes, *, inherited=None, center_rotvec=False):
-    """Keep pretrained coordinates and fit all remaining fields on training frames."""
-    inherited = inherited or {}
-    for key, field in normalizer.fields.items():
-        if key in inherited:
-            field.load_state_dict(inherited[key])
-            continue
-        source = dataset.action_key if key == "action" else key
-        if source in dataset.sampler.vectors:
-            chunks = (dataset.sampler.vectors[source],)
-        else:
-            chunks = dataset.episode_store.iter_chunks(source, dataset.train_mask)
-        # Preserve structured fields (e.g. five fingertips), pool cloud points across frames.
-        values = (torch.as_tensor(chunk).reshape(-1, *field.scale.shape) for chunk in chunks)
-        fit = fit_limits if modes[key] == "limits" else fit_mean_std
-        scale, offset = fit(map(rebase_eef_rotvec, values) if key == "action" and center_rotvec else values)
-        field.scale.copy_(scale)
-        field.offset.copy_(offset)
-        if source == "action_ee":
-            # The 6D rotation is already expressed in a fixed coordinate system.
-            field.scale[3:9] = 1
-            field.offset[3:9] = 0
-    normalizer.validate()
+def build_dataset(cfg):
+    """Inspect the training data without resolving run paths or loading evaluation code."""
+    options = cfg["dataset"]
+    if "agent" not in cfg:
+        return instantiate(options, zarr_path=cfg["zarr_path"], _convert_="all")
 
-
-def build_dataset(cfg, *, resume=False):
-    policy = hydra.utils.get_class(cfg.agent._target_)
-    runner = hydra.utils.get_class(cfg.env_runner._target_)
-    for component in (policy, runner):
-        if cfg.action_key not in component.supported_action_keys:
-            raise ValueError(
-                f"{component.__name__} does not support action_key={cfg.action_key!r}. "
-                f"Supported keys: {', '.join(component.supported_action_keys)}"
-            )
-    encoder = cfg.agent.get("encoder", {})
+    agent = cfg["agent"]
+    policy = action_component(agent["_target_"], cfg["action_key"])
+    encoder = agent.get("encoder", {})
+    modalities = options["sensor_modalities"]
     if encoder.get("use_tactile") is False:
-        cfg.dataset.sensor_modalities = [
-            key for key in cfg.dataset.sensor_modalities if key != "finger_tactile_force"
-        ]
-    dataset = hydra.utils.instantiate(
-        cfg.dataset, zarr_path=cfg.zarr_path, action_key=cfg.action_key, horizon=cfg.horizon,
-        obs_horizon=cfg.n_obs_steps, n_action_steps=cfg.n_action_steps,
-        mask_action_padding=policy.mask_action_padding,
-        pc_dim=encoder.get("pc_dim", cfg.dataset.get("pc_dim")), _convert_="all",
+        modalities = [key for key in modalities if key != "finger_tactile_force"]
+    dataset = instantiate(
+        options, zarr_path=cfg["zarr_path"], action_key=cfg["action_key"], horizon=cfg["horizon"],
+        obs_horizon=cfg["n_obs_steps"], n_action_steps=cfg["n_action_steps"],
+        sensor_modalities=modalities, mask_action_padding=policy.mask_action_padding,
+        pc_dim=encoder.get("pc_dim", options.get("pc_dim")), _convert_="all",
     )
-    buffer = dataset.episode_store
     action_space = "eef_rotvec" if dataset.action_key == "action_rotvec" else "joint"
-    if buffer.attrs["action_space"] != action_space:
+    if dataset.episode_store.attrs["action_space"] != action_space:
         raise ValueError(f"Dataset action_space must be {action_space} for {dataset.action_key}")
-    dt = positive_float(buffer.attrs["dt"], "dataset dt")
-    dims = {
-        key: prod(shape) if key in FIXED_OBSERVATION_SHAPES else shape[-1]
-        for key, shape in buffer.frame_shapes.items()
-    }
-    dims["action"] = dims.pop(dataset.action_key)
-    record_dataset(cfg, dataset, resume=resume, normalization_dims=dims)
-    if resume:
-        validate_control_dt(dt, cfg.control_dt_s)
-        return dataset
-
-    widths = [(cfg.agent, "action_dim", "action")]
-    if "state_dim" in encoder:
-        widths.append((encoder, "state_dim", encoder.state_key))
-    for component, setting, field in widths:
-        if component[setting] is not None and component[setting] != dims[field]:
-            raise ValueError(f"{setting}={component[setting]} does not match dataset {field} width {dims[field]}")
-        component[setting] = dims[field]
-    with open_dict(cfg):
-        cfg.control_dt_s = dt
     return dataset
 
 
-def record_dataset(cfg, dataset, *, resume, **metadata):
+def dataset_metadata(dataset):
+    """Describe the actual training windows independently of the requested split."""
     store = dataset.episode_store
-    record_dataset_path(cfg, store)
-    split = format_split_summary(store, dataset.train_mask, dataset.val_mask)
-    print(f"[Dataset] {Path(store.path).name}: {split}, windows={len(dataset):,}, fields={', '.join(store.data)}")
+    attrs = store.attrs
     episodes = [
         [store.episode_ids[i], int(store.episode_starts[i]), int(store.episode_ends[i])]
-        for i in np.flatnonzero(dataset.train_mask)
+        for i in np.flatnonzero(dataset.episode_mask)
     ]
-    metadata["training_windows"] = {"episodes": episodes, "num_windows": len(dataset)}
-    attrs = store.attrs
-    if cfg.get("action_key") == "action_rotvec":
+    metadata: dict = {"training_windows": {"episodes": episodes, "num_windows": len(dataset)}}
+    if dataset.action_key is None:
+        metadata["training_data"] = dataset.sources
+    else:
+        metadata["control_dt_s"] = positive_float(attrs["dt"], "dataset dt")
+        metadata["normalization_dims"] = dataset.normalization_dims
+
+    if dataset.action_key == "action_rotvec":
         if attrs["observation_timing"] != "before_action":
             raise ValueError("DexJoCo requires observations recorded before the corresponding action")
-        metadata["data_processing"] = dexjoco_observation_processing(attrs["data_processing"], dataset.sensor_modalities)
+        metadata["data_processing"] = dexjoco_observation_processing(
+            attrs["data_processing"], dataset.sensor_modalities,
+        )
         metadata["train_group"] = "rand_full" if attrs["randomize"] else "rand_obj"
     else:
         processing = attrs.get("data_processing") or {}
         metadata["data_processing"] = {key: processing[key] for key in store.data if key in processing} or None
+    return metadata
+
+
+def prepare_training(cfg, *extra_files, resume=False):
+    """Resolve run settings, then infer model dimensions and step counts from training data."""
+    cfg = prepare_run(cfg, *extra_files, resume=resume)
+    training = cfg["training"]
+    torch.backends.cudnn.deterministic = False
+    torch.backends.cudnn.benchmark = training.get("cudnn_benchmark", True)
+    if "agent" in cfg:
+        action_component(cfg["env_runner"]["_target_"], cfg["action_key"])
+    dataset = build_dataset(cfg)
+    store = dataset.episode_store
+    store.check_task(cfg["task_name"])
+    cfg["zarr_path"] = store.path
+    print(
+        f"[Dataset] {Path(store.path).name}: train sources={len(dataset.sources['train_episode_ids'])}, "
+        f"val sources={len(dataset.sources['val_episode_ids'])}, windows={len(dataset):,}, "
+        f"fields={', '.join(store.data)}"
+    )
+
+    metadata = dataset_metadata(dataset)
     if resume:
         for key, value in metadata.items():
-            if cfg[key] != value:
+            if key == "control_dt_s":
+                validate_control_dt(value, cfg[key])
+            elif cfg[key] != value:
                 raise ValueError(f"Training dataset changed on resume: {key}")
     else:
-        with open_dict(cfg):
-            cfg.update(metadata)
+        cfg.update(metadata)
 
+    if "agent" in cfg:
+        cfg["dataset"]["sensor_modalities"] = dataset.sensor_modalities
+        agent = cfg["agent"]
+        agent["action_dim"] = dataset.width("action", agent["action_dim"])
+        encoder = agent.get("encoder", {})
+        if "state_dim" in encoder:
+            encoder["state_dim"] = dataset.width(encoder["state_key"], encoder["state_dim"])
 
-def build_train_loader(cfg, dataset):
-    options = dict(cfg.dataloader)
-    if options["num_workers"] == 0:
-        options["persistent_workers"] = False
-        options.pop("prefetch_factor", None)
-    batches = EpochBatchSampler(
-        dataset, seed=cfg.training.seed, batch_size=options.pop("batch_size"),
-        shuffle=options.pop("shuffle"), drop_last=options.pop("drop_last", False),
+    loop = training["loop"]
+    loader = WindowLoader(
+        dataset, seed=training["seed"], accumulation=loop["gradient_accumulation_steps"], **cfg["dataloader"],
     )
-    # Creating an iterator draws a worker base seed, even with num_workers=0.
-    generator = torch.Generator().manual_seed(cfg.training.seed)
-    loader = DataLoader(dataset, batch_size=None, sampler=batches, generator=generator, **options)
-    if not len(loader):
-        raise ValueError("Empty training split after batching. Check batch_size and drop_last.")
-    return loader
+    steps = loop["total_train_steps"]
+    if steps is None:
+        steps = training["num_epochs"] * loader.updates_per_epoch
+    loop["total_train_steps"] = positive_int(steps, "total_train_steps")
+    return cfg, loader

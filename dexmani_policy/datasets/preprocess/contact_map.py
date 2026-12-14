@@ -10,7 +10,6 @@ from pathlib import Path
 import numpy as np
 import zarr
 
-from dexmani_policy.common.config import positive_int
 from dexmani_policy.datasets.episode_store import EpisodeStore
 
 CHUNK_ROWS = 16
@@ -58,7 +57,6 @@ def batched_contact_maps(object_points, object_normals, hand_points, device):
 def generate(zarr_path, output=None, num_workers=1, *, device="cpu"):
     import torch
 
-    positive_int(num_workers, "num_workers")
     source = Path(zarr_path).expanduser().absolute()
     output = source.parent / "cordvip" / source.name if output is None else Path(output).expanduser()
     if output.exists():
@@ -66,37 +64,34 @@ def generate(zarr_path, output=None, num_workers=1, *, device="cpu"):
     fields = ("hand_pointcloud", "object_pointcloud", "joint_state")
     buffer = EpisodeStore(source, keys=fields, pc_dim=3)
     rows = int(buffer.episode_ends[-1])
-    point_count = buffer["object_pointcloud"].shape[1]
+    shapes = {**buffer.frame_shapes, "contact_map": (buffer["object_pointcloud"].shape[1],)}
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".contact-", dir=output.parent) as directory:
         temporary = Path(directory) / "data.zarr"
-        group = zarr.open_group(zarr.DirectoryStore(temporary), mode="w")
+        group = zarr.open_group(temporary, mode="w")
         group.attrs.update(buffer.attrs)
         zarr.copy(buffer.meta, group)
         data = group.create_group("data")
-        outputs = {}
-        for key, shape in buffer.frame_shapes.items():
-            outputs[key] = data.create_dataset(
-                key, shape=(rows, *shape), chunks=(CHUNK_ROWS, *shape), dtype="float32",
-            )
-        labels = data.create_dataset(
-            "contact_map", shape=(rows, point_count),
-            chunks=(CHUNK_ROWS, point_count), dtype="float32",
-        )
+        outputs = {
+            key: data.create_dataset(key, shape=(rows, *shape), chunks=(CHUNK_ROWS, *shape), dtype="float32")
+            for key, shape in shapes.items()
+        }
         # Open3D's OpenMP runtime cannot safely be inherited by forked workers.
-        pool = ProcessPoolExecutor(
+        pool = None if num_workers == 1 else ProcessPoolExecutor(
             max_workers=num_workers, mp_context=get_context("spawn"),
             initializer=torch.set_num_threads, initargs=(1,),
-        ) if num_workers > 1 else None
+        )
         with pool or nullcontext():
             for start in range(0, rows, CHUNK_ROWS):
                 stop = min(start + CHUNK_ROWS, rows)
                 batch = {key: buffer.read_chunk(key, start, stop) for key in fields}
+                objects = batch["object_pointcloud"]
+                normals = pool.map(estimate_normals, objects) if pool else map(estimate_normals, objects)
+                batch["contact_map"] = batched_contact_maps(
+                    objects, np.stack(list(normals)), batch["hand_pointcloud"], device,
+                )
                 for key, values in batch.items():
                     outputs[key][start:stop] = values
-                objects, hand = batch["object_pointcloud"], batch["hand_pointcloud"]
-                normals = pool.map(estimate_normals, objects) if pool else map(estimate_normals, objects)
-                labels[start:stop] = batched_contact_maps(objects, np.stack(list(normals)), hand, device)
                 print(f"Contact rows {stop}/{rows}", flush=True)
         temporary.rename(output)
     print(f"Saved {output}")

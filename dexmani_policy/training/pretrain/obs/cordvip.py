@@ -4,25 +4,17 @@ import argparse
 from math import inf
 from pathlib import Path
 
-import hydra
 import torch
-from omegaconf import DictConfig
 from torch import nn
 from torch.nn import functional as F
-from torch.utils.data import DataLoader
 
-from dexmani_policy.agents.modules import build_mlp
-from dexmani_policy.agents.obs_encoder.cordvip import ContactCoordinationEncoder
-from dexmani_policy.common.checkpoint import (
-    load_checkpoint,
-    module_state,
-    save_checkpoint,
-)
+from dexmani_policy.agents.encoders.cordvip import ContactCoordinationEncoder
+from dexmani_policy.agents.layers import build_mlp
+from dexmani_policy.common.io import load_checkpoint, module_state, save_checkpoint
 from dexmani_policy.common.normalizer import LinearNormalizer
-from dexmani_policy.datasets.sampler import EpochBatchSampler
-from dexmani_policy.datasets.split import split_sources
-from dexmani_policy.training.config import load_config, start_run
-from dexmani_policy.training.data import fit_normalizer, record_dataset
+from dexmani_policy.datasets.loader import WindowLoader
+from dexmani_policy.training.config import load_config
+from dexmani_policy.training.data import prepare_training
 from dexmani_policy.training.trainer import Trainer
 
 
@@ -31,9 +23,7 @@ class PointContactHead(nn.Module):
         super().__init__()
         self.point_projection = nn.Linear(3, 128)
         self.context_projection = nn.Linear(context_dim, 128)
-        self.score = build_mlp(
-            [128, 64, 1], activation=nn.ReLU, normalize=False,
-        )
+        self.score = build_mlp([128, 64, 1], activation=nn.ReLU, normalize=False)
 
     def forward(self, object_points: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
         features = self.point_projection(object_points) + self.context_projection(context).unsqueeze(-2)
@@ -53,16 +43,17 @@ class CordViPPretrainModel(nn.Module):
 
         robot_dim, object_dim, hand_dim, arm_dim = self.encoder.output_dims
         visual_dim = robot_dim + object_dim
-        # The pretraining recipe cross-conditions arm and hand prediction.
-        if arm_loss_weight > 0:
-            self.arm_head = build_mlp(
-                [n_obs_steps * (visual_dim + hand_dim), 512, 256, 64, 7], activation=nn.ReLU, normalize=False,
-            )
-        if hand_loss_weight > 0:
-            self.hand_head = build_mlp(
-                [n_obs_steps * (visual_dim + arm_dim), 512, 256, 64, 12], activation=nn.ReLU, normalize=False,
-            )
-        if contact_loss_weight > 0:
+
+        # The arm and hand heads observe the opposite limb.
+        def joint_head(context_dim, output_dim):
+            width = n_obs_steps * (visual_dim + context_dim)
+            return build_mlp([width, 512, 256, 64, output_dim], activation=nn.ReLU, normalize=False)
+
+        if arm_loss_weight:
+            self.arm_head = joint_head(hand_dim, 7)
+        if hand_loss_weight:
+            self.hand_head = joint_head(arm_dim, 12)
+        if contact_loss_weight:
             self.contact_head = PointContactHead(visual_dim)
         self.contact_loss_weight = contact_loss_weight
         self.arm_loss_weight = arm_loss_weight
@@ -77,33 +68,28 @@ class CordViPPretrainModel(nn.Module):
             for key, value in batch["obs"].items()
         }
         robot_pc, object_pc = self.encoder.encode_points(obs)
-        if self.arm_loss_weight or self.hand_loss_weight:
-            hand_state, arm_state = self.encoder.encode_joints(
-                obs["joint_state"], joint_history_mask=batch["joint_history_mask"],
-            )
         loss = robot_pc.new_zeros(())
-        metrics = {}
-        if self.arm_loss_weight > 0:
-            condition = torch.cat((robot_pc.flatten(1), object_pc.flatten(1), hand_state.flatten(1)), dim=1)
-            arm_loss = F.mse_loss(self.arm_head(condition), obs["joint_state"][:, -1, :7])
-            loss = loss + self.arm_loss_weight * arm_loss
-            if log_metrics:
-                metrics["arm"] = arm_loss.detach()
-        if self.hand_loss_weight > 0:
-            condition = torch.cat((robot_pc.flatten(1), object_pc.flatten(1), arm_state.flatten(1)), dim=1)
-            hand_loss = F.mse_loss(self.hand_head(condition), obs["joint_state"][:, -1, 7:19])
-            loss = loss + self.hand_loss_weight * hand_loss
-            if log_metrics:
-                metrics["hand"] = hand_loss.detach()
-        if self.contact_loss_weight > 0:
-            contact = self.contact_head(
-                obs["object_pointcloud"], torch.cat((robot_pc, object_pc), dim=-1),
-            )
-            contact_loss = F.mse_loss(contact, batch["contact_map"])
-            loss = loss + self.contact_loss_weight * contact_loss
-            if log_metrics:
-                metrics["contact"] = contact_loss.detach()
-        return loss, {"loss": loss.detach(), **metrics} if log_metrics else {}
+        losses = {}
+        if self.arm_loss_weight or self.hand_loss_weight:
+            joints = obs["joint_state"]
+            hand, arm = self.encoder.encode_joints(joints, joint_history_mask=batch["joint_history_mask"])
+            # Keep separate flatten views to preserve the order of gradient accumulation.
+            if self.arm_loss_weight:
+                context = torch.cat((robot_pc.flatten(1), object_pc.flatten(1), hand.flatten(1)), dim=1)
+                pred = self.arm_head(context)
+                losses["arm"] = F.mse_loss(pred, joints[:, -1, :7])
+                loss = loss + self.arm_loss_weight * losses["arm"]
+            if self.hand_loss_weight:
+                context = torch.cat((robot_pc.flatten(1), object_pc.flatten(1), arm.flatten(1)), dim=1)
+                pred = self.hand_head(context)
+                losses["hand"] = F.mse_loss(pred, joints[:, -1, 7:])
+                loss = loss + self.hand_loss_weight * losses["hand"]
+        if self.contact_loss_weight:
+            contact = self.contact_head(obs["object_pointcloud"], torch.cat((robot_pc, object_pc), dim=-1))
+            losses["contact"] = F.mse_loss(contact, batch["contact_map"])
+            loss = loss + self.contact_loss_weight * losses["contact"]
+        losses["loss"] = loss
+        return loss, {key: value.detach() for key, value in losses.items()} if log_metrics else {}
 
 
 def export_encoder(checkpoint: dict, output_path: str | Path) -> None:
@@ -136,40 +122,29 @@ class CordViPTrainer(Trainer):
             print(f"Saved encoder.pt and checkpoints/latest.pt at step {self.global_step}")
 
 
-def build_cordvip_trainer(cfg: DictConfig, *, checkpoint=None) -> CordViPTrainer:
+def build_cordvip_trainer(cfg, *, checkpoint=None) -> CordViPTrainer:
+    cfg, loader = prepare_training(cfg, "encoder.pt", resume=checkpoint is not None)
+    dataset = loader.dataset
+    model = CordViPPretrainModel(cfg["normalization"], n_obs_steps=dataset.obs_horizon, **cfg["model"])
     if checkpoint is None:
-        start_run(cfg, cfg.training.seed, "encoder.pt")
-
-    torch.backends.cudnn.deterministic = False
-    torch.backends.cudnn.benchmark = True
-    dataset = hydra.utils.instantiate(cfg.dataset, zarr_path=cfg.zarr_path, _convert_="all")
-    record_dataset(
-        cfg, dataset, resume=checkpoint is not None,
-        training_data=split_sources(dataset.episode_store, dataset.train_mask, dataset.val_mask),
-    )
-
-    model = CordViPPretrainModel(cfg.normalization, n_obs_steps=dataset.obs_horizon, **cfg.model)
-    if checkpoint is None:
-        fit_normalizer(dataset, model.normalizer, cfg.normalization)
+        dataset.fit_normalizer(model.normalizer)
     else:
         model.load_state_dict(checkpoint["model_state"])
         model.normalizer.validate()
-    model.to(device=cfg.training.device, dtype=torch.float32)
+    model.to(device=cfg["training"]["device"], dtype=torch.float32)
 
     names, parameters = zip(*model.named_parameters())
-    options = dict(cfg.optimizer, betas=tuple(cfg.optimizer.betas))
+    options = cfg["optimizer"] | {"betas": tuple(cfg["optimizer"]["betas"])}
     optimizer = torch.optim.AdamW([{"params": parameters, "param_names": list(names)}], **options)
 
     val_loader = None
     validation = dataset.get_validation_dataset()
     if validation is not None:
-        # Keep validation iterator creation independent of the training RNG.
-        batches = EpochBatchSampler(
-            validation, seed=cfg.training.seed, batch_size=cfg.dataloader.batch_size, shuffle=False,
+        val_loader = WindowLoader(
+            validation, seed=cfg["training"]["seed"], batch_size=cfg["dataloader"]["batch_size"], shuffle=False,
         )
-        val_loader = DataLoader(validation, batch_size=None, sampler=batches, generator=torch.Generator())
         print(f"[Dataset] val windows={len(validation):,}")
-    return CordViPTrainer(cfg, model, dataset, optimizer, checkpoint=checkpoint, val_loader=val_loader)
+    return CordViPTrainer(cfg, model, loader, optimizer, checkpoint=checkpoint, val_loader=val_loader)
 
 
 def main(argv=None):

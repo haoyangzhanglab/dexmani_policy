@@ -1,0 +1,117 @@
+from os.path import expanduser
+from typing import Literal
+
+import torch
+from torch import nn
+from transformers import AutoConfig, AutoModel, SiglipVisionConfig, SiglipVisionModel
+
+from .backbone import RGBEncoder
+
+
+def apply_lora(backbone, kind):
+    from peft import LoraConfig, get_peft_model
+
+    if kind == "dino":
+        swiglu = getattr(backbone.config, "use_swiglu_ffn", False)
+        ffn = ["weights_in", "weights_out"] if swiglu else ["fc1", "fc2"]
+        targets = ["query", "key", "value", "dense", *ffn]
+    elif kind == "dinov3":
+        targets = [
+            name for name, module in backbone.named_modules()
+            if name.startswith("blocks.") and isinstance(module, nn.Linear)
+        ]
+    else:
+        targets = ["q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2"]
+    config = LoraConfig(
+        r=16, lora_alpha=32, lora_dropout=0.05, target_modules=targets, bias="none", use_rslora=True,
+    )
+    return get_peft_model(backbone, config)
+
+
+class ViTEncoder(RGBEncoder):
+    def __init__(
+        self, kind: str, *, architecture: dict,
+        tune_mode: Literal["freeze", "full", "lora"] = "freeze",
+        global_token_type: Literal["avg", "cls", "pooler"] = "avg",
+        out_dim: int | None = None,
+    ):
+        super().__init__()
+        token_types = {
+            "dino": ("avg", "cls", "pooler"), "dinov3": ("avg", "cls"), "siglip": ("avg", "pooler"),
+        }[kind]
+        if global_token_type not in token_types:
+            raise ValueError(f"Unsupported global_token_type: {global_token_type}")
+
+        self.kind = kind
+        self.global_token_type = global_token_type
+        if kind == "dinov3":
+            import timm
+
+            self.backbone = timm.create_model(**architecture, pretrained=False)
+            self.patch_size = self.backbone.patch_embed.patch_size[0]
+            hidden_dim = self.backbone.num_features
+            self.num_prefix_tokens = self.backbone.num_prefix_tokens
+        else:
+            if kind == "dino":
+                config = AutoConfig.for_model(**architecture)
+            else:
+                # HF from_dict mutates its input.
+                config = SiglipVisionConfig.from_dict(dict(architecture))
+                config.vision_use_head = global_token_type == "pooler"
+            config._attn_implementation = "sdpa"
+            if kind == "dino":
+                self.backbone = AutoModel.from_config(config, torch_dtype=torch.float32)
+            else:
+                self.backbone = SiglipVisionModel(config)
+            self.patch_size = int(config.patch_size)
+            hidden_dim = int(config.hidden_size)
+            self.num_prefix_tokens = (
+                1 + int(getattr(config, "num_register_tokens", 0)) if kind == "dino" else 0
+            )
+        self.out_dim = hidden_dim if out_dim is None else int(out_dim)
+        self.proj = nn.Identity() if self.out_dim == hidden_dim else nn.Linear(hidden_dim, self.out_dim)
+
+        if tune_mode == "lora":
+            self.tune_mode = tune_mode
+            self.backbone = apply_lora(self.backbone, kind).train()
+        else:
+            self.set_tune_mode(tune_mode)
+
+    def load_pretrained(self, source):
+        backbone = self.backbone.get_base_model() if self.tune_mode == "lora" else self.backbone
+        if self.kind == "dinov3":
+            from safetensors.torch import load_file
+            from transformers.utils import SAFE_WEIGHTS_NAME, cached_file
+
+            state = load_file(cached_file(expanduser(source), SAFE_WEIGHTS_NAME))
+        else:
+            model_class = AutoModel if self.kind == "dino" else SiglipVisionModel
+            pretrained, info = model_class.from_pretrained(
+                source, config=backbone.config, torch_dtype=torch.float32, output_loading_info=True,
+            )
+            if info["missing_keys"]:
+                raise ValueError(f"Pretrained RGB weights are missing parameters: {info['missing_keys']}")
+            state = pretrained.state_dict()
+
+        if self.tune_mode == "lora":
+            # PEFT inserts base_layer in adapted Linear paths. Keep the freshly initialized adapters.
+            for key, value in backbone.state_dict().items():
+                if ".lora_" in key:
+                    state[key] = value
+                elif ".base_layer." in key:
+                    state[key] = state.pop(key.replace(".base_layer.", "."))
+        backbone.load_state_dict(state)
+
+    def forward(self, rgb: torch.Tensor, *, return_patches: bool = False) -> torch.Tensor:
+        if self.kind == "dinov3":
+            tokens = self.backbone.forward_features(rgb)
+        else:
+            options = {"interpolate_pos_encoding": True} if self.kind == "siglip" else {}
+            outputs = self.backbone(pixel_values=rgb, return_dict=True, **options)
+            if not return_patches and self.global_token_type == "pooler":
+                return self.proj(outputs.pooler_output)
+            tokens = outputs.last_hidden_state
+        if not return_patches and self.global_token_type == "cls":
+            return self.proj(tokens[:, 0])
+        patches = tokens[:, self.num_prefix_tokens :]
+        return self.proj(patches if return_patches else patches.mean(dim=1))

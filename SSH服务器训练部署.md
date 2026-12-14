@@ -1,18 +1,20 @@
-# SSH 服务器训练部署
+# SSH 远程训练
 
-在本地维护代码和配方，在服务器上训练，取回 checkpoint 后在本地[闭环评测与回放](README.md#闭环评测与回放)。以下 `./scripts/remote.sh` 命令都在**本地仓库根目录**执行。
+在本地准备代码、[示教与权重](data/README.md)，在服务器上训练，再把实验目录取回本地做[闭环评测](README.md#闭环评测与回放)。以下 `./scripts/remote.sh` 命令均在**本地仓库根目录**执行。
 
-## 首次准备
+## 首次配置
 
-1. **本地**准备好 SSH 和 rsync，确认 `ssh dexserver` 可以登录。训练机需要 Bash、rsync、tmux 和可用的 GPU。
-2. **服务器**准备 `dex_policy` 环境和项目目录。核对 [remote.sh](scripts/remote.sh) 开头的主机、项目目录、Python 路径与临时目录。项目下的 `robot_data/`、`data/pretrained/` 和 `experiments/` 分别存放示教、视觉权重和实验结果，可链接到数据盘。
-3. **本地**执行 `./scripts/remote.sh sync` 上传项目，再在**服务器**的项目根目录按[安装说明](README.md#安装与数据准备)把项目装入 `dex_policy` 环境。只做离线训练时无需安装模拟器。
+> **代码同步会覆盖远端修改。** `sync`、`train` 和 `resume` 都会同步本地源码，包括未提交的修改。远端 `dexmani_policy/` 和 `scripts/` 中仅在服务器存在的文件会被删除。请在本地维护源码。
 
-`train` 和 `resume` 会先同步当前工作区，包括未提交的修改。远端 `dexmani_policy/` 和 `scripts/` 会被本地版本覆盖，远端独有的源码文件也会删除。请在本地修改代码，并避免在同一项目目录混用不同版本。
+1. 在服务器上创建项目目录，准备 Python 环境、GPU、Bash、rsync 和 tmux。本地需要 SSH 和 rsync。
+2. 核对 [`remote.sh`](scripts/remote.sh) 开头的 SSH 主机 `HOST`、远端项目目录 `REPO`、解释器 `PYTHON` 和临时目录 `REMOTE_TMPDIR`。默认主机别名为 `dexserver`。
+3. 在本地运行 `./scripts/remote.sh sync`，然后在服务器项目根目录用上一步指定的 Python 环境按[安装说明](README.md#安装与数据准备)安装依赖。仅做离线训练时无需安装模拟器。
 
-## 上传示教并开始训练
+## 上传数据并启动训练
 
-`data` 按项目相对路径上传目录，并保留远端独有的文件。重新生成的 Zarr 若改变了字段或回合结构，请上传到新目录并用 `zarr_path` 指定。以下示例任选一个运行。
+`data` 按仓库相对路径上传整个目录，保留远端独有的文件。若重新导出的示教改变了字段或回合结构，请使用新目录并用 `zarr_path` 指定路径。
+
+`train <配方> <任务>` 接受与[本地训练](README.md#训练)相同的 Hydra 参数。`GPU` 默认为 0，`NAME` 可指定新的实验名。以下示例任选一个。
 
 ### DexManiSim 上的 Hand Query
 
@@ -24,8 +26,6 @@ GPU=0 ./scripts/remote.sh train hand_query pour \
 
 ### DexJoCo 上的 FlowMatch
 
-先在本地准备 [DINOv2-Small](data/README.md#视觉权重)，再把示教和权重目录一起传到训练机。`+eval=dexjoco_env` 让训练和之后的评测使用同一环境配方。
-
 ```bash
 ./scripts/download_pretrained.sh
 ./scripts/remote.sh data robot_data/dexjoco/water_plant.zarr
@@ -33,50 +33,36 @@ GPU=0 ./scripts/remote.sh train hand_query pour \
 GPU=1 ./scripts/remote.sh train flowmatch water_plant +eval=dexjoco_env
 ```
 
-`train <配方> <任务>` 调用 [Hydra 训练入口](dexmani_policy/train.py)，任务名后可追加与本地相同的训练参数。`GPU` 默认为 0。新实验保存在 `experiments/<配方>/<任务>/<运行名>/`，可用 `NAME=run01` 指定新目录名。
+若在本地完成了[第一阶段预训练](README.md#两阶段训练)，用 `data` 上传产物所在目录，再把第二阶段的 `initialization.*` 参数指向服务器上的对应文件。
 
-[两阶段训练](README.md#两阶段训练)中，时序 VAE 可用 `train` 启动，VQ-VAE 和 CordViP 编码器使用各自的预训练入口。若在本地完成预训练，用 `./scripts/remote.sh data` 上传产物所在目录。第二阶段将 `initialization.codebook`、`initialization.action_vae` 或 `initialization.encoder` 指向远端的对应文件。
+## 查看进度与续训
 
-## 查看日志与续训
-
-启动后，把终端打印的 `HOST`、`GPU`、`RUN`、`SESSION` 四行赋值复制到本地 Bash 执行。`RUN` 是本次实验的相对路径。训练在远端 tmux 中运行，断开 SSH 后仍会继续。
+启动后，将终端输出的 `HOST`、`GPU`、`RUN`、`SESSION` 四行赋值复制到本地 Bash 执行。`RUN` 是远端实验的相对路径 `experiments/<配方>/<任务>/<运行名>`。训练在 tmux 中运行，断开 SSH 后仍会继续。
 
 ```bash
 ./scripts/remote.sh log "$RUN"
 ```
 
-按 Ctrl+C 退出日志查看。需要中断训练时，向训练会话发送 Ctrl+C。
+按 Ctrl+C 只会退出日志查看。需要暂停训练时，在训练循环开始后向远端会话发送中断信号。
 
 ```bash
 ssh "$HOST" "tmux -L dexmani_policy send-keys -t '=$SESSION:' C-c"
 ```
 
-训练循环会在完成当前参数更新后保存断点。等日志显示已保存、训练进程退出后，从同一目录的 `checkpoints/latest.pt` 续训。
+训练会完成当前参数更新并保存断点。确认日志显示已保存且原会话已退出后，从同一实验目录继续。
 
 ```bash
 GPU="$GPU" ./scripts/remote.sh resume "$RUN"
 ```
 
-默认沿用原训练计划。追加 `--total-steps 150000` 可将总更新次数调整为 15 万，包含已完成的步数。
+续训默认沿用原计划。追加 `--total-steps 150000` 可将目标设为累计 15 万次参数更新，包含已完成的步数。
 
-## 取回结果与本地评测
+## 取回结果并在本地评测
 
 ```bash
 ./scripts/remote.sh pull "$RUN"
-conda activate policy
 ```
 
-默认取回 `config.yaml`、`metrics.jsonl`、`train.log` 和 `checkpoints/latest.pt`，保存在本地的同一相对路径。需要历史 checkpoint 或其他实验产物时，改用 `./scripts/remote.sh pull "$RUN" --all`。
+默认取回 `config.yaml`、`metrics.jsonl`、`train.log` 和 `checkpoints/latest.pt`，保存在本地同一相对路径。需要历史 checkpoint 或其他产物时，使用 `./scripts/remote.sh pull "$RUN" --all`。
 
-在本地安装好对应模拟器后，沿用刚取回的 `RUN`，按训练环境选择一条命令。
-
-```bash
-# DexManiSim
-python -m dexmani_policy.evaluate "$RUN"
-
-# DexJoCo
-bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate "$RUN" \
-  --action-steps 8 --deterministic-cudnn --skip-intermediate-observations
-```
-
-评测结果写入本地 `$RUN/eval/`。评测种子、成功率统计和回放示例见[闭环评测与回放](README.md#闭环评测与回放)。
+保留当前 `RUN`，在本地按训练环境选择[评测与回放命令](README.md#闭环评测与回放)。评测结果写入本地 `$RUN/eval/`。

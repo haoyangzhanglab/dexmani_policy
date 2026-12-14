@@ -1,13 +1,11 @@
-import os
 from collections.abc import Generator
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
-from dexmani_policy.common.config import validate_control_dt
-from dexmani_policy.common.pytorch_util import set_seed
-from dexmani_policy.env_runner.base import EpisodeRunner
-from dexmani_policy.evaluation.seeds import sample_episode_seeds
+from dexmani_policy.common.actions import validate_control_dt
+from dexmani_policy.common.runtime import set_seed
+from dexmani_policy.env_runner.rollout import EpisodeRunner
 
 
 class SimRunner(EpisodeRunner):
@@ -23,8 +21,6 @@ class SimRunner(EpisodeRunner):
         self.env_rebuild_interval = env_rebuild_interval
         control_mode = {"joint": "joint", "eef": "ee"}[policy.info.action_mode]
         self.env_kwargs = {"render_mode": "rgb_array", **self.env_kwargs, "control_mode": control_mode}
-        if self.env_kwargs["render_mode"] == "human" and not os.environ.get("DISPLAY"):
-            raise RuntimeError("Viewer requires an X11/XWayland DISPLAY")
         if self.skip_intermediate_observations and self.history_start:
             from dexmani_sim import TACTILE_OBSERVATION_KEYS
 
@@ -36,6 +32,8 @@ class SimRunner(EpisodeRunner):
             video: bool = False, save_replay: bool = False) -> Generator[dict[str, Any], None, None]:
         from dexmani_sim import DATA_DIR, EpisodeRejected, resolve_env_class
         from dexmani_sim.envs.lifecycle import open_env
+
+        from dexmani_policy.evaluation.protocol import sample_episode_seeds
 
         pool_path = DATA_DIR / "eval_seeds" / f"{self.policy.info.task_name}.txt"
         pool = [int(value) for value in pool_path.read_text().split()]

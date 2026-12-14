@@ -1,4 +1,4 @@
-defaults: [common, diffusion, _self_]
+defaults: [base/policy, base/diffusion, _self_]
 
 policy_name: cordvip
 n_obs_steps: 3

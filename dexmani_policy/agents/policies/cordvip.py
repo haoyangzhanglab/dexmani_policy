@@ -1,9 +1,7 @@
-from __future__ import annotations
-
 import torch
 from torch import nn
 
-from dexmani_policy.agents.obs_encoder.cordvip import ContactCoordinationEncoder
+from dexmani_policy.agents.encoders.cordvip import ContactCoordinationEncoder
 from dexmani_policy.agents.policies.dp import DP
 
 

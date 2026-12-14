@@ -3,8 +3,7 @@
 import torch
 from torch import nn
 
-from dexmani_policy.agents.modules import build_mlp
-from dexmani_policy.common.config import positive_int
+from dexmani_policy.agents.layers import build_mlp
 
 
 class TemporalActionVAE(nn.Module):
@@ -13,10 +12,10 @@ class TemporalActionVAE(nn.Module):
         *, horizon: int, condition_dim: int = 0,
     ):
         super().__init__()
-        self.segment_length = positive_int(segment_length, "segment_length")
-        if horizon % segment_length:
+        self.segment_length = segment_length
+        self.num_segments, remainder = divmod(horizon, segment_length)
+        if remainder:
             raise ValueError("horizon must be divisible by segment_length")
-        self.num_segments = horizon // segment_length
         self.latent_dim = latent_dim
         self.embedding = nn.Sequential(
             nn.Conv1d(action_dim, hidden_dim, kernel_size=segment_length, stride=segment_length),

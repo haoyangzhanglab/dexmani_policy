@@ -6,7 +6,7 @@ from tempfile import TemporaryFile
 import imageio.v3 as iio
 import numpy as np
 
-from dexmani_policy.evaluation.artifact import open_video
+from dexmani_policy.evaluation.recording import open_video
 
 CAMERA_MODALITIES = ("rgb", "depth", "point_cloud")
 EXPORT_MODALITIES = (*CAMERA_MODALITIES, "model_point_cloud")
@@ -125,7 +125,9 @@ def export_frames(directory, env, observations, *, num_actions, sim, dt, fps, wi
                 if "model_point_cloud" in modalities:
                     clouds = env.get_observation(("hand_pointcloud", "object_pointcloud"))
                     for role in ("hand", "object"):
-                        save_points(directory / "model_point_cloud" / role, clouds[f"{role}_pointcloud"], index, timestamp)
+                        save_points(
+                            directory / "model_point_cloud" / role, clouds[f"{role}_pointcloud"], index, timestamp,
+                        )
             elif not writers:
                 continue
             fields = keyframe_fields if keyframe else video_fields
@@ -159,7 +161,7 @@ def export_frames(directory, env, observations, *, num_actions, sim, dt, fps, wi
 
     for name, (values, masks) in depths.items():
         np.savez_compressed(
-            directory / "depth" / f"{name}.npz", **depth_range,
+            directory / "depth" / f"{name}.npz", near_m=depth_range["near_m"], far_m=depth_range["far_m"],
             depth=values[:len(keyframes)], valid_mask=masks[:len(keyframes)],
             frame_indices=keyframes, timestamps=np.asarray(keyframes) * dt,
         )

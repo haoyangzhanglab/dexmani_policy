@@ -4,7 +4,7 @@ from functools import partial
 import numpy as np
 import torch
 
-from dexmani_policy.common.config import CALIBRATED_POINT_CLOUD_FIELDS
+from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS
 
 BT601_LUMA = (0.299, 0.587, 0.114)
 

@@ -1,36 +1,51 @@
 #!/usr/bin/env bash
-exec python - "$0" "$@" <<'PY'
-import argparse
-import sys
-from pathlib import Path
+set -eu
 
-MODELS = {
-    "dinov2": ("facebook/dinov2-small", "dinov2-small", ("config.json", "model.safetensors")),
-    "dinov3": (
-        "timm/vit_small_patch16_dinov3.lvd1689m",
-        "dinov3-small",
-        ("config.json", "model.safetensors", "LICENSE.md"),
-    ),
-    "siglip": (
-        "google/siglip-base-patch16-224",
-        "siglip-base-patch16-224",
-        ("config.json", "preprocessor_config.json", "README.md", "model.safetensors"),
-    ),
+usage() {
+    echo "Usage: ${0##*/} [dinov2|dinov3|siglip] (default: dinov2)"
+    exit "$1"
 }
 
-script = Path(sys.argv[1]).resolve()
-parser = argparse.ArgumentParser(prog=script.name, description="Prepare pretrained RGB weights (default: DINOv2-small).")
-parser.add_argument("model", nargs="?", choices=MODELS, default="dinov2")
-repo_id, subdirectory, filenames = MODELS[parser.parse_args(sys.argv[2:]).model]
-directory = script.parents[1] / "data" / "pretrained" / subdirectory
+download() {
+    local repo=$1 name=$2 script directory file cli
+    local missing=() empty=()
+    shift 2
 
-from huggingface_hub import hf_hub_download
+    script=$(realpath -- "$0")
+    directory=${script%/*/*}/data/pretrained/$name
 
-for filename in filenames:
-    destination = directory / filename
-    if destination.is_file():
-        print(f"[download_pretrained] Already exists: {destination}")
-        continue
-    hf_hub_download(repo_id, filename, local_dir=directory)
-    print(f"[download_pretrained] Downloaded: {destination}")
-PY
+    for file in config.json model.safetensors "$@"; do
+        if [[ ! -f "$directory/$file" ]]; then
+            missing+=("$file")
+        elif [[ ! -s "$directory/$file" ]]; then
+            empty+=("$file")
+        fi
+    done
+
+    cli=hf
+    command -v hf >/dev/null || cli=huggingface-cli
+    if (( ${#missing[@]} )); then
+        "$cli" download "$repo" "${missing[@]}" --local-dir "$directory" >/dev/null
+    fi
+    # Override stale metadata only for empty files, preserving other partial downloads.
+    if (( ${#empty[@]} )); then
+        "$cli" download "$repo" "${empty[@]}" --local-dir "$directory" --force-download >/dev/null
+    fi
+
+    # A snapshot can omit files that are absent from the remote repository.
+    for file in "${missing[@]}" "${empty[@]}"; do
+        [[ -f "$directory/$file" && -s "$directory/$file" ]] && continue
+        echo "Missing or empty file: $directory/$file" >&2
+        exit 1
+    done
+    printf '%s\n' "$directory"
+}
+
+(( $# <= 1 )) || usage 2 >&2
+case ${1-dinov2} in
+    dinov2) download facebook/dinov2-small dinov2-small ;;
+    dinov3) download timm/vit_small_patch16_dinov3.lvd1689m dinov3-small LICENSE.md ;;
+    siglip) download google/siglip-base-patch16-224 siglip-base-patch16-224 preprocessor_config.json README.md ;;
+    -h|--help) usage 0 ;;
+    *) usage 2 >&2 ;;
+esac

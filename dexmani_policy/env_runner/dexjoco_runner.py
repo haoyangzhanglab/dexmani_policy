@@ -5,13 +5,10 @@ from typing import Any
 
 import numpy as np
 
-from dexmani_policy.common.config import (
-    dexjoco_observation_processing,
-    validate_control_dt,
-)
-from dexmani_policy.common.pytorch_util import set_seed
-from dexmani_policy.env_runner.base import EpisodeRunner
-from dexmani_policy.evaluation.artifact import DEXJOCO_RNG_NAMES
+from dexmani_policy.common.actions import validate_control_dt
+from dexmani_policy.common.observations import dexjoco_observation_processing
+from dexmani_policy.common.runtime import set_seed
+from dexmani_policy.env_runner.rollout import EpisodeRunner
 
 
 def blend_action_overlap(previous: np.ndarray, current: np.ndarray) -> None:
@@ -65,6 +62,8 @@ class DexJoCoRunner(EpisodeRunner):
             video: bool = False, save_replay: bool = False) -> Generator[dict[str, Any], None, None]:
         from dexjoco.policy_env import DexJoCoEnv
 
+        from dexmani_policy.evaluation.recording import DEXJOCO_RNG_NAMES
+
         set_seed(eval_seed)
         info = self.policy.info
         env_kwargs = {
@@ -76,7 +75,9 @@ class DexJoCoRunner(EpisodeRunner):
             validate_control_dt(env.dt, info.control_dt_s)
             processing = dexjoco_observation_processing(env.data_processing, info.observation_fields)
             if processing != info.data_processing:
-                raise ValueError(f"DexJoCo observation mismatch: checkpoint={info.data_processing}, environment={processing}")
+                raise ValueError(
+                    f"DexJoCo observation mismatch: checkpoint={info.data_processing}, environment={processing}"
+                )
 
             for index in range(episodes_per_seed):
                 if save_replay:

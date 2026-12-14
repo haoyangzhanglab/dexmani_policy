@@ -1,7 +1,5 @@
 """Single-step hand-state quantization adapted from RISE-Policy/DQ-RISE."""
 
-from __future__ import annotations
-
 import math
 from collections.abc import Sequence
 
@@ -10,8 +8,8 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from dexmani_policy.agents.action_repr.codebook import codebook_distances
-from dexmani_policy.agents.modules import build_mlp
-from dexmani_policy.common.config import positive_int
+from dexmani_policy.agents.layers import build_mlp
+from dexmani_policy.common.validation import positive_int
 
 
 def orthogonal_init(module: nn.Module) -> None:
@@ -32,13 +30,7 @@ def sample_vectors(samples: Tensor, count: int) -> Tensor:
 class EMAVectorQuantizer(nn.Module):
     """Euclidean nearest-neighbor quantization with EMA codebook updates."""
 
-    def __init__(
-        self,
-        dim: int,
-        codebook_size: int,
-        decay: float,
-        threshold_ema_dead_code: float,
-    ) -> None:
+    def __init__(self, dim: int, codebook_size: int, decay: float, threshold_ema_dead_code: float) -> None:
         super().__init__()
         self.codebook_size = codebook_size
         self.decay = decay
@@ -90,8 +82,6 @@ class ResidualVectorQuantizer(nn.Module):
 
     def __init__(self, dim: int, num_quantizers: int, codebook_size: int, decay: float, threshold_ema_dead_code: float):
         super().__init__()
-        positive_int(num_quantizers, "num_quantizers")
-        positive_int(codebook_size, "codebook_size")
         self.layer_weights = nn.Parameter(torch.full((num_quantizers,), 0.5))
         self.layers = nn.ModuleList(
             EMAVectorQuantizer(dim, codebook_size, decay, threshold_ema_dead_code) for _ in range(num_quantizers)
@@ -115,10 +105,11 @@ class ResidualVectorQuantizer(nn.Module):
         for layer in self.layers:
             hits = layer.epoch_hits
             p = hits.float() / hits.sum().clamp_min(1)
-            perplexity = (-torch.special.xlogy(p, p).sum()).exp()
+            perplexity = torch.special.entr(p).sum().exp()
             max_norm = layer.embed.double().norm(dim=-1).max()
             valid = layer.embedding_sum.isfinite().all() & layer.cluster_size.isfinite().all()
             summaries.append(torch.stack((hits.count_nonzero(), perplexity, max_norm, valid)))
+            hits.zero_()
 
         # Transfer all layer diagnostics together to synchronize only once per epoch.
         metrics = {}
@@ -133,8 +124,6 @@ class ResidualVectorQuantizer(nn.Module):
                 "max_embedding_norm": max_norm,
             }
 
-        for layer in self.layers:
-            layer.epoch_hits.zero_()
         return metrics
 
 
@@ -142,16 +131,10 @@ class HandVQVAE(nn.Module):
     """Residual VQ-VAE for individual hand states, independent of action chunks."""
 
     def __init__(
-        self,
-        hand_dim: int,
-        loss_weight: Sequence[float],
-        latent_dim: int,
-        hidden_dim: int,
-        num_groups: int,
-        codebook_size: int,
-        num_layers: int,
-        vq_decay: float,
-        threshold_ema_dead_code: float,
+        self, hand_dim: int, loss_weight: Sequence[float],
+        latent_dim: int, hidden_dim: int,
+        num_groups: int, codebook_size: int, num_layers: int,
+        vq_decay: float, threshold_ema_dead_code: float,
     ) -> None:
         super().__init__()
         if len(loss_weight) != hand_dim:
@@ -177,7 +160,3 @@ class HandVQVAE(nn.Module):
         with torch.no_grad():
             mse = F.mse_loss(hand, reconstruction)
         return reconstruction_loss, commitment, mse
-
-    @property
-    def codebooks(self) -> Tensor:
-        return torch.stack([layer.embed for layer in self.quantizer.layers])

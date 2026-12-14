@@ -3,12 +3,14 @@
 import torch
 
 from dexmani_policy.agents.action_repr.temporal_vae import TemporalActionVAE
-from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
+from dexmani_policy.agents.backbones.ditx import DiTX
+from dexmani_policy.agents.decoders.flow_matching import build_ditx_flow
+from dexmani_policy.agents.encoders.pointcloud.pointnet import DP3Encoder
+from dexmani_policy.agents.encoders.rgb_point import RGBPointEncoder
 from dexmani_policy.agents.policies.base import Policy
-from dexmani_policy.agents.policies.dp3 import DP3Encoder
-from dexmani_policy.agents.policies.flowmatch import build_ditx_flow
-from dexmani_policy.common.config import CALIBRATED_POINT_CLOUD_FIELDS
+from dexmani_policy.common.actions import validate_single_arm_dexjoco
 from dexmani_policy.common.normalizer import FieldNormalizer
+from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS
 
 
 class CoLAFlow(Policy):
@@ -19,14 +21,13 @@ class CoLAFlow(Policy):
         self, horizon: int, n_obs_steps: int, action_dim: int,
         encoder: dict, backbone: dict, decoder: dict, vae: dict, center_rotvec: bool = False,
     ) -> None:
-        if action_dim != 22 or encoder["state_key"] != "proprio" or encoder["state_dim"] != 23:
-            raise ValueError("Latent actions require single-arm DexJoCo action_rotvec (22) and proprio (23)")
+        validate_single_arm_dexjoco(action_dim, encoder)
         if backbone.get("factorized"):
             raise ValueError("Latent channels cannot be split into arm and hand actions")
-        obs_encoder = RGBPointObservationEncoder(n_obs_steps=n_obs_steps, **encoder)
+        obs_encoder = RGBPointEncoder(n_obs_steps=n_obs_steps, **encoder)
         action_vae = TemporalActionVAE(action_dim=action_dim, horizon=horizon, **vae)
         action_decoder = build_ditx_flow(
-            obs_encoder, action_vae.num_segments, action_vae.latent_dim, backbone, decoder,
+            DiTX, obs_encoder, action_vae.num_segments, action_vae.latent_dim, backbone, decoder,
         )
         super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, center_rotvec=center_rotvec)
         self.action_vae = action_vae.requires_grad_(False)

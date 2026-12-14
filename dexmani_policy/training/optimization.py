@@ -1,27 +1,17 @@
+"""AdamW parameter groups, learning-rate schedules and the EMA teacher."""
+
 from copy import deepcopy
+from itertools import chain
 
 import torch
 from torch import nn
 from torch.nn.modules.batchnorm import _BatchNorm
 from torch.nn.modules.conv import _ConvNd
 
-from dexmani_policy.common.config import nonnegative_float
+from dexmani_policy.common.validation import nonnegative_float
 
 
-@torch.no_grad()
-def clip_gradients(parameters, finite_loss, max_grad_norm=0.0, *, step):
-    if max_grad_norm:
-        norm = torch.nn.utils.clip_grad_norm_(parameters, max_grad_norm)
-    else:
-        # Clipping at infinity still writes every gradient in PyTorch 2.4.
-        grads = [p.grad for p in parameters if p.grad is not None]
-        norm = torch.linalg.vector_norm(torch.stack(torch._foreach_norm(grads)))
-    if not (finite_loss & torch.isfinite(norm)):
-        raise FloatingPointError(f"Non-finite loss or gradient norm at step {step}")
-    return norm
-
-
-def parameter_groups(module, lr, weight_decay, *, decay_all):
+def adamw_groups(module, lr, weight_decay, *, decay_all):
     """Keep registration order for full decay and name order for split AdamW groups."""
     parameters = [(name, p) for name, p in module.named_parameters() if p.requires_grad]
     if decay_all:
@@ -42,31 +32,47 @@ def parameter_groups(module, lr, weight_decay, *, decay_all):
 
 
 def build_optimizer(
-    model,
-    lr: float,
-    weight_decay: float,
-    betas: tuple[float, float],
-    obs_lr: float | None = None,
-    obs_weight_decay: float | None = None,
-    eps: float = 1e-8,
+    model, lr: float, weight_decay: float, betas: tuple[float, float],
+    obs_lr: float | None = None, obs_weight_decay: float | None = None, eps: float = 1e-8,
 ) -> torch.optim.AdamW:
     """Check trainable parameter coverage and retain parameter names for resume."""
+    if obs_lr == 0:
+        model.obs_encoder.requires_grad_(False).eval()
     obs_lr = lr if obs_lr is None else nonnegative_float(obs_lr, "optimizer.obs_lr")
-    obs_weight_decay = obs_weight_decay if obs_weight_decay is not None else weight_decay
-    groups = parameter_groups(model.action_decoder, lr, weight_decay, decay_all=model.decay_all_decoder_params)
-    groups += parameter_groups(model.obs_encoder, obs_lr, obs_weight_decay, decay_all=model.decay_all_encoder_params)
+    if obs_weight_decay is None:
+        obs_weight_decay = weight_decay
+    groups = adamw_groups(model.action_decoder, lr, weight_decay, decay_all=model.decay_all_decoder_params)
+    groups += adamw_groups(model.obs_encoder, obs_lr, obs_weight_decay, decay_all=model.decay_all_encoder_params)
     groups = [group for group in groups if group["params"]]
     names = {param: name for name, param in model.named_parameters() if param.requires_grad}
     for group in groups:
         group["param_names"] = [names.pop(p) for p in group["params"]]
     if names:
         raise ValueError(f"Trainable parameters missing from optimizer: {list(names.values())}")
-    return torch.optim.AdamW(
-        groups,
-        lr=lr,
-        betas=tuple(betas),
-        eps=eps,
-        fused=next(model.parameters()).is_cuda,
+    return torch.optim.AdamW(groups, lr=lr, betas=tuple(betas), eps=eps, fused=next(model.parameters()).is_cuda)
+
+
+def build_lr_scheduler(optimizer, name, num_warmup_steps, num_training_steps, *, global_step=0, lr_min_ratio=None):
+    # LambdaLR advances once at construction. The optimizer restores each group's initial_lr.
+    last_epoch = global_step - 1
+    if num_warmup_steps < 0:
+        raise ValueError("Warmup steps must be nonnegative")
+    if name == "cosine_with_min_lr":
+        from transformers.optimization import get_cosine_with_min_lr_schedule_with_warmup
+
+        if lr_min_ratio is None or not 0 <= lr_min_ratio < 1 or num_warmup_steps >= num_training_steps:
+            raise ValueError("Cosine decay requires 0 <= lr_min_ratio < 1 and warmup shorter than training")
+        return get_cosine_with_min_lr_schedule_with_warmup(
+            optimizer, num_warmup_steps, num_training_steps, last_epoch=last_epoch, min_lr_rate=lr_min_ratio,
+        )
+
+    from diffusers.optimization import get_scheduler
+
+    if lr_min_ratio is not None:
+        raise ValueError("training.lr_min_ratio requires cosine_with_min_lr")
+    return get_scheduler(
+        name, optimizer=optimizer, num_warmup_steps=num_warmup_steps,
+        num_training_steps=num_training_steps, last_epoch=last_epoch,
     )
 
 
@@ -74,8 +80,10 @@ class EMA:
     """Exponential moving average with power-law warmup and direct BatchNorm sync."""
 
     def __init__(self, model: torch.nn.Module, cfg) -> None:
-        self.cfg = dict(cfg)
-        self.model = deepcopy(model).eval().requires_grad_(False)
+        self.cfg = cfg
+        # A frozen backbone is identical in both models. Share its weights, keep buffers independent.
+        frozen = {id(p): p for p in model.parameters() if not p.requires_grad}
+        self.model = deepcopy(model, memo=frozen).eval().requires_grad_(False)
         # Pair each tensor once, including tied weights. BatchNorm tracks live statistics.
         averaged: dict[torch.Tensor, torch.Tensor] = {}
         copied: dict[torch.Tensor, torch.Tensor] = {}
@@ -108,27 +116,26 @@ class EMA:
             torch._foreach_copy_(self.ema_batch_norm_state, self.batch_norm_state)
 
 
-def build_scheduler(optimizer, name, num_warmup_steps, num_training_steps, *, global_step=0, lr_min_ratio=None):
-    # LambdaLR advances once at construction. The optimizer restores each group's initial_lr.
-    last_epoch = global_step - 1
-    if num_warmup_steps < 0:
-        raise ValueError("Warmup steps must be nonnegative")
-    if name == "cosine_with_min_lr":
-        from transformers.optimization import (
-            get_cosine_with_min_lr_schedule_with_warmup,
-        )
-
-        if lr_min_ratio is None or not 0 <= lr_min_ratio < 1 or num_warmup_steps >= num_training_steps:
-            raise ValueError("Cosine decay requires 0 <= lr_min_ratio < 1 and warmup shorter than training")
-        return get_cosine_with_min_lr_schedule_with_warmup(
-            optimizer, num_warmup_steps, num_training_steps, last_epoch=last_epoch, min_lr_rate=lr_min_ratio,
-        )
-
-    from diffusers.optimization import get_scheduler
-
-    if lr_min_ratio is not None:
-        raise ValueError("training.lr_min_ratio requires cosine_with_min_lr")
-    return get_scheduler(
-        name, optimizer=optimizer, num_warmup_steps=num_warmup_steps,
-        num_training_steps=num_training_steps, last_epoch=last_epoch,
-    )
+@torch.no_grad()
+def optimizer_step(optimizer, scheduler, finite_loss, max_grad_norm, *, divisor=1, ema=None):
+    """Normalize and clip once, then advance AdamW, the LR schedule and EMA together."""
+    groups = optimizer.param_groups
+    if divisor != 1 or not max_grad_norm:
+        grads = [p.grad for group in groups for p in group["params"] if p.grad is not None]
+        if divisor != 1:
+            torch._foreach_div_(grads, divisor)
+    if max_grad_norm:
+        parameters = chain.from_iterable(group["params"] for group in groups)
+        norm = torch.nn.utils.clip_grad_norm_(parameters, max_grad_norm)
+    else:
+        # Clipping at infinity still writes every gradient in PyTorch 2.4.
+        norm = torch.linalg.vector_norm(torch.stack(torch._foreach_norm(grads)))
+    step = scheduler.last_epoch  # EMA decay uses the zero-based index of this update.
+    if not (finite_loss & torch.isfinite(norm)):
+        raise FloatingPointError(f"Non-finite loss or gradient norm at step {step + 1}")
+    optimizer.step()
+    scheduler.step()
+    optimizer.zero_grad(set_to_none=True)
+    if ema is not None:
+        ema.step(step)
+    return norm

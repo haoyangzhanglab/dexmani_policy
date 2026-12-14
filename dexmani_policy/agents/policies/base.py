@@ -1,34 +1,13 @@
-from __future__ import annotations
-
 import torch
-from hydra.utils import instantiate
 from torch import nn
 
-from dexmani_policy.common.config import validate_action_window
 from dexmani_policy.common.normalizer import LinearNormalizer
-from dexmani_policy.common.pytorch_util import rebase_eef_rotvec
-
-
-def instantiate_policy(cfg) -> Policy:
-    """Build the same policy and affine buffers for training, resume and deployment."""
-    horizon, n_obs_steps = cfg["horizon"], cfg["n_obs_steps"]
-    validate_action_window(horizon, n_obs_steps, cfg["n_action_steps"])
-    agent = cfg["agent"]
-    if agent.get("center_rotvec") and (cfg["action_key"] != "action_rotvec" or agent["action_dim"] not in (22, 44)):
-        raise ValueError("agent.center_rotvec requires a 22- or 44-component action_rotvec")
-    if agent.get("decoder", {}).get("clip_sample") and cfg["normalization"]["action"] != "limits":
-        raise ValueError(
-            "DDIM clips actions to [-1, 1]. Use normalization.action=limits or agent.decoder.clip_sample=false"
-        )
-
-    policy = instantiate(agent, horizon=horizon, n_obs_steps=n_obs_steps, _convert_="all")
-    policy.normalizer = LinearNormalizer(
-        cfg["normalization_dims"], cfg["normalization"], required_identity_fields=policy.required_identity_fields,
-    )
-    return policy
+from dexmani_policy.common.rotation import rebase_eef_rotvec
 
 
 class Policy(nn.Module):
+    """Condition on observation history and predict actions from the current step onward."""
+
     normalizer: LinearNormalizer
     required_identity_fields: frozenset[str] = frozenset()
     supported_action_keys: tuple[str, ...] = ("action", "action_ee")
@@ -39,13 +18,8 @@ class Policy(nn.Module):
     decay_all_encoder_params = False
 
     def __init__(
-        self,
-        obs_encoder: nn.Module,
-        action_decoder: nn.Module,
-        horizon: int,
-        n_obs_steps: int,
-        *,
-        center_rotvec: bool = False,
+        self, obs_encoder: nn.Module, action_decoder: nn.Module,
+        horizon: int, n_obs_steps: int, *, center_rotvec: bool = False,
     ) -> None:
         super().__init__()
         self.obs_encoder = obs_encoder
@@ -55,23 +29,7 @@ class Policy(nn.Module):
         self.future_steps = horizon - self.action_start_index
         self.center_rotvec = center_rotvec
 
-    def load_weights(self, state_dict: dict, device: str | torch.device) -> None:
-        """Assign checkpoint parameters before constructing the optimizer."""
-        self.load_state_dict(state_dict, assign=True)
-        self.normalizer.validate()
-        self.to(device=device, dtype=torch.float32)
-
-    def load_for_inference(self, state_dict: dict, device: str | torch.device) -> None:
-        self.load_weights(state_dict, device)
-        self.eval()
-        rgb = getattr(self.obs_encoder, "rgb_encoder", None)
-        if rgb is not None and rgb.tune_mode == "lora":
-            # Assigned parameters can share storage with the caller's checkpoint.
-            rgb.backbone = rgb.backbone.merge_and_unload(safe_merge=True)
-
     def preprocess_obs(self, obs_dict: dict) -> dict:
-        if not obs_dict:
-            return {}
         # Flattening without checking the history can mix frames from different samples.
         expected = (next(iter(obs_dict.values())).shape[0], self.n_obs_steps)
         result = {}
@@ -106,13 +64,8 @@ class Policy(nn.Module):
 
     @torch.no_grad()
     def predict_action(
-        self,
-        obs_dict: dict,
-        *,
-        generator: torch.Generator | None = None,
-        rtc_prefix: torch.Tensor | None = None,
-        delay_steps: int = 0,
-        rtc_guidance_cap: float = 0.0,
+        self, obs_dict: dict, *, generator: torch.Generator | None = None,
+        rtc_prefix: torch.Tensor | None = None, delay_steps: int = 0, rtc_guidance_cap: float = 0.0,
     ) -> torch.Tensor:
         # Deployment supplies validated, device-local observations and physical actions.
         kwargs = {}

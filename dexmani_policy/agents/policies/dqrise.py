@@ -1,12 +1,12 @@
-from __future__ import annotations
-
 import torch
 
 from dexmani_policy.agents.action_repr.codebook import HandStateCodebook
-from dexmani_policy.agents.obs_encoder.rgb_point import RGBPointObservationEncoder
+from dexmani_policy.agents.backbones.ditx import DiTX
+from dexmani_policy.agents.decoders.flow_matching import build_ditx_flow
+from dexmani_policy.agents.encoders.rgb_point import RGBPointEncoder
 from dexmani_policy.agents.policies.base import Policy
-from dexmani_policy.agents.policies.flowmatch import build_ditx_flow
-from dexmani_policy.common.config import CALIBRATED_POINT_CLOUD_FIELDS, arm_hand_dims
+from dexmani_policy.common.actions import arm_hand_dims
+from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS
 
 
 class DQRISE(Policy):
@@ -19,8 +19,8 @@ class DQRISE(Policy):
         center_rotvec: bool = False,
     ) -> None:
         self.arm_dim, self.hand_dim = arm_hand_dims(action_dim)
-        obs_encoder = RGBPointObservationEncoder(n_obs_steps=n_obs_steps, **encoder)
-        action_decoder = build_ditx_flow(obs_encoder, horizon, self.arm_dim + 1, backbone, decoder)
+        obs_encoder = RGBPointEncoder(n_obs_steps=n_obs_steps, **encoder)
+        action_decoder = build_ditx_flow(DiTX, obs_encoder, horizon, self.arm_dim + 1, backbone, decoder)
         super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, center_rotvec=center_rotvec)
         self.hand_codebook = HandStateCodebook(self.hand_dim, num_codes)
 

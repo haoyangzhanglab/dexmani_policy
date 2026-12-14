@@ -2,16 +2,13 @@
 
 import argparse
 
-from dexmani_policy.evaluation.seeds import (
-    DEFAULT_EPISODES_PER_SEED,
-    DEFAULT_EVAL_SEEDS,
-)
+from dexmani_policy.evaluation.protocol import DEFAULT_EPISODES_PER_SEED, DEFAULT_EVAL_SEEDS, evaluate_policy
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
     parser.add_argument("run_dir", help="Training run directory")
-    parser.add_argument("--checkpoint", help="Absolute path or path relative to run_dir (default: checkpoints/latest.pt)")
+    parser.add_argument("--checkpoint", help="Absolute or relative to run_dir (default: checkpoints/latest.pt)")
     parser.add_argument("--weights", choices=("ema", "raw"), help="Inference weights (default from checkpoint)")
     parser.add_argument("--eval-seeds", nargs="+", type=int,
                         help=f"Distinct evaluation seeds in run order (default: {DEFAULT_EVAL_SEEDS})")
@@ -32,11 +29,7 @@ def main(argv=None):
                         help="Only read frames used for inference (without video)")
     parser.add_argument("--env-rebuild-interval", type=int,
                         help="Build a fresh DexManiSim environment every N episodes (0 disables periodic rebuilds)")
-    args = parser.parse_args(argv)
-
-    from dexmani_policy.evaluation.rollout import evaluate_policy
-
-    evaluate_policy(**vars(args))
+    evaluate_policy(**vars(parser.parse_args(argv)))
 
 
 if __name__ == "__main__":

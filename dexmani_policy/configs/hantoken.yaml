@@ -1,4 +1,4 @@
-defaults: [common, rgb_point, _self_]
+defaults: [base/policy, base/rgb_point, _self_]
 
 policy_name: hantoken  # 训练时使用 +eval=dexjoco_env。
 horizon: 33

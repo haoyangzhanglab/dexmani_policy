@@ -1,32 +1,24 @@
-from __future__ import annotations
-
 import torch
 from torch import nn
 
-from dexmani_policy.agents.action_decoders.backbones.ditx import ConsistencyDiTX
-from dexmani_policy.agents.action_decoders.flow import ConsistencyFlow
-from dexmani_policy.agents.obs_encoder.pointcloud.ops import preprocess_point_cloud
-from dexmani_policy.agents.obs_encoder.pointcloud.pointnet import PointNetDense
-from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
+from dexmani_policy.agents.backbones.ditx import ConsistencyDiTX
+from dexmani_policy.agents.decoders.consistency import ConsistencyFlow
+from dexmani_policy.agents.encoders.pointcloud.pointnet import DensePointNet
+from dexmani_policy.agents.encoders.pointcloud.sampling import subsample_points
+from dexmani_policy.agents.layers import StateEncoder
 from dexmani_policy.agents.policies.base import Policy
 
 
 class ManiFlowEncoder(nn.Module):
-    """Dense XYZRGB and state tokens in frame-major order [B,T*N,D]."""
+    """Condition each point on its frame state, preserving [B, T*N, D] tokens."""
 
     def __init__(
-        self,
-        pc_dim: int,
-        state_dim: int,
-        num_points: int,
-        n_obs_steps: int,
-        state_out_dim: int,
-        pc_encoder_config: dict | None,
-        fps_random_start: bool,
-        state_key: str,
+        self, pc_dim: int, state_dim: int, num_points: int, n_obs_steps: int,
+        state_out_dim: int, pc_encoder_config: dict | None,
+        fps_random_start: bool, state_key: str,
     ) -> None:
         super().__init__()
-        self.pc_encoder = PointNetDense(input_channels=pc_dim, **(pc_encoder_config or {}))
+        self.pc_encoder = DensePointNet(input_channels=pc_dim, **(pc_encoder_config or {}))
         self.state_key = state_key
         self.state_encoder = StateEncoder(state_dim, state_out_dim)
         self.num_points = num_points
@@ -36,23 +28,20 @@ class ManiFlowEncoder(nn.Module):
         self.out_dim = self.pc_encoder.out_dim + self.state_encoder.out_dim
 
     def forward(self, obs: dict) -> torch.Tensor:
-        pc = preprocess_point_cloud(
+        pc = subsample_points(
             obs["point_cloud"], self.num_points, random_start=self.training and self.fps_random_start,
         )
 
-        pc_features = self.pc_encoder(pc)
-
-        state_features = self.state_encoder(obs[self.state_key])
-        state_features = state_features.unsqueeze(1).expand(-1, pc_features.size(1), -1)
-        features = torch.cat([pc_features, state_features], dim=-1)
-
+        point_tokens = self.pc_encoder(pc)
+        state = self.state_encoder(obs[self.state_key]).unsqueeze(1)
+        features = torch.cat((point_tokens, state.expand(-1, point_tokens.shape[1], -1)), dim=-1)
         return features.unflatten(0, (-1, self.n_obs_steps)).flatten(1, 2)
 
 
 class ManiFlow(Policy):
     supported_action_keys = ("action", "action_ee", "action_rotvec")
     supports_rtc = True
-    requires_ema_for_loss = True
+    requires_ema_for_loss = True  # ConsistencyFlow uses the EMA decoder as its teacher.
 
     def __init__(
         self, horizon: int, n_obs_steps: int, action_dim: int,
@@ -67,7 +56,6 @@ class ManiFlow(Policy):
         super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, center_rotvec=center_rotvec)
 
     def forward(self, batch: dict, *, log_metrics: bool = True, ema_decoder: ConsistencyFlow | None = None):
-        return self.action_decoder.compute_loss(
-            self.encode_obs(batch["obs"]), self.encode_actions(batch["action"]),
-            ema_decoder=ema_decoder, log_metrics=log_metrics,
-        )
+        condition = self.encode_obs(batch["obs"])
+        target = self.encode_actions(batch["action"])
+        return self.action_decoder.compute_loss(condition, target, ema_decoder=ema_decoder, log_metrics=log_metrics)

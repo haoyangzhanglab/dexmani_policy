@@ -1,4 +1,4 @@
-defaults: [common, ditx_flow, _self_]
+defaults: [base/policy, base/ditx_flow, _self_]
 
 policy_name: hand_query
 
@@ -44,7 +44,3 @@ agent:
     geometry_num_bands: 4
     geometry_scale: 0.10
     geometry_hidden_dim: 64
-
-optimizer:
-  obs_lr: 1.0e-4
-  obs_weight_decay: 1.0e-6

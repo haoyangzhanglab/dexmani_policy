@@ -3,9 +3,7 @@
 import argparse
 from pathlib import Path
 
-from omegaconf import OmegaConf
-
-from dexmani_policy.common.config import positive_int
+from dexmani_policy.common.validation import positive_int
 
 
 def main(argv=None):
@@ -18,22 +16,22 @@ def main(argv=None):
     parser.add_argument("--wandb", action="store_true")
     args = parser.parse_args(argv)
 
-    from dexmani_policy.common.checkpoint import load_checkpoint
+    from dexmani_policy.common.io import load_checkpoint
 
     directory = args.run.expanduser().resolve()
     checkpoint = load_checkpoint(directory / "checkpoints/latest.pt")
-    cfg = OmegaConf.create(checkpoint["effective_config"])
-    cfg.workspace.output_dir = str(directory)
-    cfg.workspace.wandb_enabled = args.wandb
+    cfg = checkpoint["effective_config"]
+    cfg["workspace"]["output_dir"] = str(directory)
+    cfg["workspace"]["wandb_enabled"] = args.wandb
     if args.device is not None:
-        cfg.training.device = args.device
+        cfg["training"]["device"] = args.device
     if args.zarr_path is not None:
-        cfg.zarr_path = args.zarr_path
+        cfg["zarr_path"] = args.zarr_path
     if args.num_workers is not None:
-        cfg.dataloader.num_workers = args.num_workers
+        cfg["dataloader"]["num_workers"] = args.num_workers
     if args.total_steps is not None:
-        cfg.training.loop.total_train_steps = positive_int(args.total_steps, "total_steps")
-    if checkpoint["global_step"] >= cfg.training.loop.total_train_steps:
+        cfg["training"]["loop"]["total_train_steps"] = positive_int(args.total_steps, "total_steps")
+    if checkpoint["global_step"] >= cfg["training"]["loop"]["total_train_steps"]:
         print(f"Training already complete at step {checkpoint['global_step']}")
         return
 

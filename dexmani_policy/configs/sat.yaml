@@ -1,11 +1,6 @@
-defaults: [common, rgb_point, _self_]
+defaults: [base/policy, base/rgb_point, _self_]
 
 policy_name: sat
-
-dataset:
-  augmentation_cfg:
-    state:
-      noise: {noise_std: 0.0002, prob: 1.0}
 
 normalization:
   joint_state: limits

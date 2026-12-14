@@ -1,15 +1,12 @@
 from collections.abc import Sequence
-from itertools import compress
+from math import prod
 from pathlib import Path
 
 import numpy as np
 import zarr
 
-from dexmani_policy.common.config import (
-    POINT_CLOUD_FIELDS,
-    validate_frame_array,
-    validate_frames,
-)
+from dexmani_policy.common.observations import POINT_CLOUD_FIELDS, frame_dtype, validate_frame_array, validate_frames
+from dexmani_policy.common.validation import positive_int
 
 
 class EpisodeStore:
@@ -33,11 +30,10 @@ class EpisodeStore:
         if np.any(self.episode_lengths <= 0):
             raise ValueError("Episode boundaries must be positive and strictly increasing")
 
-        self.n_episodes = len(ends)
         self.episode_ids: Sequence[int | str]
         if self.attrs.get("format") == "dexmani.real.canonical":
             sources = self.attrs["source_episodes"]
-            if not isinstance(sources, list) or len(sources) != self.n_episodes or not all(
+            if not isinstance(sources, list) or len(sources) != len(ends) or not all(
                 isinstance(s, str) and s for s in sources
             ):
                 raise ValueError("source_episodes must identify every real demonstration segment")
@@ -49,7 +45,7 @@ class EpisodeStore:
             self.episode_ids = seeds.tolist()
         else:
             # DexJoCo exports episodes in their original episode_index order.
-            self.episode_ids = range(self.n_episodes)
+            self.episode_ids = range(len(ends))
 
         fields = group["data"]
         self.data = {key: fields[point_cloud_key if key == "point_cloud" else key] for key in keys}
@@ -67,27 +63,57 @@ class EpisodeStore:
     def __getitem__(self, key):
         return self.data[key]
 
-    def source_groups(self, episode_mask=None):
-        return set(self.episode_ids if episode_mask is None else compress(self.episode_ids, episode_mask))
+    def check_task(self, task_name):
+        if self.attrs["task_name"] != task_name:
+            raise ValueError(f"Dataset task mismatch: dataset={self.attrs['task_name']}, config={task_name}")
 
-    def read_vectors(self, key, rows, *, start_dim=0):
-        """Load selected action or state frames once, in episode order."""
-        values = self[key].oindex[rows, start_dim:].astype(np.float32, copy=False)
-        validate_frames(key, values, rows, start_dim=start_dim)
+    def split(
+        self, *, seed: int = 42,
+        max_train_episodes: int | None = None, val_episodes: int = 0, val_after_train: bool = False,
+    ) -> tuple[np.ndarray, np.ndarray, dict]:
+        """Split source demonstrations once and keep every segment of a source together."""
+        sources = list(dict.fromkeys(self.episode_ids))
+        if type(val_episodes) is not int or not 0 <= val_episodes < len(sources):
+            raise ValueError("val_episodes must be a nonnegative integer leaving at least one training source")
+        available = len(sources) - val_episodes
+        train_count = available
+        if max_train_episodes is not None:
+            train_count = min(available, positive_int(max_train_episodes, "max_train_episodes"))
+
+        order = np.random.default_rng(seed).permutation(len(sources))
+        # VQ selection follows the fitting subset. Policy validation stays at the end.
+        val_start = train_count if val_after_train else available
+        train = {sources[i] for i in order[:train_count]}
+        val = {sources[i] for i in order[val_start:val_start + val_episodes]}
+        train_mask = np.array([source in train for source in self.episode_ids])
+        val_mask = np.array([source in val for source in self.episode_ids])
+        return train_mask, val_mask, {"train_episode_ids": sorted(train), "val_episode_ids": sorted(val)}
+
+    def read_episodes(self, key, episode_mask):
+        """Pack a split once, before DataLoader workers fork. Windows use independent gathers."""
+        count = self.episode_lengths[episode_mask].sum()
+        values = np.empty((count, *self.frame_shapes[key]), dtype=frame_dtype(key))
+        # Group small adjacent chunks into ~8 MiB reads without crossing split boundaries.
+        array = self[key]
+        chunk_bytes = array.chunks[0] * prod(array.shape[1:]) * array.dtype.itemsize
+        chunks_per_read = max(1, (8 << 20) // chunk_bytes)
+        start = 0
+        for block in self.iter_chunks(key, episode_mask, chunks_per_read=chunks_per_read):
+            values[start:start + len(block)] = block
+            start += len(block)
         return values
 
-    def read_rows_by_chunk(self, key, rows):
+    def read_rows(self, key, rows):
         """Gather image, point or label windows with one read per touched Zarr chunk."""
         array = self[key]
         shape = self.frame_shapes[key]
         flat = rows.ravel()
-        dtype = np.uint8 if key == "rgb" else np.float32
         if not flat.size:
-            return np.empty(rows.shape + shape, dtype=dtype)
+            return np.empty(rows.shape + shape, dtype=frame_dtype(key))
         if np.all(np.diff(flat) == 1):
             return self.read_chunk(key, flat[0], flat[-1] + 1).reshape(rows.shape + shape)
 
-        output = np.empty((flat.size, *shape), dtype=dtype)
+        output = np.empty((flat.size, *shape), dtype=frame_dtype(key))
         order = flat.argsort()
         chunks = flat[order] // array.chunks[0]
         for positions in np.split(order, np.flatnonzero(np.diff(chunks)) + 1):
@@ -100,13 +126,13 @@ class EpisodeStore:
 
     def read_chunk(self, key, start, stop):
         data = self[key][start:stop, ..., :self.frame_shapes[key][-1]]
-        values = np.asarray(data, dtype=np.uint8 if key == "rgb" else np.float32, order="C")
+        values = np.asarray(data, dtype=frame_dtype(key), order="C")
         validate_frames(key, values, range(start, stop))
         return values
 
-    def iter_chunks(self, key, episode_mask):
-        """Stream only training spans, keeping point-cloud statistics bounded by chunk size."""
-        step = self[key].chunks[0]
+    def iter_chunks(self, key, episode_mask, *, chunks_per_read=1):
+        """Stream selected spans. Normalization consumes one storage chunk at a time."""
+        step = self[key].chunks[0] * chunks_per_read
         edges = np.flatnonzero(np.diff(episode_mask, prepend=False, append=False))
         spans = np.r_[0, self.episode_ends][edges].reshape(-1, 2)
         for start, end in spans.tolist():

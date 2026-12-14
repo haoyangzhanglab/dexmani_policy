@@ -20,6 +20,7 @@ dataset:
   seed: 42
   val_episodes: 0
   max_train_episodes: null
+  stream_fields: []
 
 dataloader:
   batch_size: 256

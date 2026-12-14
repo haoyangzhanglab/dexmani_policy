@@ -4,14 +4,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import torch
 
-from dexmani_policy.common.config import (
-    POINT_CLOUD_FIELDS,
-    InvalidObservationError,
-    nonnegative_float,
-    validate_frame_array,
-    validate_frames,
-)
+from dexmani_policy.agents.build import build_policy
+from dexmani_policy.common.camera import preprocess_rgb
+from dexmani_policy.common.io import load_checkpoint
+from dexmani_policy.common.observations import POINT_CLOUD_FIELDS, frame_dtype, validate_frame_array, validate_frames
+from dexmani_policy.common.runtime import get_rng_state, set_rng_state
+from dexmani_policy.common.validation import nonnegative_float
 
 __all__ = ["PolicyInfo", "PolicyRuntime", "load_policy"]
 
@@ -41,10 +41,6 @@ def load_policy(path, *, weights=None, inference_steps=None, device="cuda:0", se
 
 def restore_policy(path, *, weights, inference_steps, device, seed=0):
     """Restore one inference runtime and the experiment settings used for evaluation."""
-    from dexmani_policy.agents.policies.base import instantiate_policy
-    from dexmani_policy.common.checkpoint import load_checkpoint
-    from dexmani_policy.common.pytorch_util import get_rng_state, set_rng_state
-
     if type(seed) is not int or seed < 0:
         raise ValueError("seed must be a non-negative integer")
     path = Path(path).expanduser().resolve()
@@ -55,9 +51,8 @@ def restore_policy(path, *, weights, inference_steps, device, seed=0):
     step = checkpoint["global_step"]
     if weights is None:
         weights = "ema" if cfg["training"]["use_ema"] else "raw"
-    if weights not in {"ema", "raw"}:
-        raise ValueError("weights must be ema or raw")
-    state = checkpoint["ema_model_state"] if weights == "ema" else checkpoint["model_state"]
+    state_key = {"ema": "ema_model_state", "raw": "model_state"}[weights]
+    state = checkpoint[state_key]
     if state is None:
         raise ValueError("Requested EMA weights are absent; select raw explicitly")
     del checkpoint
@@ -65,11 +60,14 @@ def restore_policy(path, *, weights, inference_steps, device, seed=0):
         cfg["agent"]["decoder"]["num_inference_steps"] = inference_steps
     rng_state = get_rng_state()
     try:
-        agent = instantiate_policy(cfg)
+        agent = build_policy(cfg, state_dict=state)
     finally:
         set_rng_state(rng_state)
 
-    agent.load_for_inference(state, device)
+    agent.to(device=device, dtype=torch.float32).eval()
+    rgb_encoder = getattr(agent.obs_encoder, "rgb_encoder", None)
+    if rgb_encoder is not None and rgb_encoder.tune_mode == "lora":
+        rgb_encoder.backbone = rgb_encoder.backbone.merge_and_unload(safe_merge=True)
 
     dataset = cfg["dataset"]
     dims = {key: cfg["normalization_dims"][key] for key in dataset["sensor_modalities"]}
@@ -98,8 +96,6 @@ def restore_policy(path, *, weights, inference_steps, device, seed=0):
 
 class PolicyRuntime:
     def __init__(self, agent, info, *, observation_dims, seed):
-        import torch
-
         self.agent = agent
         self.info = info
         self.observation_dims = observation_dims
@@ -108,9 +104,25 @@ class PolicyRuntime:
     def reset_episode(self, *, seed=None):
         self.generator.manual_seed(self.generator.initial_seed() if seed is None else seed)
 
-    def prepare_rtc_prefix(self, rtc_prefix, delay_steps, rtc_guidance_cap):
-        import torch
+    def prepare_observations(self, observation):
+        n_obs_steps = self.info.n_obs_steps
+        tensors = {}
+        for name, width in self.observation_dims.items():
+            value = np.asarray(observation[name])
+            validate_frame_array(name, value, width=width)
+            if len(value) < n_obs_steps:
+                raise ValueError(f"Policy history {name} requires at least {n_obs_steps} frames")
+            value = value[-n_obs_steps:]
+            if name in POINT_CLOUD_FIELDS:
+                value = value[..., :width]
+            value = contiguous_numpy(value, dtype=frame_dtype(name))
+            validate_frames(name, value)
+            tensors[name] = torch.from_numpy(value).unsqueeze(0)
+        if "rgb" in tensors:
+            preprocess_rgb(tensors, **self.info.rgb_preprocessing)
+        return {name: tensor.to(self.generator.device, non_blocking=True) for name, tensor in tensors.items()}
 
+    def prepare_rtc_prefix(self, rtc_prefix, delay_steps, rtc_guidance_cap):
         info = self.info
         if type(delay_steps) is not int or delay_steps < 0:
             raise ValueError("delay_steps must be a nonnegative integer")
@@ -132,19 +144,14 @@ class PolicyRuntime:
             raise ValueError("Nonfinite physical RTC prefix")
         if not len(prefix) or rtc_guidance_cap == 0:
             return None
-        return torch.from_numpy(prefix).unsqueeze(0).to(self.generator.device)
+        return torch.from_numpy(prefix).unsqueeze(0).to(self.generator.device, non_blocking=True)
 
     def predict(self, observation, *, rtc_prefix=None, delay_steps=0, rtc_guidance_cap=0.0):
         """返回由策略解码并反归一化的完整未来动作窗口。"""
-        import torch
-
         info = self.info
         device = self.generator.device
         prefix = self.prepare_rtc_prefix(rtc_prefix, delay_steps, rtc_guidance_cap)
-        observations = prepare_observations(
-            observation, observation_dims=self.observation_dims, device=device,
-            n_obs_steps=info.n_obs_steps, rgb_preprocessing=info.rgb_preprocessing,
-        )
+        observations = self.prepare_observations(observation)
         with torch.inference_mode(), torch.autocast(device_type=device.type, enabled=False):
             prediction = self.agent.predict_action(
                 observations, generator=self.generator, rtc_prefix=prefix,
@@ -172,32 +179,10 @@ class PolicyRuntime:
         self.agent = None
 
 
-def contiguous_numpy(value, dtype=None):
+def contiguous_numpy(value, *, dtype):
     with np.errstate(over="ignore"):
         value = np.asarray(value, dtype=dtype, order="C")
     # Singleton 轴的负 stride 也可能被 NumPy 视为连续，Torch 不接受它。
     if any(stride < 0 for stride in value.strides):
         value = value.copy(order="C")
     return value
-
-
-def prepare_observations(observation, *, observation_dims, n_obs_steps, rgb_preprocessing, device):
-    import torch
-
-    tensors = {}
-    for name, width in observation_dims.items():
-        value = np.asarray(observation[name])
-        validate_frame_array(name, value, width=width)
-        if len(value) < n_obs_steps:
-            raise InvalidObservationError(f"Policy history {name} requires at least {n_obs_steps} frames")
-        value = value[-n_obs_steps:]
-        if name in POINT_CLOUD_FIELDS:
-            value = value[..., :width]
-        value = contiguous_numpy(value, dtype=np.uint8 if name == "rgb" else np.float32)
-        validate_frames(name, value)
-        tensors[name] = torch.from_numpy(value).unsqueeze(0)
-    if "rgb" in tensors:
-        from dexmani_policy.common.image_util import preprocess_rgb
-
-        preprocess_rgb(tensors, **rgb_preprocessing)
-    return {name: tensor.to(device) for name, tensor in tensors.items()}

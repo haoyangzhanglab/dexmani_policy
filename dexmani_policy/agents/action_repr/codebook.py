@@ -1,9 +1,9 @@
 """PC1-ordered hand states with scalar policy ranks in [-1, 1]."""
 
-from __future__ import annotations
-
 import torch
 from torch import Tensor, nn
+
+LEARNED_RVQ_WEIGHTS = {"equal_weight_pc1_radians": False, "xhand_learned_rvq_pc1": True}
 
 
 def codebook_distances(values: Tensor, prototypes: Tensor) -> Tensor:

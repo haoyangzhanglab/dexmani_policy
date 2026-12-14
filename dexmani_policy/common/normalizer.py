@@ -1,7 +1,43 @@
+"""Affine transforms shared by policies, pretraining and inference."""
+
 import torch
 from torch import nn
 
-from dexmani_policy.common.config import FIXED_OBSERVATION_SHAPES
+from dexmani_policy.common.observations import FIXED_OBSERVATION_SHAPES
+
+
+def fit_limits(chunks):
+    extrema = (torch.aminmax(values, dim=0) for values in chunks)
+    low, high = next(extrema)
+    for chunk_min, chunk_max in extrema:
+        low = torch.minimum(low, chunk_min)
+        high = torch.maximum(high, chunk_max)
+    low, high = low.float(), high.float()
+    span = high - low
+    constant = span < 1e-4
+    scale = 2 / span.masked_fill(constant, 2)
+    offset = -1 - scale * low
+    offset[constant] = -low[constant]
+    return scale, offset
+
+
+def fit_mean_std(chunks):
+    count = 0
+    # A cached point cloud can hold tens of millions of rows. Bound the temporary FP64 copy.
+    for values in (block for chunk in chunks for block in chunk.split(1 << 20)):
+        n = len(values)
+        variance, chunk_mean = torch.var_mean(values.double(), dim=0, correction=0)
+        if count == 0:
+            mean, m2 = chunk_mean, variance * n
+        else:
+            # Combine central moments, weighting each chunk by its sample count.
+            delta = chunk_mean - mean
+            m2 += variance * n + delta.square() * (count * n / (count + n))
+            mean += delta * (n / (count + n))
+        count += n
+    std = (m2 / count).sqrt()
+    scale = std.masked_fill(std < 1e-4, 1).reciprocal()
+    return scale, -mean * scale
 
 
 class FieldNormalizer(nn.Module):
@@ -27,45 +63,13 @@ class FieldNormalizer(nn.Module):
         return (value - self.offset).div_(self.scale)
 
 
-def fit_limits(chunks):
-    extrema = (torch.aminmax(values, dim=0) for values in chunks)
-    low, high = next(extrema)
-    for chunk_min, chunk_max in extrema:
-        low = torch.minimum(low, chunk_min)
-        high = torch.maximum(high, chunk_max)
-    low, high = low.float(), high.float()
-    span = high - low
-    constant = span < 1e-4
-    scale = 2 / span.masked_fill(constant, 2)
-    offset = -1 - scale * low
-    offset[constant] = -low[constant]
-    return scale, offset
-
-
-def fit_mean_std(chunks):
-    count = 0
-    for values in chunks:
-        n = len(values)
-        variance, chunk_mean = torch.var_mean(values.double(), dim=0, correction=0)
-        if count == 0:
-            mean, m2 = chunk_mean, variance * n
-        else:
-            # Combine central moments, weighting each chunk by its sample count.
-            delta = chunk_mean - mean
-            m2 += variance * n + delta.square() * (count * n / (count + n))
-            mean += delta * (n / (count + n))
-        count += n
-    std = (m2 / count).sqrt()
-    scale = std.masked_fill(std < 1e-4, 1).reciprocal()
-    return scale, -mean * scale
-
-
 class LinearNormalizer(nn.Module):
     def __init__(self, dims, modes, *, required_identity_fields=()):
         super().__init__()
+        self.modes = dict(modes)
         self.fields = nn.ModuleDict()
         for key, width in dims.items():
-            mode = modes[key]
+            mode = self.modes[key]
             if mode == "identity":
                 if key == "action":
                     raise ValueError("action must use limits or mean_std")

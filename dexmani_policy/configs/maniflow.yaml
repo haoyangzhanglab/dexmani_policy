@@ -1,4 +1,4 @@
-defaults: [common, _self_]
+defaults: [base/policy, _self_]
 
 policy_name: maniflow
 
@@ -53,8 +53,6 @@ agent:
 optimizer:
   weight_decay: 1.0e-3
   betas: [0.9, 0.95]
-  obs_lr: 1.0e-4
-  obs_weight_decay: 1.0e-6
 
 training:
   use_compile: true

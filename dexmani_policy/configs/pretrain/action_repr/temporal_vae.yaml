@@ -1,8 +1,8 @@
 # @package _global_
 defaults:
-  - /common
+  - /base/policy
   - _self_
-  - /eval: dexjoco_env
+  - override /eval@_here_: dexjoco_env
 
 policy_name: pretrain/temporal_vae
 
@@ -28,6 +28,9 @@ agent:
 
 optimizer:
   lr: 6.0e-4
+  # 条件 VAE 的观测编码器沿用本配方的 lr 和 weight_decay。
+  obs_lr: null
+  obs_weight_decay: null
   betas: [0.9, 0.95]
 
 training:

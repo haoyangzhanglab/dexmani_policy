@@ -1,29 +1,24 @@
-from __future__ import annotations
-
 import torch
 from torch import nn
 
-from dexmani_policy.agents.action_decoders.backbones.unet1d import ConditionalUNet1D
-from dexmani_policy.agents.action_decoders.diffusion import Diffusion
-from dexmani_policy.agents.obs_encoder.proprio import StateEncoder
-from dexmani_policy.agents.obs_encoder.rgb.build import build_rgb_encoder
+from dexmani_policy.agents.backbones.unet1d import ConditionalUNet1D
+from dexmani_policy.agents.decoders.diffusion import DiffusionDecoder
+from dexmani_policy.agents.layers import StateEncoder
 from dexmani_policy.agents.policies.base import Policy
 
 
 class DPEncoder(nn.Module):
+    """Flatten RGB and proprioceptive features into a global condition [B, T*D]."""
+
     def __init__(
-        self,
-        rgb_backbone_name: str,
-        state_dim: int,
-        state_key: str,
-        n_obs_steps: int,
-        state_out_dim: int,
-        rgb_backbone_config: dict,
+        self, rgb_backbone_name: str,
+        state_dim: int, state_key: str,
+        n_obs_steps: int, state_out_dim: int, rgb_backbone_config: dict,
     ) -> None:
+        from dexmani_policy.agents.encoders.rgb import build_rgb_encoder
+
         super().__init__()
-        self.rgb_encoder, self.image_processor = build_rgb_encoder(
-            rgb_backbone_name, config=rgb_backbone_config
-        )
+        self.rgb_encoder, self.image_processor = build_rgb_encoder(rgb_backbone_name, rgb_backbone_config)
         self.state_encoder = StateEncoder(state_dim, state_out_dim)
         self.state_key = state_key
         self.n_obs_steps = n_obs_steps
@@ -46,5 +41,5 @@ class DP(Policy):
     ) -> None:
         obs_encoder = self.encoder_class(n_obs_steps=n_obs_steps, **encoder)
         model = ConditionalUNet1D(horizon=horizon, input_dim=action_dim, context_dim=obs_encoder.out_dim, **backbone)
-        action_decoder = Diffusion(model, **decoder)
+        action_decoder = DiffusionDecoder(model, **decoder)
         super().__init__(obs_encoder, action_decoder, horizon, n_obs_steps, center_rotvec=center_rotvec)
