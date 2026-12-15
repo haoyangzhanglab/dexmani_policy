@@ -1,0 +1,12 @@
+defaults: [hand_query, _self_]
+
+policy_name: sar_hq
+
+policy:
+  _target_: dexmani_policy.policy.sar_hq_policy.SARHQPolicy
+  backbone:
+    # 在指定的 DiTX 层检索场景几何特征。
+    retrieval_layers: [2, 4, 6]
+    retrieval_num_heads: 4
+    metric_scale: 0.2
+    metric_value: true

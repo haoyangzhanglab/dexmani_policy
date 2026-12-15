@@ -1,0 +1,10 @@
+defaults: [flowmatch, _self_]
+
+policy_name: dqrise
+
+initialization:
+  _target_: dexmani_policy.training.initialization.initialize_dqrise
+  codebook: ???  # 指定 VQ-VAE 导出的 codebook.npz。
+
+policy:
+  _target_: dexmani_policy.policy.dqrise_policy.DQRISEPolicy

@@ -1,0 +1,10 @@
+defaults: [flowmatch, _self_, {override env: dexjoco}]
+
+policy_name: cola_flow
+
+initialization:
+  _target_: dexmani_policy.training.initialization.initialize_latent_policy
+  action_vae: ???  # temporal_vae 的 checkpoint。
+
+policy:
+  _target_: dexmani_policy.policy.latent_flow_policy.CoLAFlowPolicy

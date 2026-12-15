@@ -52,7 +52,9 @@ def preprocess_rgb(
                     window = window[..., top:top + crop_h, left:left + crop_w]
                 windows.append(color_augmentation(window) if color_augmentation is not None else window)
         rgb = torch.stack(windows)
-    obs["rgb"] = rgb.contiguous() if seeds is not None else rgb
+    # Keep the HWC storage when no crop or augmentation materialized a new batch.
+    # Pinning and device transfer can use this view without a full CPU transpose.
+    obs["rgb"] = rgb
 
     if "camera_intrinsic" in obs and (input_hw != (height, width) or offsets):
         intrinsic = obs["camera_intrinsic"].unflatten(-1, (3, 3))
@@ -66,7 +68,7 @@ def preprocess_rgb(
 @torch.no_grad()
 def project_points_to_grid(
     points: torch.Tensor, intrinsics: torch.Tensor, extrinsics: torch.Tensor,
-    input_hw: tuple[int, int], image_hw: tuple[int, int],
+    input_hw: Sequence[int], image_hw: Sequence[int],
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Map metric XYZ to grid_sample coordinates and mask points outside the camera frustum."""
     height, width = image_hw

@@ -1,0 +1,29 @@
+defaults: [base/policy, base/diffusion, _self_, {env: dexmani_sim}]
+
+policy_name: cordvip
+n_obs_steps: 3
+
+initialization:
+  _target_: dexmani_policy.training.initialization.initialize_cordvip
+  encoder: null  # 可指定预训练导出的 encoder.pt。
+
+dataset:
+  sensor_modalities: [hand_pointcloud, object_pointcloud, joint_state]
+
+normalization:
+  hand_pointcloud: limits
+  object_pointcloud: limits
+
+dataloader:
+  drop_last: false
+
+policy:
+  _target_: dexmani_policy.policy.diffusion_policy.CordViPPolicy
+  encoder:
+    pc_dim: 3
+  backbone:
+    diffusion_step_embed_dim: 64
+    down_dims: [512, 1024, 2048]
+
+training:
+  max_grad_norm: 0

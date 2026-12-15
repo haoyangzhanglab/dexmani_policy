@@ -1,0 +1,20 @@
+defaults: [base/policy, base/diffusion, _self_, {env: dexmani_sim}]
+
+policy_name: dp3
+
+dataset:
+  sensor_modalities: ["${policy.encoder.state_key}", point_cloud]
+
+normalization:
+  point_cloud: limits
+
+policy:
+  _target_: dexmani_policy.policy.diffusion_policy.DP3Policy
+  encoder:
+    state_key: joint_state
+    state_out_dim: 64
+    encoder_type: dp3  # dp3 使用 MLP，idp3 使用卷积。
+    pc_dim: 3
+    pc_out_dim: 64
+    num_points: 1024
+    fps_random_start: false

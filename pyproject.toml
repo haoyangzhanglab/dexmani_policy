@@ -32,7 +32,7 @@ where = ["."]
 include = ["dexmani_policy*"]
 
 [tool.setuptools.package-data]
-dexmani_policy = ["configs/*.yaml", "configs/*/*.yaml", "configs/pretrain/*/*.yaml"]
+dexmani_policy = ["config/*.yaml", "config/*/*.yaml"]
 
 [tool.ruff]
 line-length = 120

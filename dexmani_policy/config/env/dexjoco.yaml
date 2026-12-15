@@ -1,0 +1,21 @@
+# @package _global_
+task_name: water_plant
+zarr_path: robot_data/dexjoco/${task_name}.zarr
+action_key: action_rotvec
+
+normalization:
+  proprio: limits
+
+dataset:
+  point_cloud_key: point_cloud
+  augmentation_cfg:
+    state: null
+
+policy:
+  encoder:
+    state_key: proprio
+  center_rotvec: true
+
+env_runner:
+  _target_: dexmani_policy.env_runner.dexjoco_runner.DexJoCoRunner
+  env_kwargs: null

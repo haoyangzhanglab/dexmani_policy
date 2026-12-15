@@ -87,10 +87,6 @@ class EpisodeRunner:
         }
         if self.simulator == "dexmani_sim":
             result["failed"] = bool(info["failed"])
-        else:
-            diagnostics = {k: v for k, v in info.items() if k not in {"success", "success_condition", "is_success"}}
-            if diagnostics:
-                result["task_info"] = diagnostics
         if video:
             from dexmani_policy.evaluation.recording import save_episode_video
 

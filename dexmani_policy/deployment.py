@@ -6,12 +6,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from dexmani_policy.agents.build import build_policy
 from dexmani_policy.common.camera import preprocess_rgb
 from dexmani_policy.common.io import load_checkpoint
 from dexmani_policy.common.observations import POINT_CLOUD_FIELDS, frame_dtype, validate_frame_array, validate_frames
 from dexmani_policy.common.runtime import get_rng_state, set_rng_state
 from dexmani_policy.common.validation import nonnegative_float
+from dexmani_policy.policy.base_policy import build_policy
 
 __all__ = ["PolicyInfo", "PolicyRuntime", "load_policy"]
 
@@ -57,20 +57,20 @@ def restore_policy(path, *, weights, inference_steps, device, seed=0):
         raise ValueError("Requested EMA weights are absent; select raw explicitly")
     del checkpoint
     if inference_steps is not None:
-        cfg["agent"]["decoder"]["num_inference_steps"] = inference_steps
+        cfg["policy"]["decoder"]["num_inference_steps"] = inference_steps
     rng_state = get_rng_state()
     try:
-        agent = build_policy(cfg, state_dict=state)
+        model = build_policy(cfg, state_dict=state)
     finally:
         set_rng_state(rng_state)
 
-    agent.to(device=device, dtype=torch.float32).eval()
-    rgb_encoder = getattr(agent.obs_encoder, "rgb_encoder", None)
+    model.to(device=device, dtype=torch.float32).eval()
+    rgb_encoder = getattr(model.obs_encoder, "rgb_encoder", None)
     if rgb_encoder is not None and rgb_encoder.tune_mode == "lora":
         rgb_encoder.backbone = rgb_encoder.backbone.merge_and_unload(safe_merge=True)
 
     dataset = cfg["dataset"]
-    dims = {key: cfg["normalization_dims"][key] for key in dataset["sensor_modalities"]}
+    dims = {key: cfg["shape_meta"][key][-1] for key in dataset["sensor_modalities"]}
     rgb = {
         "resize_hw": dataset.get("rgb_preprocess_size"),
         "crop_hw": dataset.get("rgb_random_crop_size"),
@@ -78,28 +78,28 @@ def restore_policy(path, *, weights, inference_steps, device, seed=0):
     info = PolicyInfo(
         checkpoint_path=str(path),
         weights=weights,
-        inference_steps=cfg["agent"]["decoder"]["num_inference_steps"],
+        inference_steps=cfg["policy"]["decoder"]["num_inference_steps"],
         task_name=cfg["task_name"],
         observation_fields=tuple(dims),
         n_obs_steps=cfg["n_obs_steps"],
         n_action_steps=cfg["n_action_steps"],
-        future_steps=agent.future_steps,
-        control_action_dim=cfg["agent"]["action_dim"],
+        future_steps=model.future_steps,
+        control_action_dim=cfg["shape_meta"]["action"][-1],
         action_mode={"action": "joint", "action_ee": "eef", "action_rotvec": "eef_rotvec"}[cfg["action_key"]],
         rgb_preprocessing=rgb,
-        supports_rtc=agent.supports_rtc,
+        supports_rtc=model.supports_rtc,
         control_dt_s=cfg["control_dt_s"],
         data_processing=cfg["data_processing"],
     )
-    return PolicyRuntime(agent, info, observation_dims=dims, seed=seed), cfg, step
+    return PolicyRuntime(model, info, observation_dims=dims, seed=seed), cfg, step
 
 
 class PolicyRuntime:
-    def __init__(self, agent, info, *, observation_dims, seed):
-        self.agent = agent
+    def __init__(self, model, info, *, observation_dims, seed):
+        self.model = model
         self.info = info
         self.observation_dims = observation_dims
-        self.generator = torch.Generator(device=next(agent.parameters()).device).manual_seed(seed)
+        self.generator = torch.Generator(device=next(model.parameters()).device).manual_seed(seed)
 
     def reset_episode(self, *, seed=None):
         self.generator.manual_seed(self.generator.initial_seed() if seed is None else seed)
@@ -128,7 +128,7 @@ class PolicyRuntime:
             raise ValueError("delay_steps must be a nonnegative integer")
         nonnegative_float(rtc_guidance_cap, "rtc_guidance_cap")
         if not info.supports_rtc and (rtc_prefix is not None or delay_steps or rtc_guidance_cap):
-            raise NotImplementedError(f"{type(self.agent).__name__} does not support RTC")
+            raise NotImplementedError(f"{type(self.model).__name__} does not support RTC")
         if rtc_prefix is None:
             if delay_steps:
                 raise ValueError("delay_steps must be zero without an RTC prefix")
@@ -153,7 +153,7 @@ class PolicyRuntime:
         prefix = self.prepare_rtc_prefix(rtc_prefix, delay_steps, rtc_guidance_cap)
         observations = self.prepare_observations(observation)
         with torch.inference_mode(), torch.autocast(device_type=device.type, enabled=False):
-            prediction = self.agent.predict_action(
+            prediction = self.model.predict_action(
                 observations, generator=self.generator, rtc_prefix=prefix,
                 delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap,
             )
@@ -176,7 +176,7 @@ class PolicyRuntime:
             self.generator.set_state(generator_state)
 
     def close(self):
-        self.agent = None
+        self.model = None
 
 
 def contiguous_numpy(value, *, dtype):

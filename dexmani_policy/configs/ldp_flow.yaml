@@ -1,9 +1,0 @@
-defaults: [flowmatch, _self_]
-
-policy_name: ldp_flow  # 训练时使用 +eval=dexjoco_env。
-
-initialization:
-  action_vae: null  # conditional_temporal_vae 的 checkpoint。
-
-agent:
-  _target_: dexmani_policy.agents.policies.cola_flow.LDPFlow

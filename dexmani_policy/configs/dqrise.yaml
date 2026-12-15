@@ -1,9 +1,0 @@
-defaults: [flowmatch, _self_]
-
-policy_name: dqrise
-
-initialization:
-  codebook: null  # 指定 VQ-VAE 导出的 codebook.npz。
-
-agent:
-  _target_: dexmani_policy.agents.policies.dqrise.DQRISE

@@ -1,0 +1,11 @@
+# @package _global_
+# 标定 RGB 与点云的共享输入和编码器。
+defaults: [rgb, point_transformer, {/vision: dinov2}, _self_]
+
+dataset:
+  sensor_modalities: ["${policy.encoder.state_key}", point_cloud, rgb, camera_intrinsic, camera_extrinsic]
+
+normalization:
+  point_cloud: identity
+  camera_intrinsic: identity
+  camera_extrinsic: identity

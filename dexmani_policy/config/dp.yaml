@@ -1,0 +1,27 @@
+defaults: [base/policy, base/diffusion, base/rgb, {vision: resnet18}, _self_, {env: dexmani_sim}]
+
+policy_name: dp
+
+dataset:
+  sensor_modalities: ["${policy.encoder.state_key}", rgb]
+  rgb_preprocess_size: [84, 84]
+  rgb_random_crop_size: [76, 76]
+  rgb_color_aug:
+    _target_: dexmani_policy.dataset.transforms.build_image_augmentation
+    brightness: 0.3
+    contrast: 0.2
+    saturation: 0.2
+    hue: 0.05
+    grayscale_prob: 0.1
+    prob: 0.25
+
+dataloader:
+  batch_size: 64
+
+policy:
+  _target_: dexmani_policy.policy.diffusion_policy.DiffusionPolicy
+  encoder:
+    state_out_dim: 64
+
+training:
+  use_compile: true

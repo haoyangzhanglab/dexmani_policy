@@ -1,0 +1,20 @@
+# @package _global_
+defaults:
+  - _self_
+  - override /hydra/job_logging: stdout
+
+dataset:
+  seed: 42  # 固定示教划分，独立改变 training.seed。
+  val_episodes: 0
+  max_train_episodes: null
+
+workspace:
+  output_dir: ${hydra:runtime.output_dir}
+
+hydra:
+  output_subdir: null
+  run:
+    dir: experiments/${policy_name}/${task_name}/${now:%Y-%m-%d_%H-%M-%S}_seed${training.seed}
+  sweep:
+    dir: ${hydra.run.dir}
+    subdir: ${hydra.job.num}

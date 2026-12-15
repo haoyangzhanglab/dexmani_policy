@@ -1,69 +1,74 @@
 """Initialize a new policy from training demonstrations and optional pretrained components."""
 
+import logging
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from dexmani_policy.agents.build import build_policy
 from dexmani_policy.common.actions import arm_hand_dims
 from dexmani_policy.common.io import load_checkpoint, module_state
 from dexmani_policy.common.normalizer import FieldNormalizer, fit_mean_std
 from dexmani_policy.common.observations import dexjoco_observation_processing
+from dexmani_policy.policy.base_policy import build_policy
+
+logger = logging.getLogger(__name__)
 
 
-def initialize_policy(cfg, dataset):
-    """Each prior sets its architecture and coordinates before the common policy build."""
-    sources = cfg.get("initialization", {})
-    if sources.get("encoder") is not None:
-        return initialize_cordvip(cfg, dataset)
-    if "action_vae" in sources:
-        return initialize_latent_policy(cfg, dataset)
-    if "codebook" in sources:
-        return initialize_dqrise(cfg, dataset)
-    return build_normalized_policy(cfg, dataset)
+def check_pretraining_sources(dataset, name, task_name, sources):
+    """Count both fitting and model selection against the policy's training budget."""
+    task = dataset.episode_store.attrs["task_name"]
+    if task_name != task:
+        logger.warning("Using %s from %s for policy task %s", name, task_name, task)
+        return
+    held_out = sources.intersection(dataset.sources["val_episode_ids"])
+    if held_out:
+        raise ValueError(f"{name} used {len(held_out)} held-out policy sources")
+    extra = sources.difference(dataset.sources["train_episode_ids"])
+    if extra:
+        logger.warning("%s used %d sources outside the policy training split", name, len(extra))
 
 
 def build_normalized_policy(cfg, dataset, *, inherited=None):
     """Fit new fields on the training split, preserving the coordinates of any prior."""
-    encoder = cfg["agent"].get("encoder", {})
-    name = encoder.get("rgb_backbone_name")
-    if name:
-        from dexmani_policy.agents.encoders.rgb.backbone import resolve_rgb_config
+    source = cfg["initialization"].get("rgb")
+    if "rgb" in dataset.sensor_modalities:
+        rgb = cfg["policy"]["encoder"]["rgb"]
+        if source is None and rgb["tune_mode"] != "full":
+            raise ValueError("Frozen and LoRA backbones require initialization.rgb")
+        if rgb["name"] in ("dinov2", "siglip") and "architecture" not in rgb:
+            from transformers import AutoConfig, SiglipVisionConfig
 
-        source = cfg["initialization"]["rgb"]
-        encoder["rgb_backbone_config"] = resolve_rgb_config(name, encoder.get("rgb_backbone_config"), source)
+            config_class = SiglipVisionConfig if rgb["name"] == "siglip" else AutoConfig
+            rgb["architecture"] = config_class.from_pretrained(source).to_diff_dict()
 
     # Construct all layers before loading RGB weights to preserve seeded initialization.
     model = build_policy(cfg)
-    if name:
-        rgb = model.obs_encoder.rgb_encoder
-        if source is not None:
-            rgb.load_pretrained(source)
-        elif rgb.tune_mode != "full":
-            raise ValueError("Set initialization.rgb for a frozen or LoRA backbone, or use tune_mode=full")
+    if source is not None:
+        model.obs_encoder.rgb_encoder.load_pretrained(source)
     dataset.fit_normalizer(model.normalizer, inherited=inherited, center_rotvec=model.center_rotvec)
     return model.to(device=cfg["training"]["device"], dtype=torch.float32)
 
 
 def normalizer_states(state, keys):
-    return {key: module_state(state, f"fields.{key}") for key in keys}
+    return {key: module_state(state, key) for key in keys}
 
 
 def initialize_cordvip(cfg, dataset):
-    from dexmani_policy.agents.encoders.cordvip import ContactCoordinationEncoder
-
-    prior = load_checkpoint(cfg["initialization"]["encoder"])
-    dataset.check_pretraining_sources("CordViP encoder", prior["task_name"], set(prior["train_episode_ids"]))
+    source = cfg["initialization"]["encoder"]
+    if source is None:
+        return build_normalized_policy(cfg, dataset)
+    prior = load_checkpoint(source)
+    check_pretraining_sources(dataset, "CordViP encoder", prior["task_name"], set(prior["train_episode_ids"]))
     processing = cfg["data_processing"] or {}
     # Keep the coordinate system in which the encoder was trained.
-    for key in ContactCoordinationEncoder.input_dims:
+    for key in dataset.sensor_modalities:
         if prior["data_processing"].get(key) != processing.get(key):
             raise ValueError(f"CordViP encoder and policy dataset differ in {key} preprocessing")
         cfg["normalization"][key] = prior["normalization"][key]
-    inherited = normalizer_states(prior["normalizer_state"], ContactCoordinationEncoder.input_dims)
+    inherited = normalizer_states(prior["normalizer_state"], dataset.sensor_modalities)
     model = build_normalized_policy(cfg, dataset, inherited=inherited)
-    model.obs_encoder.interaction_encoder.load_state_dict(prior["encoder_state"])
+    model.obs_encoder.load_state_dict(prior["encoder_state"])
     return model
 
 
@@ -92,22 +97,22 @@ def initialize_latent_policy(cfg, dataset):
     ):
         if cfg[key] != saved[key]:
             raise ValueError(f"Action VAE and policy differ in {key}")
-    agent = cfg["agent"]
-    if agent["center_rotvec"] != saved["agent"]["center_rotvec"]:
+    policy_cfg = cfg["policy"]
+    if policy_cfg["center_rotvec"] != saved["policy"]["center_rotvec"]:
         raise ValueError("Action VAE and policy use different rotation references")
     obs_keys = saved["dataset"]["sensor_modalities"]
-    agent["vae"] = saved["agent"]["vae"]
+    policy_cfg["vae"] = saved["policy"]["vae"]
     if obs_keys:
-        agent["vae_encoder"] = saved["agent"]["encoder"]
+        policy_cfg["vae_encoder"] = saved["policy"]["encoder"]
         if dexjoco_observation_processing(cfg["data_processing"], obs_keys) != saved["data_processing"]:
             raise ValueError("Action VAE and policy use different observation processing")
-        if agent["encoder"]["pc_dim"] < agent["vae_encoder"]["pc_dim"]:
-            raise ValueError("XYZRGB action VAE requires agent.encoder.pc_dim=6 in the policy")
+        if policy_cfg["encoder"]["pc_dim"] < policy_cfg["vae_encoder"]["pc_dim"]:
+            raise ValueError("XYZRGB action VAE requires policy.encoder.pc_dim=6 in the policy")
         cfg["normalization"]["proprio"] = saved["normalization"]["proprio"]
     cfg["normalization"]["action"] = saved["normalization"]["action"]
 
     state = checkpoint["model_state"]
-    inherited = normalizer_states(module_state(state, "normalizer"), saved["normalization_dims"])
+    inherited = normalizer_states(module_state(state, "normalizer"), saved["shape_meta"])
     model = build_normalized_policy(cfg, dataset, inherited=inherited)
     if obs_keys:
         model.vae_encoder.load_state_dict(module_state(state, "obs_encoder"))
@@ -119,11 +124,11 @@ def initialize_latent_policy(cfg, dataset):
 
 
 def initialize_dqrise(cfg, dataset):
-    from dexmani_policy.agents.action_repr.codebook import LEARNED_RVQ_WEIGHTS
+    from dexmani_policy.model.action.codebook import LEARNED_RVQ_WEIGHTS
 
     if cfg["normalization"]["action"] != "limits":
         raise ValueError("DQ-RISE requires the codebook's limits normalization")
-    _, hand_dim = arm_hand_dims(cfg["agent"]["action_dim"])
+    _, hand_dim = arm_hand_dims(cfg["shape_meta"]["action"][-1])
     with np.load(Path(cfg["initialization"]["codebook"]).expanduser(), allow_pickle=False) as data:
         learned = LEARNED_RVQ_WEIGHTS[data["codebook_export"].item()]
         poses = torch.from_numpy(data["hand_prototypes"])
@@ -132,22 +137,24 @@ def initialize_dqrise(cfg, dataset):
         used = set(data["train_episode_ids"].tolist())
         if learned:  # XHand selects its table by validation MAE.
             used.update(data["val_episode_ids"].tolist())
-        dataset.check_pretraining_sources("VQ codebook", data["task_name"].item(), used)
+        check_pretraining_sources(dataset, "VQ codebook", data["task_name"].item(), used)
     if poses.ndim != 2 or poses.shape[1] != hand_dim or len(poses) == 0:
         raise ValueError(f"Hand codebook requires hand_prototypes shape [K>0,{hand_dim}]")
-    if scale.shape != (hand_dim,) or offset.shape != (hand_dim,):
-        raise ValueError(f"Hand normalizer requires {hand_dim} scales and offsets")
     if any(value.is_complex() or value.dtype == torch.bool for value in (poses, scale, offset)):
         raise ValueError("Hand codebook requires real numeric values")
-    poses, scale, offset = poses.float(), scale.float(), offset.float()
-    if not all(torch.isfinite(value).all() for value in (poses, scale, offset)) or (scale == 0).any():
-        raise ValueError("Hand poses and affine parameters must be finite with nonzero joint scales")
+    poses = poses.float()
+    if not torch.isfinite(poses).all():
+        raise ValueError("Hand prototypes must be finite")
+    hand = FieldNormalizer(scale, offset)
+    hand.validate("hand")
+    if hand.scale.shape != (hand_dim,):
+        raise ValueError(f"Hand normalizer requires {hand_dim} scales and offsets")
 
-    cfg["agent"]["num_codes"] = len(poses)
+    cfg["policy"]["num_codes"] = len(poses)
     model = build_normalized_policy(cfg, dataset)
     model.hand_codebook.hand_prototypes.copy_(poses)
     # Keep the arm in the policy's reference frame and the hand in the codebook's coordinates.
     action = model.normalizer["action"]
-    action.scale[model.arm_dim:].copy_(scale)
-    action.offset[model.arm_dim:].copy_(offset)
+    action.scale[model.arm_dim:].copy_(hand.scale)
+    action.offset[model.arm_dim:].copy_(hand.offset)
     return model

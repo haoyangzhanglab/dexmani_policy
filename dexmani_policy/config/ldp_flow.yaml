@@ -1,0 +1,7 @@
+defaults: [cola_flow, _self_]
+
+policy_name: ldp_flow
+
+policy:
+  # 与 CoLA 共用训练配置，第一阶段改用 conditional_temporal_vae。
+  _target_: dexmani_policy.policy.latent_flow_policy.LDPFlowPolicy

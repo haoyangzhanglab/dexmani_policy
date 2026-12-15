@@ -3,7 +3,7 @@
 import torch
 from torch import nn
 
-from dexmani_policy.common.observations import FIXED_OBSERVATION_SHAPES
+from dexmani_policy.common.observations import POINT_CLOUD_FIELDS
 
 
 def fit_limits(chunks):
@@ -16,8 +16,7 @@ def fit_limits(chunks):
     span = high - low
     constant = span < 1e-4
     scale = 2 / span.masked_fill(constant, 2)
-    offset = -1 - scale * low
-    offset[constant] = -low[constant]
+    offset = torch.where(constant, -low, -1 - scale * low)
     return scale, offset
 
 
@@ -63,27 +62,31 @@ class FieldNormalizer(nn.Module):
         return (value - self.offset).div_(self.scale)
 
 
-class LinearNormalizer(nn.Module):
-    def __init__(self, dims, modes, *, required_identity_fields=()):
+class LinearNormalizer(nn.ModuleDict):
+    def __init__(self, shape_meta, modes, *, required_identity_fields=()):
         super().__init__()
-        self.modes = dict(modes)
-        self.fields = nn.ModuleDict()
-        for key, width in dims.items():
-            mode = self.modes[key]
+        self.fitters = {}
+        for key, shape in shape_meta.items():
+            mode = modes[key]
             if mode == "identity":
                 if key == "action":
                     raise ValueError("action must use limits or mean_std")
                 continue
             if key == "rgb" or key in required_identity_fields:
                 raise ValueError(f"{key} must use identity")
-            if mode not in {"limits", "mean_std"}:
-                raise ValueError(f"Invalid normalization mode for {key}: {mode!r}")
-            shape = FIXED_OBSERVATION_SHAPES.get(key, (width,))
-            self.fields[key] = FieldNormalizer(torch.ones(shape), torch.zeros(shape))
+            self.fitters[key] = {"limits": fit_limits, "mean_std": fit_mean_std}[mode]
+            # Pool across cloud points, retain individual joints and fingertips.
+            if key in POINT_CLOUD_FIELDS:
+                shape = shape[-1:]
+            self[key] = FieldNormalizer(torch.ones(shape), torch.zeros(shape))
 
-    def __getitem__(self, key) -> FieldNormalizer:
-        return self.fields[key]
+    def normalize(self, observations):
+        """Apply the learned affine transforms and pass identity fields through."""
+        return {
+            key: self[key].normalize(value) if key in self else value
+            for key, value in observations.items()
+        }
 
     def validate(self) -> None:
-        for key, field in self.fields.items():
+        for key, field in self.items():
             field.validate(key)

@@ -52,7 +52,7 @@ launch() {
 train() {
     [[ $# -ge 2 && -n $2 ]] || usage
     local policy=$1 task=$2
-    if [[ ! -f dexmani_policy/configs/${policy%.yaml}.yaml ]]; then
+    if [[ ! -f dexmani_policy/config/${policy%.yaml}.yaml ]]; then
         printf 'Policy config not found: %s\n' "$policy" >&2
         exit 2
     fi
@@ -64,7 +64,7 @@ train() {
     # A fresh run gets its own directory before stdout is opened for writing.
     remote . bash -c 'mkdir -p -- "${1%/*}" && mkdir -- "$1"' bash "$run"
     launch "$run" '>' dexmani_policy.train "--config-name=$policy" "$@" "task_name=$task" \
-        'hydra.run.dir=${oc.env:RUN}' 'workspace.output_dir=${hydra:runtime.output_dir}' training.device=cuda:0
+        'hydra.run.dir=${oc.env:RUN}' training.device=cuda:0
 }
 
 if [[ ${1:-} == sync ]]; then
@@ -82,7 +82,7 @@ case "$cmd" in
     train) train "$path" "$@" ;;
     resume)
         sync_code
-        launch "$path" '>>' dexmani_policy.training.resume "$@" --run "$path" --device cuda:0
+        launch "$path" '>>' dexmani_policy.resume "$@" --run "$path" --device cuda:0
         ;;
     data)
         [[ $# == 0 && -d $path ]] || usage
@@ -92,6 +92,7 @@ case "$cmd" in
     pull)
         if (( $# == 0 )); then
             filters=(-L --include='/config.yaml' --include='/metrics.jsonl' --include='/train.log'
+                --include='/codebook.npz' --include='/encoder.pt'
                 --include='/checkpoints/' --include='/checkpoints/latest.pt' --exclude='*')
         elif [[ $# == 1 && $1 == --all ]]; then
             filters=(--exclude='.dexmani-publish-*')
