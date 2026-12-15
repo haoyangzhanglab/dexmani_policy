@@ -1,7 +1,10 @@
 # @package _global_
-defaults: [/base/run, _self_]
+# XHand 基线使用最后一轮等权 RVQ 码本。
+defaults:
+  - /common/run
+  - _self_
 
-_target_: dexmani_policy.training.pretrain.vqvae.train_vqvae
+_target_: dexmani_policy.training.pretrain.hand_codec.vqvae.train_vqvae
 policy_name: pretrain/vqvae
 task_name: pick_apple_messy
 zarr_path: robot_data/dexmani_sim/${task_name}.zarr

@@ -1,13 +1,19 @@
-defaults: [base/policy, base/diffusion, base/rgb, {vision: resnet18}, _self_, {env: dexmani_sim}]
+defaults:
+  - common/run
+  - common/train
+  - vision: resnet18
+  - _self_
+  - env: dexmani_sim
 
 policy_name: dp
 
 dataset:
   sensor_modalities: ["${policy.encoder.state_key}", rgb]
-  rgb_preprocess_size: [84, 84]
-  rgb_random_crop_size: [76, 76]
+  augmentation_cfg:
+    state:
+      noise: {noise_std: 0.0002, prob: 1.0}
   rgb_color_aug:
-    _target_: dexmani_policy.dataset.transforms.build_image_augmentation
+    _target_: dexmani_policy.datasets.augmentation.build_rgb_augmentation
     brightness: 0.3
     contrast: 0.2
     saturation: 0.2
@@ -15,13 +21,32 @@ dataset:
     grayscale_prob: 0.1
     prob: 0.25
 
+normalization:
+  rgb: identity
+
 dataloader:
   batch_size: 64
 
 policy:
-  _target_: dexmani_policy.policy.diffusion_policy.DiffusionPolicy
+  _target_: dexmani_policy.policies.dp.DiffusionPolicy
   encoder:
+    state_key: joint_state
     state_out_dim: 64
+
+  backbone:
+    diffusion_step_embed_dim: 128
+    down_dims: [256, 512, 1024]
+    kernel_size: 5
+    n_groups: 8
+    cond_predict_scale: true
+
+  decoder:
+    action_repeat: 1
+    clip_sample: true
+    num_training_steps: 100
+    num_inference_steps: 10
+    prediction_type: sample
+    sampler: ddim  # ddim 或 ddpm，仅影响推理。
 
 training:
   use_compile: true

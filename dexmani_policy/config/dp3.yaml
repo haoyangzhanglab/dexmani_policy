@@ -1,4 +1,8 @@
-defaults: [base/policy, base/diffusion, _self_, {env: dexmani_sim}]
+defaults:
+  - common/run
+  - common/train
+  - _self_
+  - env: dexmani_sim
 
 policy_name: dp3
 
@@ -9,7 +13,7 @@ normalization:
   point_cloud: limits
 
 policy:
-  _target_: dexmani_policy.policy.diffusion_policy.DP3Policy
+  _target_: dexmani_policy.policies.dp3.DP3Policy
   encoder:
     state_key: joint_state
     state_out_dim: 64
@@ -18,3 +22,18 @@ policy:
     pc_out_dim: 64
     num_points: 1024
     fps_random_start: false
+
+  backbone:
+    diffusion_step_embed_dim: 128
+    down_dims: [256, 512, 1024]
+    kernel_size: 5
+    n_groups: 8
+    cond_predict_scale: true
+
+  decoder:
+    action_repeat: 1
+    clip_sample: true
+    num_training_steps: 100
+    num_inference_steps: 10
+    prediction_type: sample
+    sampler: ddim  # ddim 或 ddpm，仅影响推理。

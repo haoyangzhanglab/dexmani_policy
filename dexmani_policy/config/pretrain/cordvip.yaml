@@ -1,7 +1,9 @@
 # @package _global_
-defaults: [/base/run, _self_]
+defaults:
+  - /common/run
+  - _self_
 
-_target_: dexmani_policy.training.pretrain.cordvip.train_cordvip
+_target_: dexmani_policy.training.pretrain.obs.cordvip.train_cordvip
 policy_name: pretrain/cordvip
 task_name: pick_apple_messy
 zarr_path: robot_data/dexmani_sim/cordvip/${task_name}.zarr
@@ -18,7 +20,7 @@ model:
   hand_loss_weight: 1.0
 
 dataset:
-  _target_: dexmani_policy.dataset.cordvip_dataset.CordViPPretrainDataset
+  _target_: dexmani_policy.datasets.variant.cordvip.CordViPPretrainDataset
   n_obs_steps: ${n_obs_steps}
   contact_loss_weight: ${model.contact_loss_weight}
   stream_fields: []

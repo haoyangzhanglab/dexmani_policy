@@ -1,4 +1,8 @@
-defaults: [base/policy, _self_, {env: dexmani_sim}]
+defaults:
+  - common/run
+  - common/train
+  - _self_
+  - env: dexmani_sim
 
 policy_name: maniflow
 
@@ -16,7 +20,7 @@ normalization:
   point_cloud: identity  # XYZ 保留物理坐标，RGB 保持 [0, 1]。
 
 policy:
-  _target_: dexmani_policy.policy.maniflow_policy.ManiFlowPolicy
+  _target_: dexmani_policy.policies.maniflow.ManiFlowPolicy
   encoder:
     state_key: joint_state
     state_out_dim: 64

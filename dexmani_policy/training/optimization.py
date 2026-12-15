@@ -46,8 +46,7 @@ def build_optimizer(
         group["param_names"] = [names.pop(p) for p in group["params"]]
     if names:
         raise ValueError(f"Trainable parameters missing from optimizer: {list(names.values())}")
-    beta1, beta2 = betas
-    return torch.optim.AdamW(groups, lr=lr, betas=(beta1, beta2), eps=eps, fused=next(model.parameters()).is_cuda)
+    return torch.optim.AdamW(groups, lr=lr, betas=tuple(betas), eps=eps, fused=next(model.parameters()).is_cuda)
 
 
 def build_lr_scheduler(optimizer, name, num_warmup_steps, num_training_steps, *, global_step=0, lr_min_ratio=None):

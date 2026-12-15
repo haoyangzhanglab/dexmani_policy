@@ -1,0 +1,56 @@
+# 每个顶层键对应一个 vision 选项，由训练入口注册到 Hydra。
+
+resnet18:  # DP 使用全局图像特征。RGB 与点云融合需要下方的 ViT。
+  initialization: {rgb: null}
+  dataset:
+    rgb_preprocess_size: [84, 84]
+    rgb_random_crop_size: ${..policy.encoder.rgb.image_size}
+  policy:
+    encoder:
+      rgb:
+        name: resnet
+        model_name: resnet18
+        tune_mode: full
+        norm_mode: group_norm
+        image_size: [76, 76]
+        image_mean: [0.485, 0.456, 0.406]
+        image_std: [0.229, 0.224, 0.225]
+        interpolation: bilinear
+        spatial_softmax_keypoints: null  # 留空使用全局平均池化。
+
+dinov2:
+  initialization: {rgb: data/pretrained/dinov2-small}
+  policy:
+    encoder:
+      rgb:
+        name: dinov2
+        tune_mode: freeze
+        image_size: [224, 224]
+        image_mean: [0.485, 0.456, 0.406]
+        image_std: [0.229, 0.224, 0.225]
+        interpolation: bilinear
+
+dinov3:
+  initialization: {rgb: data/pretrained/dinov3-small}
+  policy:
+    encoder:
+      rgb:
+        name: dinov3
+        architecture: {model_name: vit_small_patch16_dinov3}
+        tune_mode: freeze
+        image_size: [224, 224]
+        image_mean: [0.485, 0.456, 0.406]
+        image_std: [0.229, 0.224, 0.225]
+        interpolation: bilinear
+
+siglip:
+  initialization: {rgb: data/pretrained/siglip-base-patch16-224}
+  policy:
+    encoder:
+      rgb:
+        name: siglip
+        tune_mode: freeze
+        image_size: [224, 224]
+        image_mean: [0.5, 0.5, 0.5]
+        image_std: [0.5, 0.5, 0.5]
+        interpolation: bilinear

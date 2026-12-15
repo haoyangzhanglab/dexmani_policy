@@ -11,16 +11,19 @@ import numpy as np
 
 from dexmani_policy.common.actions import validate_control_dt
 from dexmani_policy.common.io import write_json
-from dexmani_policy.evaluation.frames import CAMERA_MODALITIES, EXPORT_MODALITIES, camera_views, export_frames
+from dexmani_policy.evaluation.frame_export import CAMERA_MODALITIES, EXPORT_MODALITIES, camera_views, export_frames
 from dexmani_policy.evaluation.recording import DEXJOCO_RNG_NAMES, load_replay
 
 
-def select_episode(result: dict, eval_seed: int, episode_index: int) -> dict:
-    episodes = next((s["episodes"] for s in result["seed_results"] if s["eval_seed"] == eval_seed), ())
-    for episode in episodes:
-        if episode["episode_index"] == episode_index:
-            return episode
-    raise ValueError(f"No evaluation episode with seed {eval_seed}, index {episode_index}")
+def load_episode(directory, eval_seed, episode_index):
+    """Load the recorded controls and reset state for one evaluation episode."""
+    result = json.loads((directory / "result_details.json").read_text())
+    seeds = {row["eval_seed"]: row["episodes"] for row in result["seed_results"]}
+    episode = {row["episode_index"]: row for row in seeds[eval_seed]}[episode_index]
+    if "replay_artifact" not in episode:
+        raise ValueError("No replay data for this episode. Run evaluation with --save-replay.")
+    actions, state = load_replay(directory / episode["replay_artifact"])
+    return result["protocol"], episode, actions, state
 
 
 @contextmanager
@@ -53,6 +56,12 @@ def replay_environment(protocol, state, *, eval_seed, episode_seed, width, heigh
 
 
 def replay_observations(env, obs, actions, sim):
+    """Yield each pre-action observation, then the final observation and outcome."""
+    action_dim = env.robot.dof if sim else env.action_space.shape[0]
+    if (actions.ndim != 2 or not len(actions) or actions.shape[1] != action_dim
+            or actions.dtype.kind not in "fiu" or not np.isfinite(actions).all()):
+        raise ValueError(f"Expected finite actions with shape (steps>0, {action_dim}), got {actions.shape}")
+
     for action in actions:
         yield obs, None
         if sim:
@@ -70,18 +79,29 @@ def replay_observations(env, obs, actions, sim):
     yield obs, outcome
 
 
+def replay_metadata(protocol, episode, eval_seed, outcome, frames):
+    if any(episode[key] != value for key, value in outcome.items()):
+        warnings.warn("Replay outcome differs from evaluation", stacklevel=3)
+    sim = protocol["simulator"] == "dexmani_sim"
+    metadata = {
+        "replay_artifact": episode["replay_artifact"],
+        "simulator": protocol["simulator"], "task_name": protocol["task_name"],
+        "eval_seed": eval_seed, "episode_index": episode["episode_index"],
+        "action_space": "joint" if sim else "rotvec",
+        **outcome, **frames,
+    }
+    if sim:
+        metadata["episode_seed"] = episode["episode_seed"]
+    return metadata
+
+
 def replay_episode(
     eval_dir: str | Path, eval_seed: int, episode_index: int, *, width: int = 640, height: int = 480,
     cameras: Sequence[str] = ("all",), modalities: Sequence[str] = CAMERA_MODALITIES,
     frame_stride: int = 10, fps: float | None = None, output_dir: str | Path | None = None,
 ) -> Path:
     directory = Path(eval_dir).expanduser().resolve()
-    result = json.loads((directory / "result_details.json").read_text())
-    episode = select_episode(result, eval_seed, episode_index)
-    replay_path = episode.get("replay_artifact")
-    if replay_path is None:
-        raise ValueError("No replay data for this episode. Run evaluation with --save-replay.")
-    protocol = result["protocol"]
+    protocol, episode, actions, state = load_episode(directory, eval_seed, episode_index)
     simulator = protocol["simulator"]
     if simulator not in {"dexmani_sim", "dexjoco"}:
         raise ValueError(f"Unsupported replay simulator: {simulator}")
@@ -104,17 +124,12 @@ def replay_episode(
     output = Path(output_dir).expanduser().resolve()
     if output.exists() and any(output.iterdir()):
         raise FileExistsError(f"Export directory must be empty: {output}")
-    actions, state = load_replay(directory / replay_path)
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent, prefix=f".{output.name}-") as temporary:
         staging = Path(temporary)
         with replay_environment(protocol, state, eval_seed=eval_seed, episode_seed=episode_seed,
                                 width=width, height=height, model_point_cloud=model_point_cloud) as (env, dt, obs):
             validate_control_dt(dt, protocol["control_dt_s"])
-            action_dim = env.robot.dof if sim else env.action_space.shape[0]
-            if (actions.ndim != 2 or not len(actions) or actions.shape[1] != action_dim
-                    or actions.dtype.kind not in "fiu" or not np.isfinite(actions).all()):
-                raise ValueError(f"Expected finite actions with shape (steps>0, {action_dim}), got {actions.shape}")
             if fps is None:
                 fps = 1 / dt if sim else env.metadata["render_fps"]
             observations = replay_observations(env, obs, actions, sim)
@@ -122,17 +137,6 @@ def replay_episode(
                 staging, env, observations, num_actions=len(actions), sim=sim, dt=dt, fps=fps,
                 width=width, height=height, views=views, modalities=selected, stride=frame_stride,
             )
-        changes = [f"{key}: {episode[key]} → {value}" for key, value in outcome.items() if episode[key] != value]
-        if changes:
-            warnings.warn(f"Replay outcome differs from evaluation ({', '.join(changes)})", stacklevel=2)
-        metadata = {
-            "replay_artifact": replay_path,
-            "simulator": simulator, "task_name": task, "eval_seed": eval_seed, "episode_index": episode_index,
-            "action_space": "joint" if sim else "rotvec",
-            **outcome, **frames,
-        }
-        if sim:
-            metadata["episode_seed"] = episode_seed
-        write_json(staging / "metadata.json", metadata)
+        write_json(staging / "metadata.json", replay_metadata(protocol, episode, eval_seed, outcome, frames))
         staging.rename(output)
     return output

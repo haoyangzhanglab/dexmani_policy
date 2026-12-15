@@ -1,10 +1,14 @@
-defaults: [base/policy, base/diffusion, _self_, {env: dexmani_sim}]
+defaults:
+  - common/run
+  - common/train
+  - _self_
+  - env: dexmani_sim
 
 policy_name: cordvip
 n_obs_steps: 3
 
 initialization:
-  _target_: dexmani_policy.training.initialization.initialize_cordvip
+  _target_: dexmani_policy.training.pretrain.obs.cordvip.initialize_cordvip
   encoder: null  # 可指定预训练导出的 encoder.pt。
 
 dataset:
@@ -18,12 +22,24 @@ dataloader:
   drop_last: false
 
 policy:
-  _target_: dexmani_policy.policy.diffusion_policy.CordViPPolicy
+  _target_: dexmani_policy.policies.cordvip.CordViPPolicy
   encoder:
     pc_dim: 3
+
   backbone:
     diffusion_step_embed_dim: 64
     down_dims: [512, 1024, 2048]
+    kernel_size: 5
+    n_groups: 8
+    cond_predict_scale: true
+
+  decoder:
+    action_repeat: 1
+    clip_sample: true
+    num_training_steps: 100
+    num_inference_steps: 10
+    prediction_type: sample
+    sampler: ddim  # ddim 或 ddpm，仅影响推理。
 
 training:
   max_grad_norm: 0

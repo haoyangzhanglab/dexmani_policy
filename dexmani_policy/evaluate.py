@@ -2,7 +2,7 @@
 
 import argparse
 
-from dexmani_policy.evaluation.protocol import DEFAULT_EPISODES_PER_SEED, DEFAULT_EVAL_SEEDS, evaluate_policy
+from dexmani_policy.evaluation.evaluator import DEFAULT_EPISODES_PER_SEED, DEFAULT_EVAL_SEEDS, evaluate_policy
 
 
 def main(argv=None):
@@ -17,6 +17,7 @@ def main(argv=None):
                              "DexManiSim samples without replacement from the task's official scene pool.")
     parser.add_argument("--device", help="Inference device (default: cuda:0)")
     parser.add_argument("--inference-steps", type=int)
+    parser.add_argument("--sampler", choices=("ddim", "ddpm"), help="Override the diffusion sampler in the checkpoint")
     parser.add_argument("--action-steps", type=int)
     parser.add_argument("--blend-actions", action="store_true",
                         help="Blend overlapping DexJoCo plans at the specified action step interval")

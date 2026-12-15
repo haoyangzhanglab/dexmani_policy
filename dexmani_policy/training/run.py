@@ -39,9 +39,10 @@ def training_run(cfg: dict, *, resume_step=0):
             os.environ.setdefault("WANDB_SILENT", "true")
             import wandb
 
-            run = wandb.init(dir=str(directory), settings=wandb.Settings(disable_git=True), **workspace["wandb_cfg"])
+            run = wandb.init(
+                config=cfg, dir=str(directory), settings=wandb.Settings(disable_git=True), **workspace["wandb_cfg"],
+            )
             resources.callback(run.finish)
-            run.config.update(cfg)
 
         def log(data, step):
             line = json.dumps({"step": step, **data}, ensure_ascii=False, allow_nan=False)
@@ -68,12 +69,18 @@ def training_run(cfg: dict, *, resume_step=0):
         raise SystemExit(128 + received)
 
 
-def accumulate_metrics(totals, metrics, *, weight: int) -> None:
+def accumulate_metrics(totals, loss, metrics, *, weight: int) -> None:
     """Accumulate detached scalars without synchronizing the device."""
-    for key, value in metrics.items():
-        totals[key] = totals.get(key, 0.0) + value.float() * weight
+    for key, value in {**metrics, "loss": loss}.items():
+        term = value.detach().float()
+        if weight != 1:
+            term = term * weight
+        totals[key] = totals[key] + term if key in totals else term
 
 
-def to_log_scalars(metrics: dict[str, torch.Tensor]) -> dict[str, float]:
-    """Transfer all scalar metrics to the host together."""
-    return dict(zip(metrics, torch.stack(list(metrics.values())).tolist()))
+def mean_metrics(totals, weight):
+    """Average and transfer all metrics together, only on logging steps."""
+    values = torch.stack(list(totals.values()))
+    if weight != 1:
+        values.div_(weight)
+    return dict(zip(totals, values.tolist()))

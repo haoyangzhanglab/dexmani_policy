@@ -13,10 +13,15 @@ from omegaconf import OmegaConf
 
 def summarize(root, *, by, evaluation):
     groups = defaultdict(dict)
-    protocols = {}
+    group_settings = {}
     for path in sorted(root.rglob(f"eval/{evaluation}/result_details.json")):
         result = json.loads(path.read_text())
+        if "statistics" not in result:
+            raise ValueError(f"Incomplete evaluation: {path}")
+
+        # Keep training defaults and the actual rollout settings separately addressable.
         cfg = OmegaConf.load(path.parents[2] / "config.yaml")
+        cfg.protocol = result["protocol"]
         variant = tuple(str(OmegaConf.select(cfg, key)) for key in by)
         group = (cfg.task_name, cfg.policy_name, *variant)
         seed = cfg.training.seed
@@ -28,14 +33,14 @@ def summarize(root, *, by, evaluation):
         runtime = {"seed", "device", "log_interval_steps", "save_interval_steps"}
         training = {key: value for key, value in cfg.training.items() if key not in runtime}
         episodes = [(s["eval_seed"], [e["episode_seed"] for e in s["episodes"]]) for s in result["seed_results"]]
-        protocol = (
+        settings = (
             cfg.policy, cfg.shape_meta, cfg.normalization, cfg.dataset, cfg.data_processing, cfg.training_windows,
             cfg.horizon, cfg.n_obs_steps, cfg.n_action_steps,
             cfg.optimizer, training, cfg.ema if training["use_ema"] else None,
             cfg.dataloader.batch_size, cfg.dataloader.shuffle, cfg.dataloader.drop_last,
-            result["global_step"], result["weights"], result["protocol"], episodes,
+            result["global_step"], result["weights"], cfg.protocol, episodes,
         )
-        if protocols.setdefault(group, protocol) != protocol:
+        if group_settings.setdefault(group, settings) != settings:
             raise ValueError(f"Settings differ in {group}. Check {path} or split variants with --by.")
         runs[seed] = result["statistics"]
 
@@ -53,7 +58,10 @@ def summarize(root, *, by, evaluation):
 def main():
     parser = argparse.ArgumentParser(prog="summarize.sh", description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--by", nargs="+", default=[], help="Extra config keys, e.g. policy.encoder.use_tactile")
+    parser.add_argument(
+        "--by", nargs="+", default=[],
+        help="Group by training or evaluation keys, e.g. policy.encoder.use_tactile protocol.action_steps",
+    )
     parser.add_argument("--eval", default="*", help="Name of one evaluation directory per run")
     args = parser.parse_args()
     writer = csv.writer(sys.stdout)

@@ -1,9 +1,0 @@
-# @package _global_
-initialization:
-  rgb: data/pretrained/dinov3-small
-
-policy:
-  encoder:
-    rgb:
-      name: dinov3
-      architecture: {model_name: vit_small_patch16_dinov3}

@@ -17,5 +17,5 @@ policy:
   center_rotvec: true
 
 env_runner:
-  _target_: dexmani_policy.env_runner.dexjoco_runner.DexJoCoRunner
+  _target_: dexmani_policy.evaluation.runners.dexjoco.DexJoCoRunner
   env_kwargs: null

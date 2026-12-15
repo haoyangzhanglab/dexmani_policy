@@ -23,8 +23,9 @@ directory=$(python -c '
 import sys
 from pathlib import Path
 from omegaconf import OmegaConf
-print(Path(OmegaConf.load(sys.argv[1]).initialization.rgb).resolve())
-' "dexmani_policy/config/vision/$vision.yaml")
+presets = OmegaConf.load("dexmani_policy/config/common/vision.yaml")
+print(Path(presets[sys.argv[1]].initialization.rgb).resolve())
+' "$vision")
 
 for file in "${files[@]}"; do
     path=$directory/$file

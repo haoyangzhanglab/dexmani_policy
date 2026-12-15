@@ -1,4 +1,4 @@
-"""Random state and nested dictionaries shared by training and inference."""
+"""Training RNG state and tensor dictionaries."""
 
 import random
 from collections.abc import Callable
@@ -14,9 +14,8 @@ def set_seed(seed: int) -> None:
     torch.manual_seed(seed)
 
 
-def get_rng_state(device="cpu") -> dict[str, Any]:
+def get_rng_state(device: torch.device) -> dict[str, Any]:
     """Capture process RNG, excluding DataLoader worker state."""
-    device = torch.device(device)
     # NumPy accepts lists for its state arrays; torch.load(weights_only=True) can read them.
     numpy_state = map_dict(
         np.random.get_state(legacy=False), lambda value: value.tolist() if isinstance(value, np.ndarray) else value,
@@ -29,8 +28,7 @@ def get_rng_state(device="cpu") -> dict[str, Any]:
     }
 
 
-def set_rng_state(state: dict[str, Any], device="cpu") -> None:
-    device = torch.device(device)
+def set_rng_state(state: dict[str, Any], device: torch.device) -> None:
     if device.type == "cuda":
         if state["torch_cuda"] is None:
             raise ValueError("CUDA training resume requires a saved CUDA RNG state")

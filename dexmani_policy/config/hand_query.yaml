@@ -1,4 +1,8 @@
-defaults: [base/policy, base/ditx_flow, base/point_transformer, _self_, {env: dexmani_sim}]
+defaults:
+  - common/run
+  - common/train
+  - _self_
+  - env: dexmani_sim
 
 policy_name: hand_query
 
@@ -17,12 +21,23 @@ normalization:
   finger_tactile_force: identity
 
 policy:
-  _target_: dexmani_policy.policy.hand_query_policy.HandQueryPolicy
+  _target_: dexmani_policy.policies.hand_query.HandQueryPolicy
   encoder:
+    pc_dim: 3
     patch:
+      num_points: 1024
+      fps_random_start: true
+      channels: 192
       local_hidden_dim: 48
+      num_patches: 128
+      group_size: 32
+      geometry_scale: 0.10
     spatial:
       depth: 4
+      num_heads: 8
+      mlp_ratio: 2.0
+      rope_scale: 0.05
+      rope_base: 100.0
 
     hand_position_num_bands: 4
     hand_position_scale: 0.10
@@ -34,3 +49,20 @@ policy:
     geometry_num_bands: 4
     geometry_scale: 0.10
     geometry_hidden_dim: 64
+
+  backbone:
+    n_layers: 6
+    hidden_dim: 768
+    n_head: 8
+    mlp_ratio: 4.0
+    p_drop_attn: 0.1
+    qkv_bias: false
+    qk_norm: true
+    timestep_embed_dim: 128
+    factorized: false  # 开启后分别编码手臂和手指动作。
+
+  decoder:
+    action_repeat: 4
+    num_inference_steps: 10
+    time_sample_mode: beta
+    time_shift_alpha: 3.0  # 仅用于 shifted_uniform。

@@ -1,6 +1,7 @@
 # @package _global_
 defaults:
-  - /base/policy
+  - /common/run
+  - /common/train
   - _self_
   - /env: dexjoco
 
@@ -15,7 +16,7 @@ dataloader:
   drop_last: false
 
 policy:
-  _target_: dexmani_policy.training.pretrain.temporal_vae.CoLAPretrain
+  _target_: dexmani_policy.training.pretrain.hand_codec.temporal_vae.CoLAVAEPretraining
   vae:
     segment_length: 4
     latent_dim: 48
@@ -26,7 +27,6 @@ policy:
 
 optimizer:
   lr: 6.0e-4
-  # 条件 VAE 的观测编码器沿用本配方的 lr 和 weight_decay。
   obs_lr: ${optimizer.lr}
   obs_weight_decay: ${optimizer.weight_decay}
   betas: [0.9, 0.95]

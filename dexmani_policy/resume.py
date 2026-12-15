@@ -3,8 +3,6 @@
 import argparse
 from pathlib import Path
 
-from dexmani_policy.common.validation import positive_int
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -32,7 +30,7 @@ def main(argv=None):
     if args.num_workers is not None:
         cfg["dataloader"]["num_workers"] = args.num_workers
     if args.total_steps is not None:
-        cfg["training"]["total_steps"] = positive_int(args.total_steps, "total_steps")
+        cfg["training"]["total_steps"] = args.total_steps
     if checkpoint["global_step"] >= cfg["training"]["total_steps"]:
         print(f"Training already complete at step {checkpoint['global_step']}")
         return

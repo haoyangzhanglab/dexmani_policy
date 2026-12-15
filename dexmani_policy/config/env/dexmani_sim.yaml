@@ -7,7 +7,7 @@ normalization:
   joint_state: limits
 
 env_runner:
-  _target_: dexmani_policy.env_runner.sim_runner.SimRunner
+  _target_: dexmani_policy.evaluation.runners.dexmani_sim.DexManiSimRunner
   env_kwargs:
     randomize_model_id: false
     randomize_table_height: true

@@ -9,9 +9,8 @@ import torch
 from dexmani_policy.common.camera import preprocess_rgb
 from dexmani_policy.common.io import load_checkpoint
 from dexmani_policy.common.observations import POINT_CLOUD_FIELDS, frame_dtype, validate_frame_array, validate_frames
-from dexmani_policy.common.runtime import get_rng_state, set_rng_state
 from dexmani_policy.common.validation import nonnegative_float
-from dexmani_policy.policy.base_policy import build_policy
+from dexmani_policy.models.build import build_policy
 
 __all__ = ["PolicyInfo", "PolicyRuntime", "load_policy"]
 
@@ -32,17 +31,11 @@ class PolicyInfo:
     supports_rtc: bool
     control_dt_s: float
     data_processing: dict | None
+    sampler: str | None = None
 
 
-def load_policy(path, *, weights=None, inference_steps=None, device="cuda:0", seed=0):
-    runtime, _, _ = restore_policy(path, weights=weights, inference_steps=inference_steps, device=device, seed=seed)
-    return runtime
-
-
-def restore_policy(path, *, weights, inference_steps, device, seed=0):
-    """Restore one inference runtime and the experiment settings used for evaluation."""
-    if type(seed) is not int or seed < 0:
-        raise ValueError("seed must be a non-negative integer")
+def load_policy(path, *, weights=None, inference_steps=None, sampler=None, device="cuda:0", seed=0):
+    """Restore the policy and its effective settings for inference or evaluation."""
     path = Path(path).expanduser().resolve()
     if path.is_dir():
         path = (path / "checkpoints/latest.pt").resolve()
@@ -56,31 +49,40 @@ def restore_policy(path, *, weights, inference_steps, device, seed=0):
     if state is None:
         raise ValueError("Requested EMA weights are absent; select raw explicitly")
     del checkpoint
+
+    decoder = cfg["policy"]["decoder"]
     if inference_steps is not None:
-        cfg["policy"]["decoder"]["num_inference_steps"] = inference_steps
-    rng_state = get_rng_state()
-    try:
+        decoder["num_inference_steps"] = inference_steps
+    if sampler is not None:
+        if "prediction_type" not in decoder:
+            raise ValueError("DDIM and DDPM samplers require a diffusion policy")
+        decoder["sampler"] = sampler
+
+    # Construct on CPU without advancing the caller's Torch RNG.
+    with torch.random.fork_rng(devices=[]):
         model = build_policy(cfg, state_dict=state)
-    finally:
-        set_rng_state(rng_state)
-
     model.to(device=device, dtype=torch.float32).eval()
-    rgb_encoder = getattr(model.obs_encoder, "rgb_encoder", None)
-    if rgb_encoder is not None and rgb_encoder.tune_mode == "lora":
+    if "rgb" in cfg["policy"]["encoder"] and model.obs_encoder.rgb_encoder.tune_mode == "lora":
+        rgb_encoder = model.obs_encoder.rgb_encoder
         rgb_encoder.backbone = rgb_encoder.backbone.merge_and_unload(safe_merge=True)
+    info = build_policy_info(cfg, model, path, weights)
+    return PolicyRuntime(model, info, config=cfg, global_step=step, seed=seed)
 
+
+def build_policy_info(cfg, model, path, weights) -> PolicyInfo:
     dataset = cfg["dataset"]
-    dims = {key: cfg["shape_meta"][key][-1] for key in dataset["sensor_modalities"]}
+    fields = tuple(dataset["sensor_modalities"])
     rgb = {
         "resize_hw": dataset.get("rgb_preprocess_size"),
         "crop_hw": dataset.get("rgb_random_crop_size"),
-    } if "rgb" in dims else {}
-    info = PolicyInfo(
+    } if "rgb" in fields else {}
+    return PolicyInfo(
         checkpoint_path=str(path),
         weights=weights,
         inference_steps=cfg["policy"]["decoder"]["num_inference_steps"],
+        sampler=getattr(model.action_decoder, "sampler", None),
         task_name=cfg["task_name"],
-        observation_fields=tuple(dims),
+        observation_fields=fields,
         n_obs_steps=cfg["n_obs_steps"],
         n_action_steps=cfg["n_action_steps"],
         future_steps=model.future_steps,
@@ -91,14 +93,15 @@ def restore_policy(path, *, weights, inference_steps, device, seed=0):
         control_dt_s=cfg["control_dt_s"],
         data_processing=cfg["data_processing"],
     )
-    return PolicyRuntime(model, info, observation_dims=dims, seed=seed), cfg, step
 
 
 class PolicyRuntime:
-    def __init__(self, model, info, *, observation_dims, seed):
+    def __init__(self, model, info, *, config, global_step, seed):
         self.model = model
         self.info = info
-        self.observation_dims = observation_dims
+        self.config = config
+        self.global_step = global_step
+        self.observation_dims = {key: config["shape_meta"][key][-1] for key in info.observation_fields}
         self.generator = torch.Generator(device=next(model.parameters()).device).manual_seed(seed)
 
     def reset_episode(self, *, seed=None):
@@ -115,7 +118,7 @@ class PolicyRuntime:
             value = value[-n_obs_steps:]
             if name in POINT_CLOUD_FIELDS:
                 value = value[..., :width]
-            value = contiguous_numpy(value, dtype=frame_dtype(name))
+            value = np.ascontiguousarray(value, dtype=frame_dtype(name))
             validate_frames(name, value)
             tensors[name] = torch.from_numpy(value).unsqueeze(0)
         if "rgb" in tensors:
@@ -139,7 +142,7 @@ class PolicyRuntime:
             raise ValueError(f"Physical RTC prefix requires real actions of shape [L, {info.control_action_dim}]")
         if not delay_steps <= len(prefix) <= info.future_steps:
             raise ValueError("Require delay_steps <= RTC prefix length <= future_steps")
-        prefix = contiguous_numpy(prefix, dtype=np.float32)
+        prefix = np.ascontiguousarray(prefix, dtype=np.float32)
         if not np.isfinite(prefix).all():
             raise ValueError("Nonfinite physical RTC prefix")
         if not len(prefix) or rtc_guidance_cap == 0:
@@ -177,12 +180,3 @@ class PolicyRuntime:
 
     def close(self):
         self.model = None
-
-
-def contiguous_numpy(value, *, dtype):
-    with np.errstate(over="ignore"):
-        value = np.asarray(value, dtype=dtype, order="C")
-    # Singleton 轴的负 stride 也可能被 NumPy 视为连续，Torch 不接受它。
-    if any(stride < 0 for stride in value.strides):
-        value = value.copy(order="C")
-    return value

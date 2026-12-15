@@ -1,0 +1,125 @@
+"""Temporal U-Net with global observation and time conditioning."""
+
+from itertools import pairwise
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from dexmani_policy.models.embeddings import TimestepEncoder
+
+
+class Conv1dBlock(nn.Sequential):
+    def __init__(self, in_channels, out_channels, kernel_size, n_groups):
+        super().__init__(
+            nn.Conv1d(in_channels, out_channels, kernel_size, padding=kernel_size // 2),
+            nn.GroupNorm(n_groups, out_channels),
+            nn.Mish(),
+        )
+
+
+class ConditionalResidualBlock1D(nn.Module):
+    def __init__(
+        self, in_channels: int, out_channels: int, cond_dim: int,
+        kernel_size: int, n_groups: int, cond_predict_scale: bool,
+    ):
+        super().__init__()
+
+        self.blocks = nn.ModuleList([
+            Conv1dBlock(in_channels, out_channels, kernel_size, n_groups),
+            Conv1dBlock(out_channels, out_channels, kernel_size, n_groups),
+        ])
+
+        self.cond_predict_scale = cond_predict_scale
+        self.residual_conv = nn.Conv1d(in_channels, out_channels, 1) if in_channels != out_channels else nn.Identity()
+
+        cond_channels = out_channels * 2 if cond_predict_scale else out_channels
+        self.cond_encoder = nn.Linear(cond_dim, cond_channels)
+
+    def forward(self, x: torch.Tensor, activated_cond: torch.Tensor) -> torch.Tensor:
+        out = self.blocks[0](x)
+        embed = self.cond_encoder(activated_cond).unsqueeze(-1)
+        if self.cond_predict_scale:
+            # Diffusion Policy FiLM uses scale directly, without an identity offset.
+            scale, bias = embed.chunk(2, dim=1)
+            out = scale * out + bias
+        else:
+            out = out + embed
+        out = self.blocks[1](out)
+        return out + self.residual_conv(x)
+
+
+class ConditionalUnet1D(nn.Module):
+    def __init__(
+        self, input_dim, context_dim, diffusion_step_embed_dim, down_dims,
+        kernel_size, n_groups, cond_predict_scale, *, horizon: int,
+    ):
+        super().__init__()
+
+        self.action_shape = (horizon, input_dim)
+        divisor = 2 ** (len(down_dims) - 1)
+        if horizon % divisor:
+            raise ValueError(f"UNet horizon must be divisible by {divisor}, got {horizon}")
+
+        self.diffusion_step_encoder = TimestepEncoder(
+            pos_emb_dim=diffusion_step_embed_dim, output_dim=diffusion_step_embed_dim
+        )
+
+        def residual_block(src, dst):
+            return ConditionalResidualBlock1D(
+                src, dst, diffusion_step_embed_dim + context_dim, kernel_size, n_groups, cond_predict_scale,
+            )
+
+        levels = list(pairwise([input_dim, *down_dims]))
+        self.mid_modules = nn.ModuleList(residual_block(down_dims[-1], down_dims[-1]) for _ in range(2))
+        self.down_modules = nn.ModuleList(
+            nn.ModuleList([
+                residual_block(src, dst), residual_block(dst, dst),
+                nn.Conv1d(dst, dst, 3, 2, 1) if i < len(levels) - 1 else nn.Identity(),
+            ])
+            for i, (src, dst) in enumerate(levels)
+        )
+        self.up_modules = nn.ModuleList(
+            nn.ModuleList([
+                residual_block(2 * dst, src), residual_block(src, src), nn.ConvTranspose1d(src, src, 4, 2, 1),
+            ])
+            for src, dst in reversed(levels[1:])
+        )
+        start_dim = down_dims[0]
+        self.final_conv = nn.Sequential(
+            Conv1dBlock(start_dim, start_dim, kernel_size=kernel_size, n_groups=n_groups),
+            nn.Conv1d(start_dim, input_dim, 1),
+        )
+
+    def prepare_sampling(self, context, timesteps):
+        def predict(x, step):
+            return self(x, timesteps[step], context)
+
+        return predict
+
+    def forward(self, x: torch.Tensor, timestep: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
+        x = x.transpose(1, 2)
+        t_embed = self.diffusion_step_encoder(timestep.expand(x.shape[0]))
+        if x.shape[0] != context.shape[0]:
+            # Each repeated trajectory needs its own copy of the global condition.
+            context = context.repeat_interleave(x.shape[0] // context.shape[0], dim=0)
+        activated_cond = F.mish(torch.cat([t_embed, context], dim=-1))
+
+        skips = []
+        for index, (resnet, resnet2, downsample) in enumerate(self.down_modules):
+            x = resnet(x, activated_cond)
+            x = resnet2(x, activated_cond)
+            if index > 0:
+                skips.append(x)
+            x = downsample(x)
+
+        for mid_module in self.mid_modules:
+            x = mid_module(x, activated_cond)
+
+        for resnet, resnet2, upsample in self.up_modules:
+            x = torch.cat((x, skips.pop()), dim=1)
+            x = resnet(x, activated_cond)
+            x = resnet2(x, activated_cond)
+            x = upsample(x)
+
+        return self.final_conv(x).transpose(1, 2)

@@ -39,35 +39,22 @@ def validate_frame_array(name: str, array, *, width: int | None = None) -> None:
         if shape != expected:
             raise ValueError(f"{name} requires frame shape {expected}, got {shape}")
     elif name in POINT_CLOUD_FIELDS:
-        channels = max(3, width or 0)
+        channels = width or 3
         if len(shape) != 2 or not shape[0] or shape[1] < channels:
             raise ValueError(f"{name} requires frame shape (N>0, C>={channels}), got {shape}")
     elif name == "rgb":
-        if array.dtype != np.uint8:
-            raise ValueError("RGB requires dtype uint8")
-        if len(shape) != 3 or shape[2] != 3 or min(shape[:2]) <= 0:
-            raise ValueError(f"RGB requires frame shape (H, W, 3), got {shape}")
+        if array.dtype != np.uint8 or len(shape) != 3 or shape[2] != 3:
+            raise ValueError(f"Expected uint8 RGB frames (H, W, 3), got {array.dtype} {shape}")
     elif name in ("proprio", "action", "action_ee", "action_rotvec") and (len(shape) != 1 or not shape[0]):
         raise ValueError(f"{name} requires one nonempty vector per frame, got {shape}")
     elif width is not None and shape[-1] != width:
         raise ValueError(f"{name} requires feature width {width}, got frame shape {shape}")
 
 
-def validate_frames(name, frames, rows=None) -> None:
-    """Check selected values and report their indices in the original array."""
+def validate_frames(name, frames) -> None:
     if name == "rgb":
         return  # uint8
-    finite = np.isfinite(frames)
-    if not finite.all():
-        frame, *channel = np.unravel_index(finite.argmin(), finite.shape)
-        reason = f"nonfinite value at {tuple(channel)}"
-    elif name in POINT_CLOUD_FIELDS:
-        nonempty = frames[..., :3].any(axis=(1, 2))
-        if nonempty.all():
-            return
-        frame = nonempty.argmin()
-        reason = "all XYZ are zero"
-    else:
-        return
-    location = f"row={rows[frame]}" if rows is not None else f"frame={frame}"
-    raise ValueError(f"{name}: {reason}, {location}")
+    if not np.isfinite(frames).all():
+        raise ValueError(f"Nonfinite {name} values")
+    if name in POINT_CLOUD_FIELDS and not frames[..., :3].any(axis=(1, 2)).all():
+        raise ValueError(f"{name} contains a frame with all XYZ zero")
