@@ -4,7 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .flow import FlowDecoder, linear_interpolate, sample_timesteps
+from .flow import FlowDecoder, flow_matching_pair, linear_interpolate, sample_timesteps
 
 
 class ConsistencyFlow(FlowDecoder):
@@ -37,9 +37,8 @@ class ConsistencyFlow(FlowDecoder):
         t = sample_timesteps(actions, self.t_sample_mode_for_flow, num_steps=self.denoise_timesteps)
         target_t = torch.zeros_like(t) if self.target_t_sample_mode == "relative" else t
 
-        x0 = torch.randn_like(actions)
-        x_t = linear_interpolate(x0, actions, t)
-        return x_t, t, target_t, actions - x0
+        x_t, velocity = flow_matching_pair(actions, torch.randn_like(actions), t)
+        return x_t, t, target_t, velocity
 
     def sample_consistency_targets(self, actions, cond, ema_model):
         t = sample_timesteps(actions, self.t_sample_mode_for_consistency, num_steps=self.denoise_timesteps)
@@ -64,7 +63,7 @@ class ConsistencyFlow(FlowDecoder):
         v_target = (x1_ema - x_t) / (1.0 - t[:, None, None]).clamp_min(1e-6)
         return x_t, t, target_t, v_target
 
-    def compute_loss(
+    def forward(
         self, cond: torch.Tensor, actions: torch.Tensor, *,
         ema_decoder: "ConsistencyFlow",
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:

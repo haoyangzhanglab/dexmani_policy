@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from dexmani_policy.common.actions import validate_action_steps
 from dexmani_policy.common.runtime import set_seed
-from dexmani_policy.common.validation import positive_int
 from dexmani_policy.evaluation import recording
 
 if TYPE_CHECKING:
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 class EpisodeRunner:
     simulator: str
+    supported_action_keys: tuple[str, ...]
     action_blender: Callable[[np.ndarray, np.ndarray], None] | None = None
 
     def __init__(
@@ -25,13 +26,12 @@ class EpisodeRunner:
     ):
         self.policy = policy
         self.env_kwargs = env_kwargs or {}
-        if action_steps is None:
-            action_steps = policy.info.n_action_steps
-        elif positive_int(action_steps, "action_steps") > policy.info.future_steps:
-            raise ValueError(f"action_steps must not exceed future_steps ({policy.info.future_steps})")
-        self.action_steps = action_steps
+        info = policy.info
+        self.action_steps = info.n_action_steps
+        if action_steps is not None:
+            self.action_steps = validate_action_steps(action_steps, info.future_steps)
         self.skip_intermediate_observations = skip_intermediate_observations
-        self.history_start = max(0, action_steps - policy.info.n_obs_steps)
+        self.history_start = max(0, self.action_steps - info.n_obs_steps)
         self.physics_kwargs: dict[str, bool] = {}
 
     def rollout(self, env, initial_observation, episode_seed: int, actions: list[np.ndarray] | None):
@@ -76,12 +76,16 @@ class EpisodeRunner:
                 if done or truncated:
                     return task_done_step, info, bool(done), bool(truncated)
 
+    def episodes(self, eval_seed, episode_seeds, /, *, video, save_replay):
+        """Yield each seed, its environment, initial observation and optional replay state."""
+        raise NotImplementedError
+
     def run(self, *, eval_dir: Path, eval_seed: int, episode_seeds, video=False, save_replay=False):
         """Each simulator owns reset and teardown. Both use the same rollout and recording loop."""
         set_seed(eval_seed)
         with closing(self.episodes(eval_seed, episode_seeds, video=video, save_replay=save_replay)) as episodes:
             for index, (episode_seed, env, observation, state) in enumerate(episodes):
-                actions = [] if save_replay else None
+                actions: list[np.ndarray] | None = [] if save_replay else None
                 steps, info, terminated, truncated = self.rollout(env, observation, episode_seed, actions)
                 result = {
                     "episode_index": index, "episode_seed": episode_seed, "steps": steps, "total_steps": env.action_cnt,
@@ -94,7 +98,7 @@ class EpisodeRunner:
                     fps = 1 / env.dt if self.simulator == "dexmani_sim" else env.metadata["render_fps"]
                     recording.save_episode_video(env.get_video(), fps, eval_dir / path)
                     result["video"] = path.as_posix()
-                if save_replay:
+                if actions is not None:
                     path = Path("replay") / f"seed_{eval_seed}" / f"episode_{index:03d}.npz"
                     recording.save_replay(eval_dir / path, np.stack(actions), state)
                     result["replay_artifact"] = path.as_posix()

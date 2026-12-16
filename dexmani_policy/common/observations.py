@@ -1,6 +1,9 @@
 """Shared sensor layouts for demonstrations and deployment."""
 
 import numpy as np
+import torch
+
+from dexmani_policy.common.camera import preprocess_rgb
 
 NUM_FINGERTIPS = 5
 NUM_HAND_KEYPOINTS = 1 + NUM_FINGERTIPS  # wrist and fingertips
@@ -20,6 +23,14 @@ CALIBRATED_POINT_CLOUD_FIELDS = frozenset({"point_cloud", "rgb", "camera_intrins
 def frame_dtype(name):
     """Canonical dtype shared by demonstrations and live sensor histories."""
     return np.uint8 if name == "rgb" else np.float32
+
+
+def observation_tensors(batch: dict[str, np.ndarray], **rgb_options) -> dict[str, torch.Tensor]:
+    """Convert [B,T,...] sensor windows to model inputs, preserving physical units."""
+    obs = {key: torch.from_numpy(values) for key, values in batch.items()}
+    if "rgb" in obs:
+        preprocess_rgb(obs, **rgb_options)
+    return obs
 
 
 def dexjoco_observation_processing(data_processing, sensor_modalities):

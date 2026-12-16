@@ -49,7 +49,7 @@ class RGBPointObsEncoder(nn.Module):
         self.state_key = state_key
 
         if rgb["name"] == "resnet":
-            raise ValueError("RGB-point fusion needs image patches. Use vision=dinov2, dinov3 or siglip.")
+            raise ValueError("RGB-point fusion needs image patches. Use vision=dinov2 or vision=dinov3.")
         self.patch_encoder = PointPatchTokenizer(input_channels=pc_dim, **patch)
         self.rgb_encoder = build_rgb_encoder(**rgb)
         height, width = self.rgb_encoder.image_size

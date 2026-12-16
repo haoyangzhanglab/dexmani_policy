@@ -40,7 +40,7 @@ class TemporalVAEPretraining(BasePolicy):
     def compile_backbone(self, **compile_kwargs):
         self.compile(**compile_kwargs)
 
-    def compute_loss(self, batch: dict):
+    def forward(self, batch: dict):
         normalized_actions = self.normalize_actions(batch["action"])
         cond = self.encode_obs(batch["obs"]) if self.encoder_class is not None else None
         mu, logvar = self.action_decoder.encode(normalized_actions, cond)

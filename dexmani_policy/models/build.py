@@ -1,5 +1,7 @@
 """Construct policies and temporal VAEs from resolved recipes and checkpoint weights."""
 
+from contextlib import nullcontext
+
 from hydra.utils import instantiate
 
 from dexmani_policy.common.normalizer import LinearNormalizer
@@ -8,10 +10,6 @@ from dexmani_policy.policies.base import BasePolicy
 
 def build_policy(cfg, *, state_dict: dict | None = None) -> BasePolicy:
     """Build the same policy and affine buffers for training, resume and deployment."""
-    horizon, n_obs_steps = cfg["horizon"], cfg["n_obs_steps"]
-    if n_obs_steps < 1 or not 1 <= cfg["n_action_steps"] <= horizon - n_obs_steps + 1:
-        raise ValueError("Observation history and executed actions must fit in the horizon")
-    # Use the recorded frame shapes for both fresh training and checkpoint loading.
     shapes = cfg["shape_meta"]
     policy_cfg = dict(cfg["policy"], action_dim=shapes["action"][-1])
     encoder = policy_cfg["encoder"]
@@ -24,7 +22,14 @@ def build_policy(cfg, *, state_dict: dict | None = None) -> BasePolicy:
     modes = cfg["normalization"]
     if policy_cfg.get("decoder", {}).get("clip_sample") and modes["action"] != "limits":
         raise ValueError("Action clipping requires normalization.action=limits")
-    policy = instantiate(policy_cfg, horizon=horizon, n_obs_steps=n_obs_steps, _convert_="all")
+    # Rebuild nonpersistent buffers such as the diffusion grid even on restore.
+    context = nullcontext()
+    if state_dict is not None:
+        from accelerate import init_empty_weights
+
+        context = init_empty_weights(include_buffers=False)
+    with context:
+        policy = instantiate(policy_cfg, horizon=cfg["horizon"], n_obs_steps=cfg["n_obs_steps"], _convert_="all")
     policy.normalizer = LinearNormalizer(shapes, modes, required_identity_fields=policy.required_identity_fields)
     if state_dict is not None:
         # Assign before creating the optimizer, while the checkpoint is still on CPU.

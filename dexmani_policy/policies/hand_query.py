@@ -7,8 +7,8 @@ from dexmani_policy.policies.base import DenoisingPolicy
 
 
 class HandQueryPolicy(DenoisingPolicy):
-    encoder_class = HandQueryObsEncoder
-    backbone_class = DiTX
+    encoder_class: type[HandQueryObsEncoder] = HandQueryObsEncoder
+    backbone_class: type[DiTX] = DiTX
     supported_action_keys = ("action",)
     supports_rtc = True
     required_identity_fields = frozenset({"point_cloud", "eef_pose", "fingertip_xyz", "finger_tactile_force"})

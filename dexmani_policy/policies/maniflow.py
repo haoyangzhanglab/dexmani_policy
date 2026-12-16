@@ -56,8 +56,3 @@ class ManiFlowPolicy(DenoisingPolicy):
             obs_token_dim=self.obs_encoder.out_dim, **backbone,
         )
         self.action_decoder = ConsistencyFlow(action_backbone, **decoder)
-
-    def compute_loss(self, batch: dict, *, ema_model: "ManiFlowPolicy"):
-        cond = self.encode_obs(batch["obs"])
-        normalized_actions = self.normalize_actions(batch["action"])
-        return self.action_decoder.compute_loss(cond, normalized_actions, ema_decoder=ema_model.action_decoder)

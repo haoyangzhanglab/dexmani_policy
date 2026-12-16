@@ -42,6 +42,7 @@ class HanTokenPolicy(BasePolicy):
     supported_action_keys = ("action_rotvec",)
     required_identity_fields = CALIBRATED_POINT_CLOUD_FIELDS
     mask_action_padding = True
+    noise_shape = None
 
     def __init__(
         self, horizon: int, n_obs_steps: int, action_dim: int,
@@ -71,7 +72,7 @@ class HanTokenPolicy(BasePolicy):
     def loss_weight(self, batch: dict) -> int:
         return int(batch["action_valid"][:, self.action_start_index:].sum())
 
-    def compute_loss(self, batch: dict) -> tuple[torch.Tensor, dict]:
+    def forward(self, batch: dict) -> tuple[torch.Tensor, dict]:
         action_pred = self.predict_normalized(batch["obs"])
         normalized_actions = self.normalize_actions(batch["action"][:, self.action_start_index:])
         valid = batch["action_valid"][:, self.action_start_index:]
@@ -81,9 +82,11 @@ class HanTokenPolicy(BasePolicy):
 
     @torch.no_grad()
     def predict_action(
-        self, obs_dict: dict, *, generator: torch.Generator | None = None,
+        self, obs_dict: dict, *, generator: torch.Generator | None = None, noise: torch.Tensor | None = None,
         rtc_prefix: torch.Tensor | None = None, delay_steps: int = 0, rtc_guidance_cap: float = 0.0,
     ) -> torch.Tensor:
+        if noise is not None:
+            raise ValueError("HanToken directly regresses actions and accepts no sampling noise")
         if rtc_prefix is not None or delay_steps or rtc_guidance_cap:
             raise NotImplementedError("HanToken does not support RTC")
         return self.unnormalize_actions(self.predict_normalized(obs_dict))

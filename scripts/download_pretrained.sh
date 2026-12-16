@@ -2,7 +2,7 @@
 set -eu
 
 usage() {
-    echo "Usage: ${0##*/} [dinov2|dinov3|siglip] (default: dinov2)"
+    echo "Usage: ${0##*/} [dinov2|dinov3] (default: dinov2)"
     exit "$1"
 }
 
@@ -12,7 +12,6 @@ files=(config.json model.safetensors)
 case "$vision" in
     dinov2) repo=facebook/dinov2-small ;;
     dinov3) repo=timm/vit_small_patch16_dinov3.lvd1689m; files+=(LICENSE.md) ;;
-    siglip) repo=google/siglip-base-patch16-224; files+=(preprocessor_config.json README.md) ;;
     -h|--help) usage 0 ;;
     *) usage 2 >&2 ;;
 esac
@@ -22,9 +21,8 @@ CDPATH= cd -- "$(dirname -- "$0")/.."
 directory=$(python -c '
 import sys
 from pathlib import Path
-from omegaconf import OmegaConf
-preset = OmegaConf.load(f"dexmani_policy/config/vision/{sys.argv[1]}.yaml")
-print(Path(preset.initialization.rgb).resolve())
+from dexmani_policy.configs.vision import VISION_PRESETS
+print(Path(VISION_PRESETS[sys.argv[1]]["initialization"]["rgb"]).resolve())
 ' "$vision")
 
 for file in "${files[@]}"; do

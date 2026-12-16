@@ -1,5 +1,6 @@
 """AdamW parameter groups, learning-rate schedules and the EMA teacher."""
 
+from collections.abc import Sequence
 from copy import deepcopy
 from itertools import chain
 
@@ -32,7 +33,7 @@ def adamw_groups(module, lr, weight_decay, *, decay_all):
 
 
 def build_optimizer(
-    model, lr: float, weight_decay: float, betas: tuple[float, float],
+    model, lr: float, weight_decay: float, betas: Sequence[float],
     obs_lr: float, obs_weight_decay: float, eps: float = 1e-8,
 ) -> torch.optim.AdamW:
     """Check trainable parameter coverage and retain parameter names for resume."""
@@ -46,7 +47,8 @@ def build_optimizer(
         group["param_names"] = [names.pop(p) for p in group["params"]]
     if names:
         raise ValueError(f"Trainable parameters missing from optimizer: {list(names.values())}")
-    return torch.optim.AdamW(groups, lr=lr, betas=tuple(betas), eps=eps, fused=next(model.parameters()).is_cuda)
+    beta1, beta2 = betas
+    return torch.optim.AdamW(groups, lr=lr, betas=(beta1, beta2), eps=eps, fused=next(model.parameters()).is_cuda)
 
 
 def build_lr_scheduler(optimizer, name, num_warmup_steps, num_training_steps, *, global_step=0, lr_min_ratio=None):

@@ -1,8 +1,7 @@
 defaults:
   - common/train
-  - common/diffusion
   - _self_
-  - env: dexmani_sim
+  - eval: dexmani_sim
 
 policy_name: cordvip
 n_obs_steps: 3
@@ -29,6 +28,18 @@ policy:
   backbone:
     diffusion_step_embed_dim: 64
     down_dims: [512, 1024, 2048]
+    kernel_size: 5
+    n_groups: 8
+    cond_predict_scale: true
+
+  decoder:
+    action_repeat: 1
+    clip_sample: true
+    num_training_steps: 100
+    num_inference_steps: 10
+    prediction_type: sample
+    sampler: ddim  # ddim 或 ddpm，仅影响推理。
+    timestep_spacing: leading  # trailing 从最后一个训练噪声级开始。
 
 training:
   max_grad_norm: 0

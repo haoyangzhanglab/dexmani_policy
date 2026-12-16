@@ -42,6 +42,8 @@ class EpochBatchSampler(Sampler):
 class WindowDataLoader(DataLoader):
     """Load whole batches and group them within an epoch, including on resume."""
 
+    sampler: EpochBatchSampler
+
     def __init__(self, dataset, *, seed, batch_size, shuffle, drop_last=False, accumulation=1, **options):
         if options.get("num_workers", 0) == 0:
             options["persistent_workers"] = False
@@ -49,6 +51,7 @@ class WindowDataLoader(DataLoader):
         batches = EpochBatchSampler(dataset, seed=seed, batch_size=batch_size, shuffle=shuffle, drop_last=drop_last)
         if not len(batches):
             raise ValueError("Empty split after batching. Check batch_size and drop_last.")
+        dataset.cache_episodes()
         generator = torch.Generator().manual_seed(seed)
         super().__init__(dataset, batch_size=None, sampler=batches, generator=generator, **options)
         self.accumulation = positive_int(accumulation, "gradient_accumulation_steps")

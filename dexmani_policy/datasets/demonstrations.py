@@ -3,9 +3,10 @@
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+import numpy as np
 import torch
 
-from dexmani_policy.common.camera import preprocess_rgb
+from dexmani_policy.common.observations import observation_tensors
 from dexmani_policy.datasets.augmentation import augment_windows, build_augmentations
 from dexmani_policy.datasets.episodes import EpisodeStore
 from dexmani_policy.datasets.windows import EpisodeWindowDataset
@@ -19,9 +20,9 @@ class DemonstrationDataset(EpisodeWindowDataset):
         rgb_color_aug: Callable[[torch.Tensor], torch.Tensor] | None = None,
         pc_dim: int | None = None, point_cloud_key: str = "point_cloud", **window,
     ) -> None:
-        self.rgb_preprocess_size = rgb_preprocess_size
-        self.rgb_random_crop_size = rgb_random_crop_size
-        self.rgb_color_aug = rgb_color_aug
+        self.rgb_options = {
+            "resize_hw": rgb_preprocess_size, "crop_hw": rgb_random_crop_size, "color_augmentation": rgb_color_aug,
+        }
         self.sensor_modalities = sensor_modalities
         store = EpisodeStore(
             zarr_path, keys=(*sensor_modalities, action_key), pc_dim=pc_dim, point_cloud_key=point_cloud_key,
@@ -40,19 +41,20 @@ class DemonstrationDataset(EpisodeWindowDataset):
 
         super().__init__(store, action_key=action_key, **window)
 
-    def get_batch(self, indices, seeds=None):
-        if seeds is None and self.has_random_augmentation:
-            seeds = [None] * len(indices)
+    def get_batch(self, index):
+        indices, epoch_key = index if isinstance(index, tuple) else (index, None)
         batch, valid, _ = self.read_windows(indices)
         actions = torch.from_numpy(batch.pop(self.action_key))
-        if self.augmentations:
-            augment_windows(batch, self.augmentations, seeds)
-        obs = {key: torch.from_numpy(values) for key, values in batch.items()}
-        if "rgb" in obs:
-            preprocess_rgb(
-                obs, resize_hw=self.rgb_preprocess_size, crop_hw=self.rgb_random_crop_size,
-                seeds=seeds, color_augmentation=self.rgb_color_aug,
-            )
+        seeds = None
+        if self.has_random_augmentation:
+            if epoch_key is None:
+                seeds = [None] * len(indices)
+            else:
+                # Per-window randomness is independent of worker assignment and batch size.
+                seeds = (indices.astype(np.uint64) ^ epoch_key).tolist()
+            if self.augmentations:
+                augment_windows(batch, self.augmentations, seeds)
+        obs = observation_tensors(batch, seeds=seeds, **self.rgb_options)
         result = {"obs": obs, "action": actions}
         if valid is not None:
             result["action_valid"] = torch.from_numpy(valid)

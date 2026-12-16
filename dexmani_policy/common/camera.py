@@ -62,7 +62,8 @@ def preprocess_rgb(
         affine = intrinsic.new_tensor(((sx, 0, dx), (0, sy, dy), (0, 0, 1))).repeat(batch, 1, 1)
         if offsets:
             affine[:, :2, 2] -= affine.new_tensor(offsets)
-        obs["camera_intrinsic"] = (affine[:, None] @ intrinsic).flatten(-2)
+        with torch.autocast(device_type=intrinsic.device.type, enabled=False):
+            obs["camera_intrinsic"] = (affine[:, None] @ intrinsic).flatten(-2)
 
 
 @torch.no_grad()

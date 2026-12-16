@@ -1,4 +1,4 @@
-"""CoLA-Flow predicts the latents of a frozen, unconditional action VAE."""
+"""CoLA-inspired action segments with rectified flow on frozen VAE latents."""
 
 import torch
 
@@ -30,9 +30,17 @@ class CoLAFlowPolicy(DenoisingPolicy):
             obs_token_dim=self.obs_encoder.out_dim, **backbone,
         )
         self.action_decoder = RectifiedFlow(action_backbone, **decoder)
-        self.action_vae = action_vae.requires_grad_(False)
-        self.vae_encoder = None  # LDP supplies a frozen point and state encoder.
+        self.action_vae = action_vae.requires_grad_(False).eval()
+        self.vae_encoder: torch.nn.Module | None = None  # LDP supplies a frozen point and state encoder.
         self.latent_normalizer = FieldNormalizer(torch.ones(action_vae.latent_dim), torch.zeros(action_vae.latent_dim))
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        self.action_vae.eval()
+        if self.vae_encoder is not None:
+            # Reuse the same FPS centers as when fitting the latent normalizer.
+            self.vae_encoder.eval()
+        return self
 
     @torch.no_grad()
     def posterior_mean(self, actions: torch.Tensor, frames: dict | None = None) -> torch.Tensor:

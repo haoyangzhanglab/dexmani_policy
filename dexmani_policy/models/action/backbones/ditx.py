@@ -196,7 +196,3 @@ class ConsistencyDiTX(DiTXBackbone):
         target_t_embed = self.target_t_embedder(target_t)
         time_cond = self.timestep_and_target_t_fusion(torch.cat((t_embed, target_t_embed), dim=-1))
         return self.adaln_modulation(time_cond)
-
-    def forward(self, x, timestep, target_t, context):
-        modulation = self.compute_time_modulation(timestep, target_t)
-        return self.forward_conditioned(x, modulation, self.iter_context_kv(context))

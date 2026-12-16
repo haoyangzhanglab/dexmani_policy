@@ -3,8 +3,11 @@
 import torch
 from torch import nn
 
+from dexmani_policy.common.actions import action_window
 from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.common.rotation import rebase_eef_rotvec
+from dexmani_policy.common.validation import nonnegative_float
+from dexmani_policy.models.action.denoising.rtc import RTCGuidance
 
 
 class BasePolicy(nn.Module):
@@ -20,12 +23,12 @@ class BasePolicy(nn.Module):
     requires_ema_for_loss = False
     decay_all_decoder_params = False
     decay_all_encoder_params = False
+    compile_mode: str | None = None
 
     def __init__(self, horizon: int, n_obs_steps: int, *, center_rotvec: bool = False) -> None:
         super().__init__()
         self.n_obs_steps = n_obs_steps
-        self.action_start_index = n_obs_steps - 1
-        self.future_steps = horizon - self.action_start_index
+        self.action_start_index, self.future_steps = action_window(horizon, n_obs_steps)
         self.center_rotvec = center_rotvec
 
     @staticmethod
@@ -61,46 +64,82 @@ class BasePolicy(nn.Module):
         """Denominator for combining microbatch means into one optimizer update."""
         return batch["action"].shape[0]
 
-    def forward(self, batch: dict, **kwargs):
-        return self.compute_loss(batch, **kwargs)
+    @property
+    def action_backbone(self):
+        return self.action_decoder
 
     def compile_backbone(self, **compile_kwargs) -> None:
-        self.action_decoder.compile(**compile_kwargs)
+        self.action_backbone.compile(**compile_kwargs)
+        self.compile_mode = compile_kwargs.get("mode", "default")
 
 
 class DenoisingPolicy(BasePolicy):
     """Decode the full horizon before cropping to [B, horizon - n_obs_steps + 1, action_dim]."""
 
+    @property
+    def action_backbone(self):
+        return self.action_decoder.model
+
+    @property
+    def noise_shape(self) -> tuple[int, int]:
+        """Shape of a single initial noise trajectory, before decoding or cropping."""
+        return self.action_backbone.action_shape
+
     def encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
         return self.normalize_actions(actions)
 
-    def compute_loss(self, batch: dict) -> tuple[torch.Tensor, dict]:
+    def forward(self, batch: dict, **loss_inputs) -> tuple[torch.Tensor, dict]:
+        """Pass paired noise and times or the consistency teacher to the decoder."""
         cond = self.encode_obs(batch["obs"])
         targets = self.encode_actions(batch["action"])
-        return self.action_decoder.compute_loss(cond, targets)
+        return self.action_decoder(cond, targets, **loss_inputs)
 
     def decode_actions(self, prediction: torch.Tensor) -> torch.Tensor:
         """Convert a denoised sequence into a full window of physical actions."""
         return self.unnormalize_actions(prediction)
 
+    def prepare_rtc_prefix(self, prefix, delay_steps, cap, batch_size):
+        """Check physical actions on the input device. Transfer only an active prefix."""
+        if type(delay_steps) is not int or delay_steps < 0:
+            raise ValueError("delay_steps must be a nonnegative integer")
+        nonnegative_float(cap, "rtc_guidance_cap")
+        if not self.supports_rtc and (prefix is not None or delay_steps or cap):
+            raise NotImplementedError("This policy does not support RTC")
+        if prefix is None:
+            if delay_steps:
+                raise ValueError("delay_steps must be zero without an RTC prefix")
+            return None
+
+        scale = self.normalizer["action"].scale
+        action_dim = scale.shape[-1]
+        if prefix.ndim != 3 or prefix.shape[0] != batch_size or prefix.shape[-1] != action_dim:
+            raise ValueError(f"Physical RTC prefix requires [{batch_size}, L, {action_dim}]")
+        length = prefix.shape[1]
+        if not delay_steps <= length <= self.future_steps:
+            raise ValueError("Require delay_steps <= RTC prefix length <= future_steps")
+        if prefix.is_complex() or prefix.dtype == torch.bool:
+            raise ValueError("Physical RTC prefix requires real actions")
+        prefix = prefix.float()
+        if not torch.isfinite(prefix).all():
+            raise ValueError("Nonfinite physical RTC prefix")
+        if length == 0 or cap == 0:
+            return None
+        return prefix.to(scale.device, non_blocking=True)
+
     def predict_action(
-        self, obs_dict: dict, *, generator: torch.Generator | None = None,
+        self, obs_dict: dict, *, generator: torch.Generator | None = None, noise: torch.Tensor | None = None,
         rtc_prefix: torch.Tensor | None = None, delay_steps: int = 0, rtc_guidance_cap: float = 0.0,
     ) -> torch.Tensor:
-        # RTC differentiates only the noisy sample. Its condition must be a regular tensor.
-        inference = torch.is_inference_mode_enabled() and rtc_prefix is None
+        """Return physical actions starting at the last observation, before execution truncation."""
+        batch_size = next(iter(obs_dict.values())).shape[0]
+        prefix = self.prepare_rtc_prefix(rtc_prefix, delay_steps, rtc_guidance_cap, batch_size)
+        # CUDA graphs captured with inference tensors cannot switch to RTC gradients on PyTorch 2.4.
+        inference = torch.is_inference_mode_enabled() and prefix is None and self.compile_mode is None
         with torch.inference_mode(inference), torch.no_grad():
             rtc = None
-            if rtc_prefix is not None:
-                from dexmani_policy.models.action.denoising.rtc import RTCGuidance
-
-                if not self.supports_rtc:
-                    raise NotImplementedError(f"{type(self).__name__} does not support RTC")
-                prefix = self.normalize_actions(rtc_prefix)
+            if prefix is not None:
+                prefix = self.normalize_actions(prefix)
                 rtc = RTCGuidance(prefix, self.action_start_index, delay_steps, rtc_guidance_cap)
             cond = self.encode_obs(obs_dict)
-            prediction = self.action_decoder.conditional_sample(cond, generator=generator, rtc=rtc)
+            prediction = self.action_decoder.conditional_sample(cond, noise=noise, generator=generator, rtc=rtc)
             return self.decode_actions(prediction)[:, self.action_start_index:]
-
-    def compile_backbone(self, **compile_kwargs) -> None:
-        self.action_decoder.model.compile(**compile_kwargs)

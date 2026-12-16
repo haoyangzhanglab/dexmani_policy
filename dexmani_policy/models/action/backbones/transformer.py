@@ -7,9 +7,14 @@ from torch.nn import functional as F
 class ActionTransformer(nn.Module):
     """Share the conditioning path across DiT-X and SAT."""
 
-    def forward(self, x, timestep, context):
-        modulation = self.compute_time_modulation(timestep)
-        return self.forward_conditioned(x, modulation, self.iter_context_kv(context))
+    def forward(self, x, timestep=None, context=None, *, cached=None, **time_kwargs):
+        """Use raw times and observations for training or a cached (modulation, K/V) pair for sampling."""
+        if cached is None:
+            modulation = self.compute_time_modulation(timestep, **time_kwargs)
+            context_kv = self.iter_context_kv(context)
+        else:
+            modulation, context_kv = cached
+        return self.forward_conditioned(x, modulation, context_kv)
 
     def prepare_sampling(self, context, timesteps, **time_kwargs):
         """Cache the observation and time grid for one action chunk."""
@@ -17,7 +22,8 @@ class ActionTransformer(nn.Module):
         modulations = self.compute_time_modulation(timesteps, **time_kwargs)
 
         def predict(x, step):
-            return self.forward_conditioned(x, modulations[step:step + 1], context_kv)
+            # Call the module so compile_backbone covers each denoising step.
+            return self(x, cached=(modulations[step:step + 1], context_kv))
 
         return predict
 

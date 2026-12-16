@@ -4,7 +4,7 @@ from typing import Literal
 import torch
 from safetensors import safe_open
 from torch import nn
-from transformers import AutoConfig, AutoModel, SiglipVisionConfig, SiglipVisionModel
+from transformers import AutoConfig, AutoModel
 from transformers.utils import SAFE_WEIGHTS_NAME, cached_file
 
 from .base import RGBEncoder
@@ -16,13 +16,11 @@ def apply_lora(backbone, kind):
     if kind == "dinov2":
         ffn = ["weights_in", "weights_out"] if backbone.config.use_swiglu_ffn else ["fc1", "fc2"]
         targets = ["query", "key", "value", "dense", *ffn]
-    elif kind == "dinov3":
+    else:
         targets = [
             name for name, module in backbone.named_modules()
             if name.startswith("blocks.") and isinstance(module, nn.Linear)
         ]
-    else:
-        targets = ["q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2"]
     config = LoraConfig(
         r=16, lora_alpha=32, lora_dropout=0.05, target_modules=targets, bias="none", use_rslora=True,
     )
@@ -37,9 +35,7 @@ class ViTEncoder(RGBEncoder):
         out_dim: int | None = None, **preprocess,
     ):
         super().__init__(**preprocess)
-        token_types = {
-            "dinov2": ("avg", "cls", "pooler"), "dinov3": ("avg", "cls"), "siglip": ("avg", "pooler"),
-        }[kind]
+        token_types = {"dinov2": ("avg", "cls", "pooler"), "dinov3": ("avg", "cls")}[kind]
         if global_token_type not in token_types:
             raise ValueError(f"Unsupported global_token_type: {global_token_type}")
 
@@ -53,22 +49,12 @@ class ViTEncoder(RGBEncoder):
             hidden_dim = self.backbone.num_features
             self.num_prefix_tokens = self.backbone.num_prefix_tokens
         else:
-            if kind == "dinov2":
-                config = AutoConfig.for_model(**architecture)
-            else:
-                # HF from_dict mutates its input.
-                config = SiglipVisionConfig.from_dict(dict(architecture))
-                config.vision_use_head = global_token_type == "pooler"
+            config = AutoConfig.for_model(**architecture)
             config._attn_implementation = "sdpa"
-            if kind == "dinov2":
-                self.backbone = AutoModel.from_config(config, torch_dtype=torch.float32)
-            else:
-                self.backbone = SiglipVisionModel(config)
+            self.backbone = AutoModel.from_config(config, torch_dtype=torch.float32)
             self.patch_size = int(config.patch_size)
             hidden_dim = int(config.hidden_size)
-            self.num_prefix_tokens = (
-                1 + int(getattr(config, "num_register_tokens", 0)) if kind == "dinov2" else 0
-            )
+            self.num_prefix_tokens = 1 + int(getattr(config, "num_register_tokens", 0))
         self.out_dim = hidden_dim if out_dim is None else int(out_dim)
         self.proj = nn.Identity() if self.out_dim == hidden_dim else nn.Linear(hidden_dim, self.out_dim)
 
@@ -79,7 +65,6 @@ class ViTEncoder(RGBEncoder):
             self.set_tune_mode(tune_mode)
 
     def load_pretrained(self, source):
-        """Read only the vision tensors into the already constructed network."""
         backbone = self.backbone.get_base_model() if self.tune_mode == "lora" else self.backbone
         path = cached_file(expanduser(source), SAFE_WEIGHTS_NAME)
         with safe_open(path, framework="pt") as weights:
@@ -95,8 +80,7 @@ class ViTEncoder(RGBEncoder):
         if self.kind == "dinov3":
             tokens = self.backbone.forward_features(rgb)
         else:
-            options = {"interpolate_pos_encoding": True} if self.kind == "siglip" else {}
-            outputs = self.backbone(pixel_values=rgb, return_dict=True, **options)
+            outputs = self.backbone(pixel_values=rgb, return_dict=True)
             if not return_patches and self.global_token_type == "pooler":
                 return self.proj(outputs.pooler_output)
             tokens = outputs.last_hidden_state

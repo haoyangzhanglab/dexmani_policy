@@ -5,7 +5,7 @@ import torch.nn.functional as F
 from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
 from torch import nn
 
-from .base import ActionDenoiser
+from .base import ActionDenoiser, training_noise
 from .rtc import RTCGuidance
 
 
@@ -24,10 +24,12 @@ def ddpm_posterior(alpha_bar: torch.Tensor) -> torch.Tensor:
 class DiffusionDecoder(ActionDenoiser):
     def __init__(
         self, model: nn.Module, num_training_steps: int, num_inference_steps: int,
-        prediction_type: str, clip_sample: bool, action_repeat: int, sampler: str,
+        prediction_type: str, clip_sample: bool, action_repeat: int, sampler: str, timestep_spacing: str,
     ) -> None:
         super().__init__(model, num_inference_steps, action_repeat)
-        if self.num_inference_steps == 1:
+        if timestep_spacing not in ("leading", "trailing"):
+            raise ValueError(f"Expected leading or trailing timestep spacing, got {timestep_spacing!r}")
+        if timestep_spacing == "leading" and self.num_inference_steps == 1:
             raise ValueError("Leading timestep spacing requires at least 2 inference steps to start above t=0")
         if sampler not in ("ddim", "ddpm"):
             raise ValueError(f"Expected diffusion sampler 'ddim' or 'ddpm', got {sampler!r}")
@@ -37,39 +39,51 @@ class DiffusionDecoder(ActionDenoiser):
         self.sampler = sampler
         self.prediction_type = prediction_type
         self.clip_range = 1.0 if clip_sample else None
-        # Both samplers share the forward diffusion process and the leading timestep grid.
+        # Both samplers use the same noise schedule and inference grid.
         scheduler = DDPMScheduler(
             num_train_timesteps=num_training_steps,
             beta_schedule="squaredcos_cap_v2",
-            timestep_spacing="leading",
+            timestep_spacing=timestep_spacing,
         )
         scheduler.set_timesteps(self.num_inference_steps)
         # x_t = alpha_t * x_0 + sigma_t * epsilon. Take the roots before any BF16 conversion.
         alpha_bar = scheduler.alphas_cumprod
         levels = torch.stack((alpha_bar.sqrt(), (1 - alpha_bar).sqrt()), dim=-1)
         self.register_buffer("noise_levels", levels, persistent=False)
-        self.register_buffer("timesteps", scheduler.timesteps, persistent=False)
+        # diffusers 0.27 can append -1 through floating-point arange for trailing grids.
+        self.register_buffer("timesteps", scheduler.timesteps[:self.num_inference_steps], persistent=False)
         # Both samplers end at x_0 (alpha=1, sigma=0).
-        grid = torch.cat((levels[scheduler.timesteps], levels.new_tensor([[1, 0]])))
+        grid = torch.cat((levels[self.timesteps], levels.new_tensor([[1, 0]])))
         self.register_buffer("sampling_levels", grid, persistent=False)
         if sampler == "ddpm":
             self.register_buffer("posterior", ddpm_posterior(alpha_bar[self.timesteps]), persistent=False)
 
-    def compute_loss(self, cond: torch.Tensor, actions: torch.Tensor) -> tuple[torch.Tensor, dict]:
-        actions = self.repeat_actions(cond, actions)
-        noise = torch.randn_like(actions)
-        timestep = torch.randint(len(self.noise_levels), (len(actions),), device=actions.device)
+    def training_pair(self, actions, noise, timestep):
+        """Construct x_t and its regression target at the same noise level."""
         alpha, sigma = self.noise_levels[timestep].float().view(-1, 1, 1, 2).unbind(-1)
-        noisy_actions = (alpha * actions + sigma * noise).to(actions.dtype)
-        model_output = self.model(x=noisy_actions, timestep=timestep, context=cond)
-
+        x_t = (alpha * actions + sigma * noise).to(actions.dtype)
         if self.prediction_type == "epsilon":
-            target = noise
-        elif self.prediction_type == "sample":
-            target = actions
-        else:
-            target = (alpha * noise - sigma * actions).to(actions.dtype)
+            return x_t, noise
+        if self.prediction_type == "sample":
+            return x_t, actions
+        return x_t, (alpha * noise - sigma * actions).to(actions.dtype)
 
+    def forward(
+        self, cond: torch.Tensor, actions: torch.Tensor, *, noise=None, timestep=None,
+    ) -> tuple[torch.Tensor, dict]:
+        actions = self.repeat_actions(cond, actions)
+        noise = training_noise(actions, noise)
+        if timestep is None:
+            timestep = torch.randint(len(self.noise_levels), (len(actions),), device=actions.device)
+        elif (
+            timestep.shape != (len(actions),) or timestep.dtype not in (torch.int32, torch.int64)
+            or not ((0 <= timestep) & (timestep < len(self.noise_levels))).all()
+        ):
+            raise ValueError("Expected one valid diffusion step index per training trajectory")
+        else:
+            timestep = timestep.to(actions.device)
+        x_t, target = self.training_pair(actions, noise, timestep)
+        model_output = self.model(x=x_t, timestep=timestep, context=cond)
         return F.mse_loss(model_output.float(), target.float()), {}
 
     def predict_x0(self, sample, output, alpha, sigma):
@@ -89,9 +103,9 @@ class DiffusionDecoder(ActionDenoiser):
 
     @torch.no_grad()
     def conditional_sample(
-        self, cond: torch.Tensor, *, generator: torch.Generator | None = None, rtc: RTCGuidance | None = None,
+        self, cond: torch.Tensor, *, noise: torch.Tensor | None = None,
+        generator: torch.Generator | None = None, rtc: RTCGuidance | None = None,
     ) -> torch.Tensor:
-        action_shape = (cond.shape[0], *self.model.action_shape)
         alpha, sigma = self.sampling_levels.float().unbind(-1)
         if self.sampler == "ddpm":
             clean_weight, sample_weight, std = self.posterior.float().unbind(-1)
@@ -104,7 +118,7 @@ class DiffusionDecoder(ActionDenoiser):
             guidance *= (alpha[:-1] * sigma[:-1]).reciprocal().clamp(max=rtc.cap)
 
         predict = self.model.prepare_sampling(cond, self.timesteps)
-        sample = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
+        sample = self.initial_sample(cond, noise, generator)
         for i in range(self.num_inference_steps):
             with torch.set_grad_enabled(rtc is not None):
                 sample.requires_grad_(rtc is not None)
@@ -120,8 +134,8 @@ class DiffusionDecoder(ActionDenoiser):
             else:
                 sample = clean_weight[i] * x0_pred + sample_weight[i] * sample
                 if i + 1 < self.num_inference_steps:
-                    noise = torch.randn(action_shape, device=cond.device, dtype=torch.float32, generator=generator)
-                    sample.add_(std[i] * noise)
+                    innovation = torch.randn(sample.shape, device=cond.device, dtype=torch.float32, generator=generator)
+                    sample.add_(std[i] * innovation)
             if rtc is not None:
                 sample.add_(guidance[i] * correction)
 

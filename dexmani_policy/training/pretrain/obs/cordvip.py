@@ -23,7 +23,7 @@ def export_encoder(checkpoint: dict, output_path: str | Path) -> None:
         "normalization": cfg["normalization"],
         "data_processing": cfg["data_processing"] or {},
         "task_name": cfg["task_name"],
-        "train_episode_ids": cfg["training_data"]["train_episode_ids"],
+        "train_episode_ids": sorted({episode[0] for episode in cfg["training_windows"]["episodes"]}),
     })
 
 

@@ -1,9 +1,12 @@
 """Fixed-length windows with episode-local padding and aligned observation prefixes."""
 
+from copy import copy
+
 import numpy as np
 import torch
 from torch.utils.data import Dataset
 
+from dexmani_policy.common.actions import action_window
 from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.common.observations import dexjoco_observation_processing
 from dexmani_policy.common.rotation import rebase_eef_rotvec
@@ -20,6 +23,7 @@ class EpisodeWindowDataset(Dataset):
     """
 
     sensor_modalities: list[str] | tuple[str, ...]
+    has_random_augmentation = False
 
     def __init__(
         self, store: EpisodeStore, *, horizon: int, n_obs_steps: int, stream_fields,
@@ -29,14 +33,15 @@ class EpisodeWindowDataset(Dataset):
         self.episode_store = store
         self.n_obs_steps = n_obs_steps
         self.action_key = action_key
-        self.mask_action_padding = mask_action_padding
+        self.return_action_mask = mask_action_padding
         self.fields = {key: key for key in self.sensor_modalities}
         if action_key is not None:
             self.fields["action"] = action_key
         self.shape_meta = {key: list(store.frame_shapes[source]) for key, source in self.fields.items()}
-        pad_before, pad_after = n_obs_steps - 1, n_action_steps - 1
-        self.min_frames = horizon - pad_before - pad_after
-        self.frame_offsets = np.arange(horizon) - pad_before
+        current, future_steps = action_window(horizon, n_obs_steps, n_action_steps)
+        # With a per-step loss mask, the current action alone is a valid target.
+        self.min_frames = 1 if mask_action_padding else future_steps - (n_action_steps - 1)
+        self.frame_offsets = np.arange(horizon) - current
         self.cache_keys = [key for key in store.data if key not in stream_fields]
         train_mask, self.val_mask, self.sources = store.split(
             seed=seed, val_episodes=val_episodes, max_train_episodes=max_train_episodes,
@@ -52,7 +57,24 @@ class EpisodeWindowDataset(Dataset):
         self.packed_starts = self.lengths.cumsum() - self.lengths
         counts = np.maximum(self.lengths - self.min_frames + 1, 0)
         self.window_offsets = np.r_[0, counts.cumsum()]
-        self.cache = {key: store.read_episodes(key, mask) for key in self.cache_keys}
+        self.cache = {}
+
+    def cache_episodes(self):
+        """Pack only the split that will be iterated, before loader workers fork."""
+        for key in self.cache_keys:
+            if key not in self.cache:
+                self.cache[key] = self.episode_store.read_episodes(key, self.episode_mask)
+
+    def get_validation_dataset(self):
+        """Share the store, but index and cache only the explicitly held-out demonstrations."""
+        if not self.val_mask.any():
+            return None
+        validation = copy(self)
+        validation.has_random_augmentation = False
+        # Mark real targets for every policy without changing which windows are sampled.
+        validation.return_action_mask = self.action_key is not None
+        validation.select_episodes(self.val_mask)
+        return validation
 
     def __len__(self):
         return int(self.window_offsets[-1])
@@ -61,26 +83,22 @@ class EpisodeWindowDataset(Dataset):
         """The sampler supplies a batch. A scalar fetches one example for inspection."""
         if np.isscalar(index):
             return map_dict(self.get_batch([index]), lambda x: x[0])
-        if isinstance(index, tuple):
-            indices, epoch_key = index
-            # Per-window randomness is independent of worker assignment and batch size.
-            seeds = (indices.astype(np.uint64) ^ epoch_key).tolist()
-            return self.get_batch(indices, seeds)
         return self.get_batch(index)
 
+    def get_batch(self, index):
+        raise NotImplementedError
+
     def training_metadata(self):
-        """Describe the actual training windows independently of the requested split."""
+        """Bind both splits to the actual source demonstrations and frame boundaries."""
         store = self.episode_store
         attrs = store.attrs
-        episodes = [
-            [store.episode_ids[i], int(store.episode_starts[i]), int(store.episode_ends[i])]
-            for i in np.flatnonzero(self.episode_mask)
-        ]
-        windows = {"episodes": episodes, "num_windows": len(self)}
-        metadata: dict = {"training_windows": windows, "shape_meta": self.shape_meta}
-        if self.action_key is None:
-            metadata["training_data"] = self.sources
-        else:
+        metadata: dict = {
+            "training_windows": {"episodes": store.episode_ranges(self.episode_mask), "num_windows": len(self)},
+            "shape_meta": self.shape_meta,
+        }
+        if self.val_mask.any():
+            metadata["validation_episodes"] = store.episode_ranges(self.val_mask)
+        if self.action_key is not None:
             metadata["control_dt_s"] = positive_float(attrs["dt"], "dataset dt")
 
         if self.action_key == "action_rotvec":
@@ -95,6 +113,8 @@ class EpisodeWindowDataset(Dataset):
 
     def fit_normalizer(self, normalizer: LinearNormalizer, *, inherited=None, center_rotvec=False):
         """Keep pretrained coordinates and fit all remaining fields on training frames."""
+        if (self.episode_mask & self.val_mask).any():
+            raise ValueError("Cannot fit normalization statistics on held-out demonstrations")
         inherited = inherited or {}
         for key, field in normalizer.items():
             if key in inherited:
@@ -126,7 +146,7 @@ class EpisodeWindowDataset(Dataset):
         episode = np.searchsorted(self.window_offsets[1:], indices, side="right")
         lengths = self.lengths[episode]
         local = indices - self.window_offsets[episode] + self.frame_offsets
-        valid = (local >= 0) & (local < lengths) if self.mask_action_padding else None
+        valid = (local >= 0) & (local < lengths) if self.return_action_mask else None
         np.clip(local, 0, lengths - 1, out=local)
         packed = self.packed_starts[episode] + local
         batch = {}

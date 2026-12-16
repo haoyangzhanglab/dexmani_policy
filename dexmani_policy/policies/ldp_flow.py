@@ -1,4 +1,4 @@
-"""LDP-Flow uses a frozen scene and state encoder to form conditional latent targets."""
+"""LDP-inspired conditional VAE targets for the same rectified flow as cola_flow."""
 
 from dexmani_policy.models.obs.fusion.point_state import PointStateObsEncoder
 from dexmani_policy.policies.cola_flow import CoLAFlowPolicy
@@ -14,18 +14,10 @@ class LDPFlowPolicy(CoLAFlowPolicy):
             horizon, n_obs_steps, action_dim, encoder, backbone, decoder,
             vae=dict(vae, condition_dim=condition_encoder.out_dim), center_rotvec=center_rotvec,
         )
-        self.action_vae.eval()
         self.vae_encoder = condition_encoder.requires_grad_(False).eval()
 
-    def train(self, mode: bool = True):
-        super().train(mode)
-        # Keep the same FPS centers for latent statistics and every training target.
-        self.vae_encoder.eval()
-        self.action_vae.eval()
-        return self
-
-    def compute_loss(self, batch: dict):
+    def forward(self, batch: dict, **loss_inputs):
         frames = self.preprocess_obs(batch["obs"])
         latents = self.encode_actions(batch["action"], frames)
         cond = self.obs_encoder(frames)
-        return self.action_decoder.compute_loss(cond, latents)
+        return self.action_decoder(cond, latents, **loss_inputs)

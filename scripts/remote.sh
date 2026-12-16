@@ -52,7 +52,7 @@ launch() {
 train() {
     [[ $# -ge 2 && -n $2 ]] || usage
     local policy=${1%.yaml} task=$2
-    if [[ ! -f dexmani_policy/config/$policy.yaml ]]; then
+    if [[ ! -f dexmani_policy/configs/$policy.yaml ]]; then
         printf 'Policy config not found: %s\n' "$policy" >&2
         exit 2
     fi

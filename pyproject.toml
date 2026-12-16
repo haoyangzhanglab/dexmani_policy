@@ -16,6 +16,7 @@ dependencies = [
     "zarr>=2.18,<3",
     "tqdm",
     "transformers>=4.48.0",
+    "accelerate",
     "timm>=1.0.22,<1.1",
     "safetensors",
     "huggingface-hub",
@@ -32,7 +33,7 @@ where = ["."]
 include = ["dexmani_policy*"]
 
 [tool.setuptools.package-data]
-dexmani_policy = ["config/*.yaml", "config/*/*.yaml"]
+dexmani_policy = ["configs/*.yaml", "configs/*/*.yaml"]
 
 [tool.ruff]
 line-length = 120

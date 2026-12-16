@@ -22,28 +22,24 @@ def validate_seeds(seeds: Sequence[int], name: str) -> None:
         raise ValueError(f"{name} must lie in [0, 2**32)")
 
 
-def summarize_episodes(episodes):
-    count = len(episodes)
+def episode_statistics(episodes):
     steps = [row["steps"] for row in episodes if row["success"]]
     return {
-        "success_rate": len(steps) / count,
         "avg_steps": sum(steps) / len(steps) if steps else None,
-        "avg_steps_all": sum(row["total_steps"] for row in episodes) / count,
         "n_success": len(steps),
-        "n_episodes": count,
+        "n_episodes": len(episodes),
     }
 
 
 def summarize_seed_results(seed_results):
     rates = [seed["statistics"]["success_rate"] for seed in seed_results]
     # Pool episode counts and step lengths, but give every seed equal weight for success.
-    totals = summarize_episodes([ep for seed in seed_results for ep in seed["episodes"]])
-    del totals["success_rate"]
+    episodes = [ep for seed in seed_results for ep in seed["episodes"]]
     return {
         "success_rate_mean": mean(rates),
         "success_rate_std": stdev(rates) if len(rates) > 1 else None,
         "n_seeds": len(rates),
-        **totals,
+        **episode_statistics(episodes),
     }
 
 
@@ -77,15 +73,17 @@ def build_eval_protocol(runner):
     cfg = runner.policy.config
     protocol = {
         "simulator": runner.simulator, "task_name": info.task_name, "action_key": cfg["action_key"],
-        "control_dt_s": info.control_dt_s, "inference_steps": info.inference_steps,
-        "action_steps": runner.action_steps,
+        "control_dt_s": info.control_dt_s, "action_steps": runner.action_steps,
+        "inference_steps": info.inference_steps, "compile_mode": info.compile_mode,
         "skip_intermediate_observations": runner.skip_intermediate_observations,
         "deterministic_cudnn": torch.backends.cudnn.deterministic,
         "cudnn_allow_tf32": torch.backends.cudnn.allow_tf32,
         "env_kwargs": runner.env_kwargs,
     }
     if info.sampler is not None:
-        protocol["sampler"] = info.sampler
+        protocol.update(sampler=info.sampler, timestep_spacing=info.timestep_spacing)
+    if info.inference_init is not None:
+        protocol["inference_init"] = info.inference_init
     if runner.simulator == "dexmani_sim":
         protocol["env_rebuild_interval"] = 1
     else:
@@ -98,8 +96,9 @@ def build_eval_protocol(runner):
 def evaluate_policy(
     run_dir: str | Path, *, checkpoint: str | Path = "checkpoints/latest.pt", weights: str | None = None,
     eval_seeds: Sequence[int] = DEFAULT_EVAL_SEEDS, episodes_per_seed: int = DEFAULT_EPISODES_PER_SEED,
-    inference_steps: int | None = None, sampler: str | None = None, action_steps: int | None = None, device="cuda:0",
-    blend_actions: bool = False,
+    inference_steps: int | None = None, sampler: str | None = None, timestep_spacing: str | None = None,
+    inference_init: str | None = None, compile_mode: str | None = None,
+    action_steps: int | None = None, device="cuda:0", blend_actions: bool = False,
     video: bool = False, save_replay: bool = False, output_dir: str | Path | None = None,
     skip_intermediate_observations: bool | None = None,
 ) -> tuple[dict[str, Any], Path]:
@@ -117,7 +116,8 @@ def evaluate_policy(
     run_dir = Path(run_dir).expanduser().resolve()
     policy = load_policy(
         run_dir / Path(checkpoint).expanduser(), weights=weights, inference_steps=inference_steps,
-        sampler=sampler, device=device,
+        sampler=sampler, timestep_spacing=timestep_spacing, inference_init=inference_init,
+        compile_mode=compile_mode, device=device,
     )
     checkpoint = Path(policy.info.checkpoint_path)
     env = policy.config["env_runner"].copy()
@@ -139,7 +139,7 @@ def evaluate_policy(
     path = directory / "result_details.json"
     results = record["seed_results"]
     for eval_seed, episode_seeds in groups.items():
-        episodes = []
+        episodes: list[dict] = []
         group = {"eval_seed": eval_seed, "episodes": episodes}
         results.append(group)
         try:
@@ -147,7 +147,8 @@ def evaluate_policy(
                 eval_dir=directory, eval_seed=eval_seed, episode_seeds=episode_seeds,
                 video=video, save_replay=save_replay,
             ))
-            stats = group["statistics"] = summarize_episodes(episodes)
+            stats = group["statistics"] = episode_statistics(episodes)
+            stats["success_rate"] = stats["n_success"] / stats["n_episodes"]
             if len(results) == len(groups):
                 record["statistics"] = summarize_seed_results(results)
         finally:

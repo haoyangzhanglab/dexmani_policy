@@ -1,0 +1,39 @@
+defaults:
+  - common/train
+  - _self_
+  - eval: dexmani_sim
+
+policy_name: dp3
+
+dataset:
+  sensor_modalities: ["${policy.encoder.state_key}", point_cloud]
+
+normalization:
+  point_cloud: limits
+
+policy:
+  _target_: dexmani_policy.policies.dp3.DP3Policy
+  encoder:
+    state_key: joint_state
+    state_out_dim: 64
+    encoder_type: dp3  # dp3 使用 MLP，idp3 使用卷积。
+    pc_dim: 3
+    pc_out_dim: 64
+    num_points: 1024
+    fps_random_start: false
+
+  backbone:
+    diffusion_step_embed_dim: 128
+    down_dims: [256, 512, 1024]
+    kernel_size: 5
+    n_groups: 8
+    cond_predict_scale: true
+
+  decoder:
+    action_repeat: 1
+    clip_sample: true
+    num_training_steps: 100
+    num_inference_steps: 10
+    prediction_type: sample
+    sampler: ddim  # ddim 或 ddpm，仅影响推理。
+    timestep_spacing: leading  # trailing 从最后一个训练噪声级开始。

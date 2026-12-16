@@ -69,20 +69,23 @@ class Trainer:
     def batch_loss(self, batch):
         batch = map_dict(batch, lambda x: x.to(self.device, non_blocking=True))
         if self.teacher is not None:
-            return self.model(batch, ema_model=self.teacher)
+            return self.model(batch, ema_decoder=self.teacher.action_decoder)
         return self.model(batch)
 
     @torch.no_grad()
     def validate(self, loader, log, stop_requested):
         self.model.eval()
         totals: dict[str, torch.Tensor] = {}
+        total_weight = 0
         for batch in loader:
             if stop_requested():
                 break
             loss, metrics = self.batch_loss(batch)
-            accumulate_metrics(totals, loss, metrics, weight=self.model.loss_weight(batch))
+            weight = self.model.loss_weight(batch)
+            accumulate_metrics(totals, loss, metrics, weight=weight)
+            total_weight += weight
         else:
-            means = mean_metrics(totals, len(loader.dataset))
+            means = mean_metrics(totals, total_weight)
             log({f"val/{key}": value for key, value in means.items()}, self.global_step)
         self.model.train()
 

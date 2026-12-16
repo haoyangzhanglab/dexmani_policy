@@ -3,14 +3,19 @@
 from pathlib import Path
 
 import hydra
+from hydra.core.config_store import ConfigStore
 from hydra.utils import get_method
 from omegaconf import OmegaConf
 
+from dexmani_policy.configs.vision import VISION_PRESETS
 from dexmani_policy.training.setup import build_dataset
 
 __all__ = ["build_dataset", "load_config", "main"]
 
-CONFIG_ROOT = Path(__file__).resolve().with_name("config")
+CONFIG_ROOT = Path(__file__).resolve().with_name("configs")
+
+for name, preset in VISION_PRESETS.items():
+    ConfigStore.instance().store(group="vision", name=name, node=preset, package="_global_")
 
 
 def load_config(config, overrides=()):

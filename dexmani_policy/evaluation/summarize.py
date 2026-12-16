@@ -15,19 +15,14 @@ def variant_values(config, keys):
     for key in keys:
         value = config
         for part in re.sub(r"\[(-?\d+)\]", r".\1", key).split("."):
-            if isinstance(value, list):
-                value = value[int(part)]
-            elif isinstance(value, dict) and part in value:
-                value = value[part]
-            else:
-                raise KeyError(f"Unknown --by field: {key}")
+            value = value[int(part) if isinstance(value, list) else part]
         fields.append(str(value))
     return tuple(fields)
 
 
 def summarize(root, *, by, evaluation):
-    groups = {}
-    plans = {}
+    groups: dict[tuple[str, ...], tuple[dict, dict[int, dict]]] = {}
+    plans: dict[tuple[str, str], list[tuple[int, list[int]]]] = {}
     for path in sorted(root.rglob(f"eval/{evaluation}/result_details.json")):
         result = json.loads(path.read_text())
         if "statistics" not in result:
@@ -70,7 +65,7 @@ def summarize(root, *, by, evaluation):
         seeds = " ".join(map(str, sorted(runs)))
         std = round(stdev(rates), 2) if len(rates) > 1 else ""
         demos = len({episode[0] for episode in cfg["training_windows"]["episodes"]})
-        extra = cfg.get("pretraining", {}).get("extra_demos", 0)
+        extra = cfg["pretraining"]["extra_demos"] if "pretraining" in cfg else 0
         count = next(iter(runs.values()))["n_episodes"]
         yield (*group, seeds, demos, extra, count, round(mean(rates), 2), std, round(mean(steps), 2) if steps else "")
 

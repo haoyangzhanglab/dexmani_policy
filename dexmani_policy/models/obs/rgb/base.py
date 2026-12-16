@@ -9,11 +9,10 @@ def resolve_rgb_architecture(rgb, source):
     """Record the backbone architecture for checkpoint loading without the original weights."""
     if source is None and rgb["tune_mode"] != "full":
         raise ValueError("Frozen and LoRA backbones require initialization.rgb")
-    if rgb["name"] in ("dinov2", "siglip") and "architecture" not in rgb:
-        from transformers import AutoConfig, SiglipVisionConfig
+    if rgb["name"] == "dinov2" and "architecture" not in rgb:
+        from transformers import AutoConfig
 
-        config_class = SiglipVisionConfig if rgb["name"] == "siglip" else AutoConfig
-        rgb["architecture"] = config_class.from_pretrained(source).to_diff_dict()
+        rgb["architecture"] = AutoConfig.from_pretrained(source).to_diff_dict()
 
 
 class RGBEncoder(nn.Module):

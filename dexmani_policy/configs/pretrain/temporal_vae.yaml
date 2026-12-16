@@ -2,7 +2,7 @@
 defaults:
   - /common/train
   - _self_
-  - /env: dexjoco
+  - /eval: dexjoco
 
 policy_name: pretrain/temporal_vae
 

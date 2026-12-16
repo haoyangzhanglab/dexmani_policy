@@ -2,7 +2,6 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from dexmani_policy.models.embeddings import apply_rotary_pos_emb
 
@@ -24,14 +23,19 @@ class HanTokenBlock(nn.Module):
     def forward(
         self, actions: torch.Tensor, obs: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
     ) -> torch.Tensor:
-        # Group by projection, then expose [batch, heads, tokens, head_dim] for SDPA.
+        # Group by projection, then expose [batch, heads, tokens, head_dim].
         qkv = self.action_qkv(self.action_norm(actions)).unflatten(-1, (3, self.num_heads, -1))
         kv = self.obs_kv(obs).unflatten(-1, (2, self.num_heads, -1))
         q, k, v = qkv.transpose(1, 3).unbind(2)
         obs_k, obs_v = kv.transpose(1, 3).unbind(2)
-        q = apply_rotary_pos_emb(q, cos, sin)
-        k = apply_rotary_pos_emb(k, cos, sin)
-        update = F.scaled_dot_product_attention(q, torch.cat((obs_k, k), 2), torch.cat((obs_v, v), 2))
+        # Only action pairs share anatomy and block coordinates. Both read paths
+        # compete in a single softmax, with unrotated queries for observations.
+        rotated_q = apply_rotary_pos_emb(q, cos, sin)
+        rotated_k = apply_rotary_pos_emb(k, cos, sin)
+        action_logits = rotated_q @ rotated_k.transpose(-1, -2)
+        obs_logits = q @ obs_k.transpose(-1, -2)
+        logits = torch.cat((action_logits, obs_logits), dim=-1) * q.size(-1) ** -0.5
+        update = logits.softmax(dim=-1) @ torch.cat((v, obs_v), dim=2)
         actions = actions + self.out(update.transpose(1, 2).flatten(2))
         return actions + self.ffn(actions)
 
@@ -53,17 +57,20 @@ class HanTokenBackbone(nn.Module):
 
         joints = torch.arange(16)
         finger, depth_id = joints // 4, joints % 4
-        self.register_buffer("finger", finger, persistent=False)
-        # Wrist first (identity finger/depth rotations), then joint-major, block-minor.
-        anatomy = torch.stack((finger, depth_id), dim=-1)
-        anatomy = F.pad(anatomy, (0, 0, 1, 0)).repeat_interleave(self.num_blocks, dim=0)
+        self.register_buffer("finger", finger)
+        # Allegro joint order is index, middle, ring, thumb. HanToken assigns
+        # chain 0 to the thumb and a separate chain 5 to the wrist.
+        chain = torch.tensor([1, 2, 3, 0])[finger]
+        anatomy = torch.cat((torch.tensor([[5, 0]]), torch.stack((chain, depth_id), dim=-1)))
+        anatomy = anatomy.repeat_interleave(self.num_blocks, dim=0)
         block_index = torch.arange(self.num_blocks).repeat(17)
         positions = torch.cat((anatomy, block_index[:, None]), dim=-1)
         axis_dim = hidden_dim // num_heads // 3
         frequency = 10000 ** (-torch.arange(0, axis_dim, 2).float() / axis_dim)
         angles = (positions.unsqueeze(-1) * frequency).flatten(1)
-        self.register_buffer("cos", angles.cos(), persistent=False)
-        self.register_buffer("sin", angles.sin(), persistent=False)
+        # The learned attention depends on this exact joint layout and rotary basis.
+        self.register_buffer("cos", angles.cos())
+        self.register_buffer("sin", angles.sin())
 
         self.blocks = nn.ModuleList(HanTokenBlock(hidden_dim, num_heads, mlp_ratio) for _ in range(depth))
         self.hand_readout = nn.Sequential(nn.LayerNorm(hidden_dim), nn.Linear(hidden_dim, block_size))

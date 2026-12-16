@@ -13,6 +13,7 @@ EXPORT_MODALITIES = (*CAMERA_MODALITIES, "model_point_cloud")
 
 
 def camera_views(sim, task, cameras):
+    views: tuple[str, ...]
     if sim:
         views = ("single_view_camera",)
     elif task.startswith("bimanual_"):

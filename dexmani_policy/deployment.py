@@ -6,10 +6,15 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from dexmani_policy.common.camera import preprocess_rgb
+from dexmani_policy.common.actions import validate_action_steps
 from dexmani_policy.common.io import load_checkpoint
-from dexmani_policy.common.observations import POINT_CLOUD_FIELDS, frame_dtype, validate_frame_array, validate_frames
-from dexmani_policy.common.validation import nonnegative_float
+from dexmani_policy.common.observations import (
+    POINT_CLOUD_FIELDS,
+    frame_dtype,
+    observation_tensors,
+    validate_frame_array,
+    validate_frames,
+)
 from dexmani_policy.models.build import build_policy
 
 __all__ = ["PolicyInfo", "PolicyRuntime", "load_policy"]
@@ -32,9 +37,17 @@ class PolicyInfo:
     control_dt_s: float
     data_processing: dict | None
     sampler: str | None = None
+    timestep_spacing: str | None = None
+    inference_init: str | None = None
+    noise_shape: tuple[int, int] | None = None
+    compile_mode: str | None = None
 
 
-def load_policy(path, *, weights=None, inference_steps=None, sampler=None, device="cuda:0", seed=0):
+@torch.inference_mode(False)  # RTC needs ordinary weights even when the caller is in inference mode.
+def load_policy(
+    path, *, weights=None, inference_steps=None, sampler=None, timestep_spacing=None, inference_init=None,
+    device="cuda:0", seed=0, compile_mode=None,
+):
     """Restore the policy and its effective settings for inference or evaluation."""
     path = Path(path).expanduser().resolve()
     if path.is_dir():
@@ -52,21 +65,26 @@ def load_policy(path, *, weights=None, inference_steps=None, sampler=None, devic
 
     # Keep the checkpoint's training recipe intact when overriding the sampling protocol.
     decoder = cfg["policy"]["decoder"].copy()
-    if inference_steps is not None:
-        decoder["num_inference_steps"] = inference_steps
-    if sampler is not None:
-        if "sampler" not in decoder:
-            raise ValueError("DDIM and DDPM samplers require a diffusion policy")
-        decoder["sampler"] = sampler
+    for key, value in (
+        ("num_inference_steps", inference_steps), ("sampler", sampler),
+        ("timestep_spacing", timestep_spacing), ("inference_init", inference_init),
+    ):
+        if value is not None:
+            if key not in decoder:
+                raise ValueError(f"{cfg['policy_name']} does not support overriding {key}")
+            decoder[key] = value
 
     inference_cfg = dict(cfg, policy=dict(cfg["policy"], decoder=decoder))
-    # Construct on CPU without advancing the caller's Torch RNG.
     with torch.random.fork_rng(devices=[]):
         model = build_policy(inference_cfg, state_dict=state)
     model.to(device=device, dtype=torch.float32).eval()
     if "rgb" in cfg["policy"]["encoder"] and model.obs_encoder.rgb_encoder.tune_mode == "lora":
         rgb_encoder = model.obs_encoder.rgb_encoder
         rgb_encoder.backbone = rgb_encoder.backbone.merge_and_unload(safe_merge=True)
+    # RTC only differentiates the noisy action, never the deployed weights.
+    model.requires_grad_(False)
+    if compile_mode is not None:
+        model.compile_backbone(mode=compile_mode)
     info = build_policy_info(inference_cfg, model, path, weights)
     return PolicyRuntime(model, info, config=cfg, global_step=step, seed=seed)
 
@@ -84,10 +102,14 @@ def build_policy_info(cfg, model, path, weights) -> PolicyInfo:
         weights=weights,
         inference_steps=decoder["num_inference_steps"],
         sampler=decoder.get("sampler"),
+        timestep_spacing=decoder.get("timestep_spacing"),
+        inference_init=decoder.get("inference_init"),
+        compile_mode=model.compile_mode,
+        noise_shape=model.noise_shape,
         task_name=cfg["task_name"],
         observation_fields=fields,
         n_obs_steps=cfg["n_obs_steps"],
-        n_action_steps=cfg["n_action_steps"],
+        n_action_steps=validate_action_steps(cfg["n_action_steps"], model.future_steps),
         future_steps=model.future_steps,
         control_action_dim=cfg["shape_meta"]["action"][-1],
         action_mode={"action": "joint", "action_ee": "eef", "action_rotvec": "eef_rotvec"}[cfg["action_key"]],
@@ -112,7 +134,7 @@ class PolicyRuntime:
 
     def prepare_observations(self, observation):
         n_obs_steps = self.info.n_obs_steps
-        tensors = {}
+        batch = {}
         for name, width in self.observation_dims.items():
             value = np.asarray(observation[name])
             validate_frame_array(name, value, width=width)
@@ -123,49 +145,34 @@ class PolicyRuntime:
                 value = value[..., :width]
             value = np.ascontiguousarray(value, dtype=frame_dtype(name))
             validate_frames(name, value)
-            tensors[name] = torch.from_numpy(value).unsqueeze(0)
-        if "rgb" in tensors:
-            preprocess_rgb(tensors, **self.info.rgb_preprocessing)
+            batch[name] = value[None]
+        tensors = observation_tensors(batch, **self.info.rgb_preprocessing)
         return {name: tensor.to(self.generator.device, non_blocking=True) for name, tensor in tensors.items()}
 
-    def prepare_rtc_prefix(self, rtc_prefix, delay_steps, rtc_guidance_cap):
-        info = self.info
-        if type(delay_steps) is not int or delay_steps < 0:
-            raise ValueError("delay_steps must be a nonnegative integer")
-        nonnegative_float(rtc_guidance_cap, "rtc_guidance_cap")
-        if not info.supports_rtc and (rtc_prefix is not None or delay_steps or rtc_guidance_cap):
-            raise NotImplementedError(f"{type(self.model).__name__} does not support RTC")
-        if rtc_prefix is None:
-            if delay_steps:
-                raise ValueError("delay_steps must be zero without an RTC prefix")
-            return None
-
-        prefix = np.asarray(rtc_prefix)
-        if prefix.ndim != 2 or prefix.shape[1] != info.control_action_dim or prefix.dtype.kind not in "fiu":
-            raise ValueError(f"Physical RTC prefix requires real actions of shape [L, {info.control_action_dim}]")
-        if not delay_steps <= len(prefix) <= info.future_steps:
-            raise ValueError("Require delay_steps <= RTC prefix length <= future_steps")
-        prefix = np.ascontiguousarray(prefix, dtype=np.float32)
-        if not np.isfinite(prefix).all():
-            raise ValueError("Nonfinite physical RTC prefix")
-        if not len(prefix) or rtc_guidance_cap == 0:
-            return None
-        return torch.from_numpy(prefix).unsqueeze(0).to(self.generator.device, non_blocking=True)
-
-    def predict(self, observation, *, rtc_prefix=None, delay_steps=0, rtc_guidance_cap=0.0):
-        """返回由策略解码并反归一化的完整未来动作窗口。"""
-        info = self.info
-        device = self.generator.device
-        prefix = self.prepare_rtc_prefix(rtc_prefix, delay_steps, rtc_guidance_cap)
-        observations = self.prepare_observations(observation)
-        with torch.inference_mode(), torch.autocast(device_type=device.type, enabled=False):
-            prediction = self.model.predict_action(
-                observations, generator=self.generator, rtc_prefix=prefix,
-                delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap,
-            )
-        expected = (1, info.future_steps, info.control_action_dim)
+    def predict_batch(
+        self, observations: dict[str, torch.Tensor], *, generator: torch.Generator | None = None, **kwargs,
+    ) -> torch.Tensor:
+        """Predict from prepared tensors. Pass a separate generator to preserve episode noise."""
+        if generator is None:
+            generator = self.generator
+        with torch.inference_mode(), torch.autocast(device_type=self.generator.device.type, enabled=False):
+            prediction = self.model.predict_action(observations, generator=generator, **kwargs)
+        batch_size = len(next(iter(observations.values())))
+        expected = (batch_size, self.info.future_steps, self.info.control_action_dim)
         if prediction.shape != expected:
             raise ValueError(f"Physical policy prediction requires shape {expected}, got {tuple(prediction.shape)}")
+        return prediction
+
+    def predict(self, observation, *, noise=None, rtc_prefix=None, delay_steps=0, rtc_guidance_cap=0.0):
+        """返回完整物理动作窗口。可传入形状为 info.noise_shape 的初值做配对实验。"""
+        if noise is not None:
+            noise = torch.as_tensor(noise).unsqueeze(0)
+        if rtc_prefix is not None:
+            rtc_prefix = torch.from_numpy(np.ascontiguousarray(rtc_prefix)).unsqueeze(0)
+        prediction = self.predict_batch(
+            self.prepare_observations(observation), noise=noise, rtc_prefix=rtc_prefix,
+            delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap,
+        )
         actions = prediction[0].to(device="cpu", dtype=torch.float32).contiguous().numpy()
         if not np.isfinite(actions).all():
             raise ValueError("Nonfinite physical policy prediction")

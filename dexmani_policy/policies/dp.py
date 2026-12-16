@@ -29,8 +29,8 @@ class RGBStateObsEncoder(nn.Module):
 
 
 class DiffusionPolicy(DenoisingPolicy):
-    encoder_class = RGBStateObsEncoder
-    supported_action_keys = ("action", "action_ee", "action_rotvec")
+    encoder_class: type[nn.Module] = RGBStateObsEncoder
+    supported_action_keys: tuple[str, ...] = ("action", "action_ee", "action_rotvec")
     supports_rtc = True
 
     def __init__(

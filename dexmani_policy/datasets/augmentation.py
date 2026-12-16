@@ -1,4 +1,6 @@
+from collections.abc import Callable
 from functools import partial
+from types import ModuleType
 
 import numpy as np
 import torch
@@ -77,13 +79,13 @@ def build_augmentations(config, frame_shapes):
     """Bind in-place transforms once, in the order used to draw their random numbers."""
     pc = config.get("pc") or {}
     state = config.get("state") or {}
-    operations = [
+    operations: list[tuple[str, Callable, dict | None]] = [
         ("point_cloud", jitter_xyz, pc.get("coord_noise")),
         ("point_cloud", jitter_point_colors, pc.get("color")),
         ("point_cloud", drop_points, pc.get("dropout")),
         ("joint_state", add_noise, state.get("noise")),
     ]
-    augmentations = []
+    augmentations: list[tuple[str, float, Callable]] = []
     for field, transform, options in operations:
         if not options:
             continue
@@ -110,7 +112,7 @@ def build_augmentations(config, frame_shapes):
 
 def augment_windows(batch, augmentations, seeds):
     """Each gathered window is writable and has its own RNG stream, even after resume."""
-    rng = np.random if seeds[0] is None else np.random.RandomState(0)
+    rng: ModuleType | np.random.RandomState = np.random if seeds[0] is None else np.random.RandomState(0)
     for i, seed in enumerate(seeds):
         if seed is not None:
             rng.seed([seed & 0xFFFFFFFF, seed >> 32])

@@ -64,6 +64,13 @@ class EpisodeStore:
         if self.attrs["task_name"] != task_name:
             raise ValueError(f"Dataset task mismatch: dataset={self.attrs['task_name']}, config={task_name}")
 
+    def episode_ranges(self, mask):
+        """Keep each selected segment in storage order, including repeated source IDs."""
+        return [
+            [self.episode_ids[i], int(self.episode_starts[i]), int(self.episode_ends[i])]
+            for i in np.flatnonzero(mask).tolist()
+        ]
+
     def split(
         self, *, seed: int, max_train_episodes: int | None, val_episodes: int, val_after_train: bool = False,
     ) -> tuple[np.ndarray, np.ndarray, dict]:
