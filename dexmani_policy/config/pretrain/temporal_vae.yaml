@@ -1,6 +1,5 @@
 # @package _global_
 defaults:
-  - /common/run
   - /common/train
   - _self_
   - /env: dexjoco

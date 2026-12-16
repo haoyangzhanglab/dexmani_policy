@@ -28,8 +28,3 @@ class FlowMatchPolicy(DenoisingPolicy):
             obs_token_dim=self.obs_encoder.out_dim, **backbone,
         )
         self.action_decoder = RectifiedFlow(action_backbone, **decoder)
-
-    def compute_loss(self, batch: dict):
-        cond = self.encode_obs(batch["obs"])
-        normalized_actions = self.normalize_actions(batch["action"])
-        return self.action_decoder.compute_loss(cond, normalized_actions)

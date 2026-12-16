@@ -14,22 +14,18 @@ def main(argv=None):
                         help=f"Distinct evaluation seeds in run order (default: {DEFAULT_EVAL_SEEDS})")
     parser.add_argument("--episodes-per-seed", type=int,
                         help=f"Episodes per evaluation seed (default: {DEFAULT_EPISODES_PER_SEED}). "
-                             "DexManiSim samples without replacement from the task's official scene pool.")
+                             "DexManiSim samples without replacement across all groups.")
     parser.add_argument("--device", help="Inference device (default: cuda:0)")
     parser.add_argument("--inference-steps", type=int)
     parser.add_argument("--sampler", choices=("ddim", "ddpm"), help="Override the diffusion sampler in the checkpoint")
     parser.add_argument("--action-steps", type=int)
     parser.add_argument("--blend-actions", action="store_true",
                         help="Blend overlapping DexJoCo plans at the specified action step interval")
-    parser.add_argument("--deterministic-cudnn", action="store_true",
-                        help="Disable cuDNN benchmarking and use deterministic convolution algorithms")
     parser.add_argument("--output-dir", help="Empty result directory (default: run_dir/eval/<eval_id>)")
     parser.add_argument("--video", action="store_true", help="Save episode videos")
     parser.add_argument("--save-replay", action="store_true", help="Save controls and reset state for replay")
     parser.add_argument("--skip-intermediate-observations", action=argparse.BooleanOptionalAction,
-                        help="Only read frames used for inference (without video)")
-    parser.add_argument("--env-rebuild-interval", type=int,
-                        help="Build a fresh DexManiSim environment every N episodes (0 disables periodic rebuilds)")
+                        help="Only read frames used for inference (default when not recording video)")
     evaluate_policy(**vars(parser.parse_args(argv)))
 
 

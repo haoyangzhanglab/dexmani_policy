@@ -1,5 +1,4 @@
 defaults:
-  - common/run
   - common/train
   - _self_
   - env: dexmani_sim

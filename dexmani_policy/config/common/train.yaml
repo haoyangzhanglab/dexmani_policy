@@ -1,6 +1,10 @@
 # @package _global_
 # 主策略共用的窗口与训练参数。时序 VAE 在自己的配方中覆盖优化器和训练步数。
 
+defaults:
+  - run
+  - _self_
+
 _target_: dexmani_policy.training.setup.train_policy
 initialization:
   _target_: dexmani_policy.training.initialization.initialize_policy

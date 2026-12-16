@@ -1,9 +1,7 @@
 # @package _global_
 defaults:
-  - /common/run
-  - /common/train
+  - temporal_vae
   - _self_
-  - /env: dexjoco
 
 policy_name: pretrain/conditional_temporal_vae
 
@@ -12,11 +10,6 @@ dataset:
 
 normalization:
   point_cloud: identity
-
-dataloader:
-  batch_size: 256
-  num_workers: 0
-  drop_last: false
 
 policy:
   _target_: dexmani_policy.training.pretrain.hand_codec.temporal_vae.LDPVAEPretraining
@@ -27,23 +20,7 @@ policy:
     state_out_dim: 64
     num_points: 1024
     fps_random_start: false
-  vae:
-    segment_length: 4
-    latent_dim: 48
-    hidden_dim: 256
-  kl_weight: 1.0e-4
   smooth_weight: 0.0
-  delta_weight: 1.0  # 监督解码动作的一阶差分，含段间过渡。
 
 optimizer:
   lr: 3.0e-4
-  # 条件 VAE 的观测编码器沿用本配方的 lr 和 weight_decay。
-  obs_lr: ${optimizer.lr}
-  obs_weight_decay: ${optimizer.weight_decay}
-  betas: [0.9, 0.95]
-
-training:
-  num_epochs: 150
-  total_steps: null
-  lr_warmup_steps: 150
-  use_ema: false

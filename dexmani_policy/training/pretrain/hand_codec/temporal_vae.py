@@ -9,12 +9,12 @@ from dexmani_policy.common.io import load_checkpoint, module_state
 from dexmani_policy.common.normalizer import FieldNormalizer, fit_mean_std
 from dexmani_policy.common.observations import dexjoco_observation_processing
 from dexmani_policy.models.action.hand_codec.temporal_vae import TemporalActionVAE
-from dexmani_policy.models.action.sequence import ActionModel
 from dexmani_policy.models.obs.fusion.point_state import PointStateObsEncoder
-from dexmani_policy.training.initialization import initialize_policy, normalizer_states
+from dexmani_policy.policies.base import BasePolicy
+from dexmani_policy.training.initialization import bind_pretraining, initialize_policy, normalizer_states
 
 
-class TemporalVAEPretraining(ActionModel):
+class TemporalVAEPretraining(BasePolicy):
     supported_action_keys = ("action_rotvec",)
     encoder_class: type[nn.Module] | None
 
@@ -62,7 +62,7 @@ class TemporalVAEPretraining(ActionModel):
 class CoLAVAEPretraining(TemporalVAEPretraining):
     encoder_class = None
 
-    def kl_loss(self, mu, logvar, condition):
+    def kl_loss(self, mu, logvar, _):
         return 0.5 * (mu.square() + logvar.exp() - 1 - logvar).mean()
 
 
@@ -88,12 +88,9 @@ def iter_posterior_means(model, dataset, obs_keys):
         indices = np.arange(start, min(start + batch_size, len(dataset)))
         batch, _, _ = dataset.read_windows(indices, keys)
         actions = torch.as_tensor(batch[dataset.action_key], device=device)
-        if obs_keys:
-            obs = {key: torch.as_tensor(batch[key], device=device) for key in obs_keys}
-            mean = model.posterior_mean(actions, model.preprocess_obs(obs))
-        else:
-            mean = model.posterior_mean(actions)
-        yield mean.flatten(0, 1)
+        obs = {key: torch.as_tensor(batch[key], device=device) for key in obs_keys}
+        frames = model.preprocess_obs(obs) if obs else None
+        yield model.posterior_mean(actions, frames).flatten(0, 1)
 
 
 def initialize_latent_flow(cfg, dataset):
@@ -105,6 +102,10 @@ def initialize_latent_flow(cfg, dataset):
     ):
         if cfg[key] != saved[key]:
             raise ValueError(f"Action VAE and policy differ in {key}")
+    # Matching windows above already establish that the two stages used the same source demonstrations.
+    state = checkpoint["model_state"]
+    bind_pretraining(cfg, dataset, saved["policy_name"], saved["task_name"],
+                     dataset.sources["train_episode_ids"], state)
     policy_cfg = cfg["policy"]
     if policy_cfg["center_rotvec"] != saved["policy"]["center_rotvec"]:
         raise ValueError("Action VAE and policy use different rotation references")
@@ -119,7 +120,6 @@ def initialize_latent_flow(cfg, dataset):
         cfg["normalization"]["proprio"] = saved["normalization"]["proprio"]
     cfg["normalization"]["action"] = saved["normalization"]["action"]
 
-    state = checkpoint["model_state"]
     inherited = normalizer_states(module_state(state, "normalizer"), saved["shape_meta"])
     model = initialize_policy(cfg, dataset, inherited=inherited)
     if obs_keys:

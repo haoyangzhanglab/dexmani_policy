@@ -13,24 +13,22 @@ EXPORT_MODALITIES = (*CAMERA_MODALITIES, "model_point_cloud")
 
 
 def camera_views(sim, task, cameras):
-    # Only DexJoCo renders observations into obs["pixels"] during reset and step.
-    views: dict[str, str | None]
     if sim:
-        views = {"single_view_camera": None}
+        views = ("single_view_camera",)
     elif task.startswith("bimanual_"):
-        views = {"back": "ego", "handcam_rgb_left": "wrist_left", "handcam_rgb_right": "wrist_right"}
+        views = ("back", "handcam_rgb_left", "handcam_rgb_right")
     else:
-        views = {"front": "ego", "left": "ego_left", "right": "ego_right", "handcam_rgb": "wrist"}
+        views = ("front", "left", "right", "handcam_rgb")
     if tuple(cameras) == ("all",):
         return views
-    if not cameras or set(cameras) - views.keys():
+    if not cameras or not set(cameras).issubset(views):
         raise ValueError(f"Available cameras for {task}: {list(views)}")
-    return {name: views[name] for name in cameras}
+    return tuple(dict.fromkeys(cameras))
 
 
-def read_camera(env, camera, rgb, fields, far):
-    """Return NumPy arrays, retaining the simulator's native depth units."""
-    if rgb is None:
+def read_camera(env, camera, sim, fields, far):
+    """Render only the requested views and channels, retaining native depth units."""
+    if sim:
         env.scene.update_render()
         data = env.camera.get_data(fields)
         if "depth" in fields:
@@ -42,15 +40,20 @@ def read_camera(env, camera, rgb, fields, far):
     from dexjoco import policy_env
 
     cam_id = env.model.camera(camera).id
-    data = {"rgb": rgb, "camera_extrinsic": policy_env.camera_extrinsic(env.data, cam_id, origin=np.zeros(3))}
+    data = {"camera_extrinsic": policy_env.camera_extrinsic(env.data, cam_id, origin=np.zeros(3))}
     if "camera_intrinsic" in fields or "point_cloud" in fields:
-        data["camera_intrinsic"] = policy_env.camera_intrinsic(*rgb.shape[:2], env.model.cam_fovy[cam_id])
+        data["camera_intrinsic"] = policy_env.camera_intrinsic(
+            env.render_height, env.render_width, env.model.cam_fovy[cam_id],
+        )
+    env.renderer.update_scene(env.data, camera=camera)
+    if fields & {"rgb", "point_cloud"}:
+        data["rgb"] = env.renderer.render()
     if fields.isdisjoint({"depth", "point_cloud"}):
         return data
 
     env.renderer.enable_depth_rendering()
     try:
-        depth = env.render_camera(camera)
+        depth = env.renderer.render()
     finally:
         env.renderer.disable_depth_rendering()
     data["depth"] = depth
@@ -58,7 +61,7 @@ def read_camera(env, camera, rgb, fields, far):
     if "point_cloud" in fields:
         n = np.count_nonzero(data["valid_mask"])
         data["point_cloud"] = policy_env.depth_to_point_cloud(
-            rgb, depth, intrinsic=data["camera_intrinsic"], position=env.data.cam_xpos[cam_id],
+            data["rgb"], depth, intrinsic=data["camera_intrinsic"], position=env.data.cam_xpos[cam_id],
             rotation=env.data.cam_xmat[cam_id].reshape(3, 3), far=far, num_points=n,
         ) if n else np.empty((0, 6), dtype=np.float32)
     return data
@@ -115,7 +118,7 @@ def save_depths(directory, buffers, limits, keyframes, dt):
         )
 
 
-def export_frames(directory, env, observations, *, num_actions, sim, dt, fps, width, height, views, modalities, stride):
+def export_frames(directory, env, steps, *, num_actions, sim, dt, fps, width, height, views, modalities, stride):
     """Stream the video at every step. Save sensor arrays at the chosen stride and final step."""
     keyframes: list[int] = []
     keyframe_fields = frozenset(modalities.intersection(CAMERA_MODALITIES) | {"camera_extrinsic"})
@@ -143,7 +146,7 @@ def export_frames(directory, env, observations, *, num_actions, sim, dt, fps, wi
             frames["fps"] = fps
             writers = open_rgb_videos(resources, directory, views, fps, width, height)
 
-        for index, (obs, outcome) in enumerate(observations):
+        for index, outcome in enumerate(steps):
             timestamp = index * dt
             keyframe = index % stride == 0 or outcome is not None
             if keyframe:
@@ -155,9 +158,8 @@ def export_frames(directory, env, observations, *, num_actions, sim, dt, fps, wi
             fields = keyframe_fields if keyframe else video_fields
             if index == 0:
                 fields = fields | {"camera_intrinsic"}
-            for name, pixel_key in views.items():
-                rgb = obs["pixels"][pixel_key] if pixel_key is not None else None
-                data = read_camera(env, name, rgb, fields, limits.get("far_m"))
+            for name in views:
+                data = read_camera(env, name, sim, fields, limits.get("far_m"))
                 camera_calibration = calibration[name]
                 if index == 0:
                     if any(data[key].shape[:2] != (height, width) for key in fields & {"rgb", "depth"}):

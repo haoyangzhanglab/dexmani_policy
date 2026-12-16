@@ -32,7 +32,7 @@ def prepare_hand_data(cfg, *, selecting):
     cfg["zarr_path"] = store.path
     train, val, cfg["training_data"] = store.split(val_after_train=True, **cfg["dataset"])
 
-    arm_dim, _ = arm_hand_dims(store[key].shape[-1])
+    arm_dim, _ = arm_hand_dims(store.frame_shapes[key][-1])
 
     def read_hand(mask):
         actions = store.read_episodes(key, mask)
@@ -121,31 +121,30 @@ def train_vqvae(config):
     last_path = checkpoint_dir / "last.pt"
     best_path = checkpoint_dir / "best_export.pt"
     best_mae = float("inf")
-    for epoch in range(1, num_epochs + 1):
-        metrics = train_epoch(vqvae, train_loader, optimizer, scheduler, training)
-        snapshot = epoch % save_epochs == 0 or epoch == num_epochs
-        if selecting and snapshot:
-            vqvae.eval()
-            poses = ordered_hand_poses(
-                vqvae, hand_bounds, hand_affine.scale, hand_affine.offset, use_learned_weights=True,
-            )
-            metrics["val_mae_rad"] = xhand_mae_rad(poses, val_targets)
+    with (output_dir / "metrics.jsonl").open("a", encoding="utf-8", buffering=1) as log:
+        for epoch in range(1, num_epochs + 1):
+            metrics = train_epoch(vqvae, train_loader, optimizer, scheduler, training)
+            snapshot = epoch % save_epochs == 0 or epoch == num_epochs
+            if selecting and snapshot:
+                vqvae.eval()
+                poses = ordered_hand_poses(
+                    vqvae, hand_bounds, hand_affine.scale, hand_affine.offset, use_learned_weights=True,
+                )
+                metrics["val_mae_rad"] = xhand_mae_rad(poses, val_targets)
 
-        logger.info("epoch %4d | %s", epoch, " | ".join(f"{k} {v:.6g}" for k, v in metrics.items()))
-        line = json.dumps({"epoch": epoch, **metrics}, allow_nan=False)
-        with (output_dir / "metrics.jsonl").open("a", encoding="utf-8") as file:
-            file.write(line + "\n")
+            logger.info("epoch %4d | %s", epoch, " | ".join(f"{k} {v:.6g}" for k, v in metrics.items()))
+            print(json.dumps({"epoch": epoch, **metrics}, allow_nan=False), file=log)
 
-        if not snapshot:
-            continue
-        path = last_path if epoch == num_epochs else checkpoint_dir / f"epoch_{epoch:04d}.pt"
-        checkpoint.update(epoch=epoch, model_state=vqvae.state_dict())
-        save_checkpoint(path, checkpoint)
-        if selecting and metrics["val_mae_rad"] < best_mae:
-            best_mae = metrics["val_mae_rad"]
-            with atomic_path(best_path) as temporary:
-                copyfile(path, temporary)
-            logger.info("best XHand table: epoch %d, validation MAE %.5f rad", epoch, best_mae)
+            if not snapshot:
+                continue
+            path = last_path if epoch == num_epochs else checkpoint_dir / f"epoch_{epoch:04d}.pt"
+            checkpoint.update(epoch=epoch, model_state=vqvae.state_dict())
+            save_checkpoint(path, checkpoint)
+            if selecting and metrics["val_mae_rad"] < best_mae:
+                best_mae = metrics["val_mae_rad"]
+                with atomic_path(best_path) as temporary:
+                    copyfile(path, temporary)
+                logger.info("best XHand table: epoch %d, validation MAE %.5f rad", epoch, best_mae)
 
     codebook_path = output_dir / "codebook.npz"
     source = best_path if selecting else last_path

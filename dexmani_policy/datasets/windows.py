@@ -22,17 +22,18 @@ class EpisodeWindowDataset(Dataset):
     sensor_modalities: list[str] | tuple[str, ...]
 
     def __init__(
-        self, store: EpisodeStore, horizon: int, *,
-        n_obs_steps: int, stream_fields, seed: int, val_episodes: int, max_train_episodes: int | None,
+        self, store: EpisodeStore, *, horizon: int, n_obs_steps: int, stream_fields,
+        seed: int, val_episodes: int, max_train_episodes: int | None,
         action_key: str | None = None, n_action_steps: int = 1, mask_action_padding: bool = False,
     ):
         self.episode_store = store
         self.n_obs_steps = n_obs_steps
         self.action_key = action_key
         self.mask_action_padding = mask_action_padding
-        self.shape_meta = {key: list(store.frame_shapes[key]) for key in self.sensor_modalities}
+        self.fields = {key: key for key in self.sensor_modalities}
         if action_key is not None:
-            self.shape_meta["action"] = list(store.frame_shapes[action_key])
+            self.fields["action"] = action_key
+        self.shape_meta = {key: list(store.frame_shapes[source]) for key, source in self.fields.items()}
         pad_before, pad_after = n_obs_steps - 1, n_action_steps - 1
         self.min_frames = horizon - pad_before - pad_after
         self.frame_offsets = np.arange(horizon) - pad_before
@@ -56,11 +57,16 @@ class EpisodeWindowDataset(Dataset):
     def __len__(self):
         return int(self.window_offsets[-1])
 
-    def __getitem__(self, indices):
-        """Fetch whole batches during training and support ordinary dataset[i] inspection."""
-        if np.isscalar(indices):
-            return map_dict(self.get_batch([indices]), lambda x: x[0])
-        return self.get_batch(indices)
+    def __getitem__(self, index):
+        """The sampler supplies a batch. A scalar fetches one example for inspection."""
+        if np.isscalar(index):
+            return map_dict(self.get_batch([index]), lambda x: x[0])
+        if isinstance(index, tuple):
+            indices, epoch_key = index
+            # Per-window randomness is independent of worker assignment and batch size.
+            seeds = (indices.astype(np.uint64) ^ epoch_key).tolist()
+            return self.get_batch(indices, seeds)
+        return self.get_batch(index)
 
     def training_metadata(self):
         """Describe the actual training windows independently of the requested split."""
@@ -84,7 +90,7 @@ class EpisodeWindowDataset(Dataset):
             metadata["train_group"] = "rand_full" if attrs["randomize"] else "rand_obj"
         else:
             processing = attrs.get("data_processing") or {}
-            metadata["data_processing"] = {key: processing[key] for key in store.data if key in processing} or None
+            metadata["data_processing"] = {k: processing[k] for k in self.fields.values() if k in processing} or None
         return metadata
 
     def fit_normalizer(self, normalizer: LinearNormalizer, *, inherited=None, center_rotvec=False):
@@ -94,7 +100,7 @@ class EpisodeWindowDataset(Dataset):
             if key in inherited:
                 field.load_state_dict(inherited[key])
                 continue
-            source = self.action_key if key == "action" else key
+            source = self.fields[key]
             # Fit once per frame, irrespective of window overlap or padding.
             if source in self.cache:
                 chunks = (self.cache[source],)
@@ -123,7 +129,6 @@ class EpisodeWindowDataset(Dataset):
         valid = (local >= 0) & (local < lengths) if self.mask_action_padding else None
         np.clip(local, 0, lengths - 1, out=local)
         packed = self.packed_starts[episode] + local
-
         batch = {}
         if keys is None:
             keys = self.episode_store.data

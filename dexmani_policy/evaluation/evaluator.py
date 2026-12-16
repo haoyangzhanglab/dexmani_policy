@@ -8,6 +8,7 @@ from time import strftime
 from typing import Any
 
 from dexmani_policy.common.io import write_json
+from dexmani_policy.common.runtime import torch_precision
 from dexmani_policy.common.validation import positive_int
 
 DEFAULT_EVAL_SEEDS = (0, 1, 2)
@@ -57,8 +58,21 @@ def create_eval_directory(root: Path, directory: str | Path | None = None) -> Pa
     return path
 
 
-def build_eval_protocol(runner, *, deterministic_cudnn):
+def experiment_config(cfg):
+    """Keep the training settings used by --by and cross-seed comparisons, independent of the run directory."""
+    saved = {k: v for k, v in cfg.items() if k not in {"workspace", "zarr_path", "env_runner"}}
+    runtime = {"device", "log_interval_steps", "save_interval_steps"}
+    saved["training"] = {k: v for k, v in cfg["training"].items() if k not in runtime}
+    saved["dataloader"] = {k: cfg["dataloader"][k] for k in ("batch_size", "shuffle", "drop_last")}
+    if not cfg["training"]["use_ema"]:
+        saved.pop("ema", None)
+    return saved
+
+
+def build_eval_protocol(runner):
     """Record the settings used by this rollout, including inference overrides."""
+    import torch
+
     info = runner.policy.info
     cfg = runner.policy.config
     protocol = {
@@ -66,90 +80,85 @@ def build_eval_protocol(runner, *, deterministic_cudnn):
         "control_dt_s": info.control_dt_s, "inference_steps": info.inference_steps,
         "action_steps": runner.action_steps,
         "skip_intermediate_observations": runner.skip_intermediate_observations,
-        "deterministic_cudnn": deterministic_cudnn,
+        "deterministic_cudnn": torch.backends.cudnn.deterministic,
+        "cudnn_allow_tf32": torch.backends.cudnn.allow_tf32,
         "env_kwargs": runner.env_kwargs,
     }
     if info.sampler is not None:
         protocol["sampler"] = info.sampler
     if runner.simulator == "dexmani_sim":
-        protocol["env_rebuild_interval"] = runner.env_rebuild_interval
+        protocol["env_rebuild_interval"] = 1
     else:
         protocol["train_group"] = cfg["train_group"]
         protocol["blend_actions"] = runner.action_blender is not None
     return protocol
 
 
-def evaluate_seed(eval_seed, episodes, record, path, *, final):
-    """Consume the runner's episode stream and keep completed episodes on interruption."""
-    completed = []
-    result = {"eval_seed": eval_seed, "episodes": completed}
-    record["seed_results"].append(result)
-    try:
-        completed.extend(episodes)
-        stats = result["statistics"] = summarize_episodes(completed)
-        if final:
-            record["statistics"] = summarize_seed_results(record["seed_results"])
-    finally:
-        if completed:
-            write_json(path, record)
-    print(
-        f"Seed {eval_seed}: {stats['n_success']}/{len(completed)} successful ({stats['success_rate']:.2%})",
-        flush=True,
-    )
-
-
+@torch_precision(enabled=True, benchmark=False, deterministic=True, allow_tf32=True)
 def evaluate_policy(
     run_dir: str | Path, *, checkpoint: str | Path = "checkpoints/latest.pt", weights: str | None = None,
     eval_seeds: Sequence[int] = DEFAULT_EVAL_SEEDS, episodes_per_seed: int = DEFAULT_EPISODES_PER_SEED,
     inference_steps: int | None = None, sampler: str | None = None, action_steps: int | None = None, device="cuda:0",
-    blend_actions: bool = False, deterministic_cudnn: bool = False,
+    blend_actions: bool = False,
     video: bool = False, save_replay: bool = False, output_dir: str | Path | None = None,
-    skip_intermediate_observations: bool | None = None, env_rebuild_interval: int | None = None,
+    skip_intermediate_observations: bool | None = None,
 ) -> tuple[dict[str, Any], Path]:
-    import torch
     from hydra.utils import get_class
 
     from dexmani_policy.deployment import load_policy
 
     validate_seeds(eval_seeds, "eval_seeds")
     positive_int(episodes_per_seed, "episodes_per_seed")
+    if skip_intermediate_observations is None:
+        skip_intermediate_observations = not video
+    if skip_intermediate_observations and video:
+        raise ValueError("--skip-intermediate-observations requires video=False")
+
     run_dir = Path(run_dir).expanduser().resolve()
-    torch.backends.cudnn.deterministic = deterministic_cudnn
-    torch.backends.cudnn.benchmark = not deterministic_cudnn
-    torch.set_float32_matmul_precision("highest")
     policy = load_policy(
         run_dir / Path(checkpoint).expanduser(), weights=weights, inference_steps=inference_steps,
         sampler=sampler, device=device,
     )
     checkpoint = Path(policy.info.checkpoint_path)
-    options = dict(policy.config["env_runner"], action_steps=action_steps, blend_actions=blend_actions)
-    runner_class = get_class(options.pop("_target_"))
-    if env_rebuild_interval is not None:
-        options["env_rebuild_interval"] = env_rebuild_interval
-    if skip_intermediate_observations is not None:
-        options["skip_intermediate_observations"] = skip_intermediate_observations
-    runner = runner_class(policy, **options)
-    if runner.skip_intermediate_observations and video:
-        raise ValueError("--skip-intermediate-observations requires video=False")
-
+    env = policy.config["env_runner"].copy()
+    runner_class = get_class(env.pop("_target_"))
+    runner = runner_class(
+        policy, **env, action_steps=action_steps, blend_actions=blend_actions,
+        skip_intermediate_observations=skip_intermediate_observations,
+    )
+    groups = runner.episode_plan(eval_seeds, episodes_per_seed)
     record: dict[str, Any] = {
+        "config": experiment_config(policy.config),
         "checkpoint": str(checkpoint.relative_to(run_dir) if checkpoint.is_relative_to(run_dir) else checkpoint),
         "global_step": policy.global_step,
         "weights": policy.info.weights,
-        "protocol": build_eval_protocol(runner, deterministic_cudnn=deterministic_cudnn),
+        "protocol": build_eval_protocol(runner),
         "seed_results": [],
     }
     directory = create_eval_directory(run_dir / "eval", output_dir)
     path = directory / "result_details.json"
-    for eval_seed in eval_seeds:
-        episodes = runner.run(
-            eval_dir=directory, eval_seed=eval_seed, episodes_per_seed=episodes_per_seed,
-            video=video, save_replay=save_replay,
-        )
-        evaluate_seed(eval_seed, episodes, record, path, final=eval_seed == eval_seeds[-1])
+    results = record["seed_results"]
+    for eval_seed, episode_seeds in groups.items():
+        episodes = []
+        group = {"eval_seed": eval_seed, "episodes": episodes}
+        results.append(group)
+        try:
+            episodes.extend(runner.run(
+                eval_dir=directory, eval_seed=eval_seed, episode_seeds=episode_seeds,
+                video=video, save_replay=save_replay,
+            ))
+            stats = group["statistics"] = summarize_episodes(episodes)
+            if len(results) == len(groups):
+                record["statistics"] = summarize_seed_results(results)
+        finally:
+            # On interruption, keep completed episodes without publishing aggregate statistics.
+            if episodes:
+                write_json(path, record)
+        print(f"Seed {eval_seed}: {stats['n_success']}/{len(episodes)} successful ({stats['success_rate']:.2%})",
+              flush=True)
 
     stats = record["statistics"]
     if stats["n_seeds"] > 1:
-        print(f"Seed success rate: {stats['success_rate_mean']:.2%} ± {stats['success_rate_std']:.2%}")
+        print(f"Overall: {stats['n_success']}/{stats['n_episodes']} successful ({stats['success_rate_mean']:.2%})")
     print(path)
     return record, path

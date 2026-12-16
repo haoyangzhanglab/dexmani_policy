@@ -1,41 +1,13 @@
 # @package _global_
 defaults:
-  - /common/run
+  - vqvae
   - _self_
 
-_target_: dexmani_policy.training.pretrain.hand_codec.vqvae.train_vqvae
 policy_name: pretrain/vqvae_allegro
 task_name: water_plant
 zarr_path: robot_data/dexjoco/${task_name}.zarr
 action_key: action_rotvec
-codebook_export: equal_weight_pc1_radians
-
-dataloader:
-  batch_size: 256
 
 model:
-  latent_dim: 256
-  hidden_dim: 512
-  num_groups: 2  # 码本总大小为 codebook_size ** num_groups。
-  codebook_size: 4
-  num_layers: 6  # 官方首个隐藏层加上 vae_layer_num=5 次重复。
-  vq_decay: 0.8
-  threshold_ema_dead_code: 0  # 正数启用替换，阈值作用于 EMA cluster_size。
-
   # Allegro 食指、中指、无名指、拇指各 4 个关节，重建损失等权。
   loss_weight: [1, 1, 1, 1,  1, 1, 1, 1,  1, 1, 1, 1,  1, 1, 1, 1]
-
-optimizer:
-  lr: 3.0e-4
-  betas: [0.95, 0.999]
-  weight_decay: 1.0e-6
-
-training:
-  seed: 233
-  device: cuda
-  num_epochs: 1500
-  save_every_epochs: 100
-  lr_warmup_steps: 150
-  max_grad_norm: 0.0
-  enc_loss_weight: 3.0  # L1 重建损失权重。
-  vq_loss_weight: 5.0  # commitment loss 权重。

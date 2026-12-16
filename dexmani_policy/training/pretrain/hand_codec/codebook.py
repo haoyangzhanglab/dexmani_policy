@@ -6,13 +6,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from dexmani_policy.common.actions import arm_hand_dims
 from dexmani_policy.common.io import atomic_path, load_checkpoint
 from dexmani_policy.common.normalizer import FieldNormalizer
 from dexmani_policy.models.action.hand_codec.codebook import LEARNED_RVQ_WEIGHTS
 from dexmani_policy.models.action.hand_codec.reindex import ordered_hand_poses
 from dexmani_policy.models.action.hand_codec.vqvae import HandVQVAE
-from dexmani_policy.training.initialization import initialize_policy, validate_pretraining_sources
+from dexmani_policy.training.initialization import bind_pretraining, initialize_policy
 
 
 @torch.no_grad()
@@ -50,28 +49,26 @@ def initialize_dqrise(cfg, dataset):
     """Fit arm coordinates on demonstrations and keep the exported hand coordinates."""
     if cfg["normalization"]["action"] != "limits":
         raise ValueError("DQ-RISE requires the codebook's limits normalization")
-    _, hand_dim = arm_hand_dims(cfg["shape_meta"]["action"][-1])
     with np.load(Path(cfg["initialization"]["codebook"]).expanduser(), allow_pickle=False) as data:
-        learned = LEARNED_RVQ_WEIGHTS[data["codebook_export"].item()]
+        export = data["codebook_export"].item()
         poses = torch.from_numpy(data["hand_prototypes"])
         scale = torch.from_numpy(data["hand_normalizer_scale"])
         offset = torch.from_numpy(data["hand_normalizer_offset"])
-        used = set(data["train_episode_ids"].tolist())
-        if learned:  # XHand selects its table by validation MAE.
-            used.update(data["val_episode_ids"].tolist())
-        validate_pretraining_sources(dataset, "VQ codebook", data["task_name"].item(), used)
-    if poses.ndim != 2 or poses.shape[1] != hand_dim or len(poses) == 0:
-        raise ValueError(f"Hand codebook requires hand_prototypes shape [K>0,{hand_dim}]")
-    if not torch.isfinite(poses).all():
-        raise ValueError("Hand prototypes must be finite")
+        # Only XHand selects the exported table by held-out MAE.
+        selection = data["val_episode_ids"].tolist() if LEARNED_RVQ_WEIGHTS[export] else ()
+        state = {"poses": poses, "scale": scale, "offset": offset}
+        bind_pretraining(cfg, dataset, export, data["task_name"].item(), data["train_episode_ids"].tolist(),
+                         state, selection_ids=selection)
+    if not len(poses) or not torch.isfinite(poses).all():
+        raise ValueError("Hand prototypes must be nonempty and finite")
     hand = FieldNormalizer(scale, offset)
     hand.validate("hand")
-    if hand.scale.shape != (hand_dim,):
-        raise ValueError(f"Hand normalizer requires {hand_dim} scales and offsets")
 
     cfg["policy"]["num_codes"] = len(poses)
     model = initialize_policy(cfg, dataset)
-    model.hand_codebook.hand_prototypes.copy_(poses)
+    model.hand_codebook.load_state_dict({"hand_prototypes": poses})
+    if hand.scale.shape != (model.hand_dim,):
+        raise ValueError(f"Hand normalizer requires {model.hand_dim} scales and offsets")
     # Keep the arm in the policy's reference frame and the hand in the codebook's coordinates.
     action = model.normalizer["action"]
     action.scale[model.arm_dim:].copy_(hand.scale)

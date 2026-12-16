@@ -1,12 +1,15 @@
 """Run a policy against the shared DexManiSim and DexJoCo step interface."""
 
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from dexmani_policy.common.runtime import set_seed
 from dexmani_policy.common.validation import positive_int
+from dexmani_policy.evaluation import recording
 
 if TYPE_CHECKING:
     from dexmani_policy.deployment import PolicyRuntime
@@ -73,31 +76,26 @@ class EpisodeRunner:
                 if done or truncated:
                     return task_done_step, info, bool(done), bool(truncated)
 
-    def run_episode(
-        self, env, observation, *, eval_dir: Path, eval_seed: int, index: int, video: bool,
-        replay_state: dict | None, episode_seed: int,
-    ) -> dict[str, Any]:
-        actions: list[np.ndarray] = []
-        steps, info, terminated, truncated = self.rollout(
-            env, observation, episode_seed, actions if replay_state is not None else None,
-        )
-        result: dict[str, Any] = {
-            "episode_index": index, "episode_seed": episode_seed, "steps": steps, "total_steps": env.action_cnt,
-            "success": bool(info["success"]), "terminated": terminated, "truncated": truncated,
-        }
-        if self.simulator == "dexmani_sim":
-            result["failed"] = bool(info["failed"])
-        if video:
-            from dexmani_policy.evaluation.recording import save_episode_video
-
-            path = Path("videos") / f"seed_{eval_seed}" / f"episode_{index}.mp4"
-            fps = 1 / env.dt if self.simulator == "dexmani_sim" else env.metadata["render_fps"]
-            save_episode_video(env.get_video(), fps, eval_dir / path)
-            result["video"] = path.as_posix()
-        if replay_state is not None:
-            from dexmani_policy.evaluation.recording import save_replay
-
-            path = Path("replay") / f"seed_{eval_seed}" / f"episode_{index:03d}.npz"
-            save_replay(eval_dir / path, np.stack(actions), replay_state)
-            result["replay_artifact"] = path.as_posix()
-        return result
+    def run(self, *, eval_dir: Path, eval_seed: int, episode_seeds, video=False, save_replay=False):
+        """Each simulator owns reset and teardown. Both use the same rollout and recording loop."""
+        set_seed(eval_seed)
+        with closing(self.episodes(eval_seed, episode_seeds, video=video, save_replay=save_replay)) as episodes:
+            for index, (episode_seed, env, observation, state) in enumerate(episodes):
+                actions = [] if save_replay else None
+                steps, info, terminated, truncated = self.rollout(env, observation, episode_seed, actions)
+                result = {
+                    "episode_index": index, "episode_seed": episode_seed, "steps": steps, "total_steps": env.action_cnt,
+                    "success": bool(info["success"]), "terminated": terminated, "truncated": truncated,
+                }
+                if self.simulator == "dexmani_sim":
+                    result["failed"] = bool(info["failed"])
+                if video:
+                    path = Path("videos") / f"seed_{eval_seed}" / f"episode_{index}.mp4"
+                    fps = 1 / env.dt if self.simulator == "dexmani_sim" else env.metadata["render_fps"]
+                    recording.save_episode_video(env.get_video(), fps, eval_dir / path)
+                    result["video"] = path.as_posix()
+                if save_replay:
+                    path = Path("replay") / f"seed_{eval_seed}" / f"episode_{index:03d}.npz"
+                    recording.save_replay(eval_dir / path, np.stack(actions), state)
+                    result["replay_artifact"] = path.as_posix()
+                yield result

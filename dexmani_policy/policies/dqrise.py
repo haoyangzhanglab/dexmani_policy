@@ -38,8 +38,3 @@ class DQRISEPolicy(DenoisingPolicy):
         arm = prediction[..., :-1]
         hand = self.hand_codebook.decode(prediction[..., -1])
         return self.unnormalize_actions(torch.cat((arm, hand), dim=-1))
-
-    def compute_loss(self, batch: dict):
-        cond = self.encode_obs(batch["obs"])
-        encoded_actions = self.encode_actions(batch["action"])
-        return self.action_decoder.compute_loss(cond, encoded_actions)

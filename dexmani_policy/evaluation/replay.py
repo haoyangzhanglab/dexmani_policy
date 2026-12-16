@@ -12,7 +12,7 @@ import numpy as np
 from dexmani_policy.common.actions import validate_control_dt
 from dexmani_policy.common.io import write_json
 from dexmani_policy.evaluation.frame_export import CAMERA_MODALITIES, EXPORT_MODALITIES, camera_views, export_frames
-from dexmani_policy.evaluation.recording import DEXJOCO_RNG_NAMES, load_replay
+from dexmani_policy.evaluation.recording import DEXJOCO_RNG_NAMES, initial_scene_state, load_replay
 
 
 def load_episode(directory, eval_seed, episode_index):
@@ -38,36 +38,44 @@ def replay_environment(protocol, state, *, eval_seed, episode_seed, width, heigh
         kwargs.update(render_mode="rgb_array", record_video=False, control_mode="joint",
                       observation_keys=(), camera_width=width, camera_height=height)
         with open_env(resolve_env_class(protocol["task_name"]), **kwargs) as env:
-            obs, _ = env.reset(seed=episode_seed, options={"scene_info": scene})
-            yield env, env.dt, obs
+            env.reset(seed=episode_seed, options={"scene_info": scene})
+            if not np.allclose(initial_scene_state(env), state["initial_state"], rtol=0, atol=1e-6):
+                raise ValueError(f"DexManiSim replay start differs from evaluation for scene {episode_seed}")
+            yield env, env.dt
     else:
-        from dexjoco.policy_env import DexJoCoEnv
+        import mujoco
+        from dexjoco.common import CONTROL_TIMESTEP
+        from dexjoco.env_factory import make_env
 
-        kwargs = {
-            **protocol["env_kwargs"], "render_width": width, "render_height": height,
-            "sensor_modalities": (), "action_format": "rotvec", "seed": eval_seed, "record_video": False,
-        }
-        with closing(DexJoCoEnv(protocol["task_name"], **kwargs)) as wrapper:
-            env = wrapper.unwrapped
+        # Native pixel observations would render every camera at every physics step.
+        options = protocol["env_kwargs"]
+        with closing(make_env(
+            protocol["task_name"], render_mode="none", action_format="rotvec", seed=eval_seed,
+            render_width=width, render_height=height, offsamples=options.get("offsamples", 0),
+            randomize=options["randomize"], randomize_dynamics=options["randomize_dynamics"],
+        )) as env:
             for name in DEXJOCO_RNG_NAMES:
                 getattr(env, name).set_state(tuple(state["rng_before_reset"][name]))
-            obs, _ = env.reset(options={"initial_state": state["initial_state"]})
-            yield env, wrapper.dt, obs
+            env.reset(options={"initial_state": state["initial_state"]})
+            size = env.model.vis.global_
+            size.offwidth, size.offheight = max(size.offwidth, width), max(size.offheight, height)
+            env.renderer = mujoco.Renderer(env.model, height=height, width=width)
+            yield env, CONTROL_TIMESTEP
 
 
-def replay_observations(env, obs, actions, sim):
-    """Yield each pre-action observation, then the final observation and outcome."""
+def replay_steps(env, actions, sim):
+    """Pause before each recorded action, then expose the final state and outcome."""
     action_dim = env.robot.dof if sim else env.action_space.shape[0]
     if (actions.ndim != 2 or not len(actions) or actions.shape[1] != action_dim
             or actions.dtype.kind not in "fiu" or not np.isfinite(actions).all()):
         raise ValueError(f"Expected finite actions with shape (steps>0, {action_dim}), got {actions.shape}")
 
     for action in actions:
-        yield obs, None
+        yield None
         if sim:
-            obs, _, terminated, truncated, info = env.step_physics(action, collect_tactile=False)
+            _, _, terminated, truncated, info = env.step_physics(action, collect_tactile=False)
         else:
-            obs, _, terminated, truncated, info = env.step(action)
+            _, _, terminated, truncated, info = env.step(action)
         if terminated or truncated:
             break
 
@@ -76,7 +84,7 @@ def replay_observations(env, obs, actions, sim):
                "total_steps": env.action_cnt if sim else env.state_machine.step_count}
     if sim:
         outcome["failed"] = bool(info["failed"])
-    yield obs, outcome
+    yield outcome
 
 
 def replay_metadata(protocol, episode, eval_seed, outcome, frames):
@@ -115,7 +123,7 @@ def replay_episode(
     model_point_cloud = "model_point_cloud" in selected
     if model_point_cloud and not sim:
         raise ValueError("model_point_cloud requires DexManiSim")
-    views = camera_views(sim, task, cameras) if selected.intersection(CAMERA_MODALITIES) else {}
+    views = camera_views(sim, task, cameras) if selected.intersection(CAMERA_MODALITIES) else ()
     if min(width, height, frame_stride) <= 0 or (fps is not None and not (0 < fps < np.inf)):
         raise ValueError("Resolution, frame stride and FPS must be positive")
 
@@ -128,13 +136,12 @@ def replay_episode(
     with TemporaryDirectory(dir=output.parent, prefix=f".{output.name}-") as temporary:
         staging = Path(temporary)
         with replay_environment(protocol, state, eval_seed=eval_seed, episode_seed=episode_seed,
-                                width=width, height=height, model_point_cloud=model_point_cloud) as (env, dt, obs):
+                                width=width, height=height, model_point_cloud=model_point_cloud) as (env, dt):
             validate_control_dt(dt, protocol["control_dt_s"])
             if fps is None:
                 fps = 1 / dt if sim else env.metadata["render_fps"]
-            observations = replay_observations(env, obs, actions, sim)
             frames, outcome = export_frames(
-                staging, env, observations, num_actions=len(actions), sim=sim, dt=dt, fps=fps,
+                staging, env, replay_steps(env, actions, sim), num_actions=len(actions), sim=sim, dt=dt, fps=fps,
                 width=width, height=height, views=views, modalities=selected, stride=frame_stride,
             )
         write_json(staging / "metadata.json", replay_metadata(protocol, episode, eval_seed, outcome, frames))

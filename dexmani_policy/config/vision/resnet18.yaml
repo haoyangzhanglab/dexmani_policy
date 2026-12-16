@@ -1,0 +1,17 @@
+# @package _global_
+initialization: {rgb: null}
+dataset:
+  rgb_preprocess_size: [84, 84]
+  rgb_random_crop_size: ${..policy.encoder.rgb.image_size}
+policy:
+  encoder:
+    rgb:
+      name: resnet
+      model_name: resnet18
+      tune_mode: full
+      norm_mode: group_norm
+      image_size: [76, 76]
+      image_mean: [0.485, 0.456, 0.406]
+      image_std: [0.229, 0.224, 0.225]
+      interpolation: bilinear
+      spatial_softmax_keypoints: null  # 留空使用全局平均池化。

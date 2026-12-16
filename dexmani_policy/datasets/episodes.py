@@ -46,20 +46,19 @@ class EpisodeStore:
         self.episode_ids = source_episode_ids(self.attrs, self.meta, len(ends))
 
         fields = group["data"]
-        self.data = {key: fields[point_cloud_key if key == "point_cloud" else key] for key in keys}
-        if "point_cloud" in self.data and point_cloud_key != "point_cloud":
-            processing = self.attrs["data_processing"]
-            processing["point_cloud"] = processing[point_cloud_key]
+        self.data = {}
         self.frame_shapes = {}
-        for key, array in self.data.items():
+        for key in keys:
+            source = point_cloud_key if key == "point_cloud" else key
+            if source != key:
+                processing = self.attrs["data_processing"]
+                processing[key] = processing[source]
+            array = self.data[key] = fields[source]
             width = pc_dim if key in POINT_CLOUD_FIELDS else None
             validate_frame_array(key, array, width=width)
             if array.shape[0] != ends[-1]:
                 raise ValueError(f"{key} must have {ends[-1]} frames, got {array.shape[0]}")
             self.frame_shapes[key] = array.shape[1:] if width is None else (array.shape[1], width)
-
-    def __getitem__(self, key):
-        return self.data[key]
 
     def validate_task(self, task_name):
         if self.attrs["task_name"] != task_name:
@@ -89,7 +88,7 @@ class EpisodeStore:
         count = self.episode_lengths[episode_mask].sum()
         values = np.empty((count, *self.frame_shapes[key]), dtype=frame_dtype(key))
         # Group small adjacent chunks into ~8 MiB reads without crossing split boundaries.
-        array = self[key]
+        array = self.data[key]
         chunk_bytes = array.chunks[0] * prod(array.shape[1:]) * array.dtype.itemsize
         chunks_per_read = max(1, (8 << 20) // chunk_bytes)
         start = 0
@@ -105,7 +104,7 @@ class EpisodeStore:
         if np.all(np.diff(flat) == 1):
             return self.read_chunk(key, flat[0], flat[-1] + 1).reshape(rows.shape + shape)
 
-        array = self[key]
+        array = self.data[key]
         output = np.empty((flat.size, *shape), dtype=frame_dtype(key))
         order = flat.argsort()
         chunks = flat[order] // array.chunks[0]
@@ -119,14 +118,14 @@ class EpisodeStore:
         return output.reshape(rows.shape + shape)
 
     def read_chunk(self, key, start, stop):
-        data = self[key][start:stop, ..., :self.frame_shapes[key][-1]]
+        data = self.data[key][start:stop, ..., :self.frame_shapes[key][-1]]
         values = np.asarray(data, dtype=frame_dtype(key), order="C")
         validate_frames(key, values)
         return values
 
     def iter_chunks(self, key, episode_mask, *, chunks_per_read=1):
         """Stream selected spans. Normalization consumes one storage chunk at a time."""
-        step = self[key].chunks[0] * chunks_per_read
+        step = self.data[key].chunks[0] * chunks_per_read
         edges = np.flatnonzero(np.diff(episode_mask, prepend=False, append=False))
         spans = np.r_[0, self.episode_ends][edges].reshape(-1, 2)
         for start, end in spans.tolist():

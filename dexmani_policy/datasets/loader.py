@@ -8,6 +8,8 @@ from torch.utils.data import DataLoader, Sampler
 
 from dexmani_policy.common.validation import positive_int
 
+WINDOW_SHUFFLE = "numpy.default_rng via SeedSequence(training.seed, epoch)"
+
 
 class EpochBatchSampler(Sampler):
     """Slice the seeded window order into batches, including when resuming mid-epoch."""
@@ -28,14 +30,9 @@ class EpochBatchSampler(Sampler):
         return self.num_batches - self.start_batch
 
     def __iter__(self):
-        if self.shuffle:
-            rng = torch.Generator().manual_seed(self.seed + self.epoch)
-            order = torch.randperm(self.size, generator=rng).numpy()
-        else:
-            order = np.arange(self.size)
-        if self.augment:
-            # Workers derive per-window seeds from a single epoch key.
-            key = np.random.SeedSequence((self.seed, self.epoch)).generate_state(1, dtype=np.uint64)[0]
+        # Keep the first word for window augmentation, independent of the shuffle.
+        key, shuffle_seed = np.random.SeedSequence((self.seed, self.epoch)).generate_state(2, dtype=np.uint64)
+        order = np.random.default_rng(shuffle_seed).permutation(self.size) if self.shuffle else np.arange(self.size)
         for batch in range(self.start_batch, self.num_batches):
             start = batch * self.batch_size
             indices = order[start:start + self.batch_size]

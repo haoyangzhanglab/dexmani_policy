@@ -9,7 +9,7 @@ from hydra.utils import instantiate
 from dexmani_policy.common.io import load_checkpoint, module_state, save_checkpoint
 from dexmani_policy.datasets.loader import WindowDataLoader
 from dexmani_policy.models.obs.intermediate.cordvip import CordViPPretrainModel
-from dexmani_policy.training.initialization import initialize_policy, normalizer_states, validate_pretraining_sources
+from dexmani_policy.training.initialization import bind_pretraining, initialize_policy, normalizer_states
 from dexmani_policy.training.setup import prepare_training
 from dexmani_policy.training.trainer import Trainer
 
@@ -17,12 +17,11 @@ from dexmani_policy.training.trainer import Trainer
 def export_encoder(checkpoint: dict, output_path: str | Path) -> None:
     cfg = checkpoint["effective_config"]
     state = checkpoint["model_state"]
-    processing = cfg["data_processing"] or {}
     save_checkpoint(output_path, {
         "encoder_state": {key: value.cpu() for key, value in module_state(state, "encoder").items()},
         "normalizer_state": {key: value.cpu() for key, value in module_state(state, "normalizer").items()},
         "normalization": cfg["normalization"],
-        "data_processing": {key: processing[key] for key in cfg["shape_meta"] if key in processing},
+        "data_processing": cfg["data_processing"] or {},
         "task_name": cfg["task_name"],
         "train_episode_ids": cfg["training_data"]["train_episode_ids"],
     })
@@ -31,10 +30,10 @@ def export_encoder(checkpoint: dict, output_path: str | Path) -> None:
 class CordViPTrainer(Trainer):
     """Validate by epoch and keep only the latest pretraining checkpoint."""
 
-    def save(self, *, final):
+    def save(self):
         saved = self.checkpoint()
         save_checkpoint(self.output_dir / "checkpoints/latest.pt", saved)
-        if final:
+        if self.global_step == self.config["training"]["total_steps"]:
             export_encoder(saved, self.output_dir / "encoder.pt")
             print(f"Saved encoder.pt and checkpoints/latest.pt at step {self.global_step}")
 
@@ -42,6 +41,7 @@ class CordViPTrainer(Trainer):
 def train_cordvip(cfg, *, checkpoint=None):
     dataset = instantiate(cfg["dataset"], zarr_path=cfg["zarr_path"], _convert_="all")
     loader = prepare_training(cfg, dataset, resume=checkpoint is not None)
+    training = cfg["training"]
 
     model = CordViPPretrainModel(
         dataset.shape_meta, cfg["normalization"], n_obs_steps=dataset.n_obs_steps, **cfg["model"],
@@ -51,7 +51,7 @@ def train_cordvip(cfg, *, checkpoint=None):
     else:
         model.load_state_dict(checkpoint["model_state"], assign=True)
         model.normalizer.validate()
-    model.to(device=cfg["training"]["device"], dtype=torch.float32)
+    model.to(device=training["device"], dtype=torch.float32)
 
     names, parameters = zip(*model.named_parameters())
     optimizer = torch.optim.AdamW([{"params": parameters, "param_names": list(names)}], **cfg["optimizer"])
@@ -60,9 +60,9 @@ def train_cordvip(cfg, *, checkpoint=None):
     validation = dataset.get_validation_dataset()
     if validation is not None:
         val_loader = WindowDataLoader(
-            validation, seed=cfg["training"]["seed"], batch_size=cfg["dataloader"]["batch_size"], shuffle=False,
+            validation, seed=training["seed"], batch_size=cfg["dataloader"]["batch_size"], shuffle=False,
         )
-    CordViPTrainer(cfg, model, loader, optimizer, checkpoint=checkpoint, val_loader=val_loader).train()
+    CordViPTrainer(cfg, model, optimizer, checkpoint=checkpoint).train(loader, val_loader=val_loader)
 
 
 def initialize_cordvip(cfg, dataset):
@@ -70,7 +70,8 @@ def initialize_cordvip(cfg, dataset):
     if source is None:
         return initialize_policy(cfg, dataset)
     prior = load_checkpoint(source)
-    validate_pretraining_sources(dataset, "CordViP encoder", prior["task_name"], set(prior["train_episode_ids"]))
+    bind_pretraining(cfg, dataset, "cordvip", prior["task_name"], prior["train_episode_ids"],
+                     prior["encoder_state"] | prior["normalizer_state"])
     processing = cfg["data_processing"] or {}
     # Keep the coordinate system in which the encoder was trained.
     for key in dataset.sensor_modalities:

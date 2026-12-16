@@ -1,11 +1,24 @@
-"""Training RNG state and tensor dictionaries."""
+"""Torch precision, training RNG state and tensor dictionaries."""
 
 import random
 from collections.abc import Callable
+from contextlib import contextmanager
 from typing import Any
 
 import numpy as np
 import torch
+
+
+@contextmanager
+def torch_precision(**cudnn_flags):
+    """Limit convolution and matmul settings to one experiment in the current process."""
+    previous = torch.get_float32_matmul_precision()
+    with torch.backends.cudnn.flags(**cudnn_flags):
+        try:
+            torch.set_float32_matmul_precision("highest")
+            yield
+        finally:
+            torch.set_float32_matmul_precision(previous)
 
 
 def set_seed(seed: int) -> None:

@@ -64,7 +64,7 @@ def generate_contact_labels(zarr_path, output=None, num_workers=1, *, device="cp
     fields = ("hand_pointcloud", "object_pointcloud", "joint_state")
     buffer = EpisodeStore(source, keys=fields, pc_dim=3)
     rows = int(buffer.episode_ends[-1])
-    shapes = {**buffer.frame_shapes, "contact_map": (buffer["object_pointcloud"].shape[1],)}
+    shapes = {**buffer.frame_shapes, "contact_map": buffer.frame_shapes["object_pointcloud"][:1]}
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".contact-", dir=output.parent) as directory:
         temporary = Path(directory) / "data.zarr"

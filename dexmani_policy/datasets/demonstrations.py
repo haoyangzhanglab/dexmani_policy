@@ -3,7 +3,6 @@
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-import numpy as np
 import torch
 
 from dexmani_policy.common.camera import preprocess_rgb
@@ -14,14 +13,11 @@ from dexmani_policy.datasets.windows import EpisodeWindowDataset
 
 class DemonstrationDataset(EpisodeWindowDataset):
     def __init__(
-        self, zarr_path: str | Path, *, sensor_modalities: list[str],
-        horizon: int, n_obs_steps: int, n_action_steps: int,
-        action_key: str, mask_action_padding: bool = False,
-        seed: int = 42, val_episodes: int = 0, max_train_episodes: int | None = None,
-        stream_fields: Sequence[str] = ("rgb",), augmentation_cfg: dict | None = None,
+        self, zarr_path: str | Path, *, sensor_modalities: list[str], action_key: str,
+        augmentation_cfg: dict | None = None,
         rgb_preprocess_size: Sequence[int] | None = None, rgb_random_crop_size: Sequence[int] | None = None,
         rgb_color_aug: Callable[[torch.Tensor], torch.Tensor] | None = None,
-        pc_dim: int | None = None, point_cloud_key: str = "point_cloud",
+        pc_dim: int | None = None, point_cloud_key: str = "point_cloud", **window,
     ) -> None:
         self.rgb_preprocess_size = rgb_preprocess_size
         self.rgb_random_crop_size = rgb_random_crop_size
@@ -42,19 +38,11 @@ class DemonstrationDataset(EpisodeWindowDataset):
             "rgb" in sensor_modalities and (rgb_random_crop_size is not None or rgb_color_aug is not None)
         )
 
-        super().__init__(
-            store, horizon, n_obs_steps=n_obs_steps, stream_fields=stream_fields,
-            seed=seed, val_episodes=val_episodes, max_train_episodes=max_train_episodes,
-            action_key=action_key, n_action_steps=n_action_steps, mask_action_padding=mask_action_padding,
-        )
+        super().__init__(store, action_key=action_key, **window)
 
-    def get_batch(self, indices):
-        if isinstance(indices, tuple) and isinstance(indices[0], np.ndarray):
-            # One seed per (epoch, window), independent of batch size and worker assignment.
-            indices, epoch_key = indices
-            seeds = (indices.astype(np.uint64) ^ epoch_key).tolist()
-        else:
-            seeds = [None] * len(indices) if self.has_random_augmentation else None
+    def get_batch(self, indices, seeds=None):
+        if seeds is None and self.has_random_augmentation:
+            seeds = [None] * len(indices)
         batch, valid, _ = self.read_windows(indices)
         actions = torch.from_numpy(batch.pop(self.action_key))
         if self.augmentations:

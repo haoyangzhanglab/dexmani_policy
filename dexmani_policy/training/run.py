@@ -24,6 +24,7 @@ def init_run_output(cfg: dict, *, resume=False) -> Path:
 @contextmanager
 def training_run(cfg: dict, *, resume_step=0):
     workspace = cfg["workspace"]
+    wandb_cfg = workspace["wandb_cfg"] if workspace.pop("wandb_enabled", True) else None
     directory = init_run_output(cfg, resume=bool(resume_step))
     with ExitStack() as resources:
         metrics = resources.enter_context((directory / "metrics.jsonl").open("a+b"))
@@ -35,12 +36,12 @@ def training_run(cfg: dict, *, resume_step=0):
                     metrics.truncate(metrics.tell() - len(line))
                     break
         run = None
-        if workspace.get("wandb_enabled", True) and workspace["wandb_cfg"] is not None:
+        if wandb_cfg is not None:
             os.environ.setdefault("WANDB_SILENT", "true")
             import wandb
 
             run = wandb.init(
-                config=cfg, dir=str(directory), settings=wandb.Settings(disable_git=True), **workspace["wandb_cfg"],
+                config=cfg, dir=str(directory), settings=wandb.Settings(disable_git=True), **wandb_cfg,
             )
             resources.callback(run.finish)
 
@@ -54,7 +55,7 @@ def training_run(cfg: dict, *, resume_step=0):
         # Let the trainer finish and save the current optimizer update before exiting.
         received = None
 
-        def request_stop(signum, frame):
+        def request_stop(signum, _):
             nonlocal received
             if received is None:
                 received = signum

@@ -7,7 +7,7 @@ from pathlib import Path
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True, type=Path)
-    parser.add_argument("--total-steps", type=int, help="New total optimizer steps, including completed steps")
+    parser.add_argument("--max-updates", type=int, help="Limit additional updates without changing the LR schedule")
     parser.add_argument("--device")
     parser.add_argument("--zarr-path", help="New location of the same dataset")
     parser.add_argument("--num-workers", type=int)
@@ -29,8 +29,7 @@ def main(argv=None):
         cfg["zarr_path"] = args.zarr_path
     if args.num_workers is not None:
         cfg["dataloader"]["num_workers"] = args.num_workers
-    if args.total_steps is not None:
-        cfg["training"]["total_steps"] = args.total_steps
+    cfg["max_updates"] = args.max_updates
     if checkpoint["global_step"] >= cfg["training"]["total_steps"]:
         print(f"Training already complete at step {checkpoint['global_step']}")
         return

@@ -3,10 +3,10 @@
 from hydra.utils import instantiate
 
 from dexmani_policy.common.normalizer import LinearNormalizer
-from dexmani_policy.models.action.sequence import ActionModel
+from dexmani_policy.policies.base import BasePolicy
 
 
-def build_policy(cfg, *, state_dict: dict | None = None) -> ActionModel:
+def build_policy(cfg, *, state_dict: dict | None = None) -> BasePolicy:
     """Build the same policy and affine buffers for training, resume and deployment."""
     horizon, n_obs_steps = cfg["horizon"], cfg["n_obs_steps"]
     if n_obs_steps < 1 or not 1 <= cfg["n_action_steps"] <= horizon - n_obs_steps + 1:

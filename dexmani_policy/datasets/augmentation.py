@@ -58,15 +58,17 @@ def build_rgb_augmentation(
     brightness=0.6, contrast=0.3, saturation=0.3, hue=0.08, grayscale_prob=0.2, prob=1.0,
 ) -> torch.nn.Module | None:
     """Build the window-shared torchvision transform for uint8 TCHW images."""
+    jitter = any((brightness, contrast, saturation, hue))
+    if not prob or not (jitter or grayscale_prob):
+        return None
+
     from torchvision.transforms import v2
 
     operations = []
-    if any((brightness, contrast, saturation, hue)):
+    if jitter:
         operations.append(v2.ColorJitter(brightness=brightness, contrast=contrast, saturation=saturation, hue=hue))
     if grayscale_prob:
         operations.append(v2.RandomGrayscale(p=grayscale_prob))
-    if not operations or prob == 0:
-        return None
     operations = [v2.ToDtype(torch.float32, scale=True), *operations, v2.ToDtype(torch.uint8, scale=True)]
     return v2.Compose(operations) if prob == 1 else v2.RandomApply(operations, p=prob)
 
@@ -83,7 +85,7 @@ def build_augmentations(config, frame_shapes):
     ]
     augmentations = []
     for field, transform, options in operations:
-        if not options or field not in frame_shapes:
+        if not options:
             continue
         kwargs = dict(options)
         prob = kwargs.pop("prob", 1.0)
@@ -91,6 +93,9 @@ def build_augmentations(config, frame_shapes):
             raise ValueError("Augmentation probability must be in [0,1]")
         if not prob:
             continue
+        if field not in frame_shapes:
+            option = "state.noise" if field == "joint_state" else "pc"
+            raise ValueError(f"dataset.augmentation_cfg.{option} requires {field!r}, got {tuple(frame_shapes)}")
         if any(v is not None and not 0 <= v < np.inf for v in kwargs.values()):
             raise ValueError(f"Invalid augmentation strength for {field}: {kwargs}")
         if kwargs.get("max_dropout_ratio", 0) > 1:

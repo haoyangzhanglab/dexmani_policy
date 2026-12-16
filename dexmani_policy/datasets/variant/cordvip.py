@@ -13,21 +13,17 @@ class CordViPPretrainDataset(EpisodeWindowDataset):
     sensor_modalities = ("hand_pointcloud", "object_pointcloud", "joint_state")
     has_random_augmentation = False
 
-    def __init__(self, zarr_path, *, contact_loss_weight, n_obs_steps, seed=42, val_episodes=0,
-                 max_train_episodes=None, stream_fields=()) -> None:
+    def __init__(self, zarr_path, *, contact_loss_weight, n_obs_steps, **window) -> None:
+        n_obs_steps = positive_int(n_obs_steps, "n_obs_steps")
         keys = self.sensor_modalities + (("contact_map",) if contact_loss_weight > 0 else ())
         store = EpisodeStore(zarr_path, keys=keys, pc_dim=3)
-        n_obs_steps = positive_int(n_obs_steps, "n_obs_steps")
-        if contact_loss_weight > 0:
-            contact_map = store["contact_map"]
-            if contact_map.shape != store["object_pointcloud"].shape[:2]:
+        if "contact_map" in store.data:
+            contact_map = store.data["contact_map"]
+            if contact_map.shape != store.data["object_pointcloud"].shape[:2]:
                 raise ValueError("Contact labels must match the object point slots in every frame")
             if contact_map.dtype.kind != "f":
                 raise ValueError(f"{store.path}: contact_map must be floating point")
-        super().__init__(
-            store, n_obs_steps, n_obs_steps=n_obs_steps, stream_fields=stream_fields,
-            seed=seed, val_episodes=val_episodes, max_train_episodes=max_train_episodes,
-        )
+        super().__init__(store, horizon=n_obs_steps, n_obs_steps=n_obs_steps, **window)
 
     def get_batch(self, indices):
         batch, _, local = self.read_windows(indices)

@@ -52,8 +52,3 @@ class SATPolicy(DenoisingPolicy):
         self.obs_encoder = SATObsEncoder(n_obs_steps=n_obs_steps, out_dim=backbone["hidden_dim"], **encoder)
         action_backbone = SATBackbone(horizon=horizon, joints=joints, **backbone)
         self.action_decoder = RectifiedFlow(action_backbone, **decoder)
-
-    def compute_loss(self, batch: dict):
-        cond = self.encode_obs(batch["obs"])
-        normalized_actions = self.normalize_actions(batch["action"])
-        return self.action_decoder.compute_loss(cond, normalized_actions)

@@ -50,27 +50,30 @@ def load_policy(path, *, weights=None, inference_steps=None, sampler=None, devic
         raise ValueError("Requested EMA weights are absent; select raw explicitly")
     del checkpoint
 
-    decoder = cfg["policy"]["decoder"]
+    # Keep the checkpoint's training recipe intact when overriding the sampling protocol.
+    decoder = cfg["policy"]["decoder"].copy()
     if inference_steps is not None:
         decoder["num_inference_steps"] = inference_steps
     if sampler is not None:
-        if "prediction_type" not in decoder:
+        if "sampler" not in decoder:
             raise ValueError("DDIM and DDPM samplers require a diffusion policy")
         decoder["sampler"] = sampler
 
+    inference_cfg = dict(cfg, policy=dict(cfg["policy"], decoder=decoder))
     # Construct on CPU without advancing the caller's Torch RNG.
     with torch.random.fork_rng(devices=[]):
-        model = build_policy(cfg, state_dict=state)
+        model = build_policy(inference_cfg, state_dict=state)
     model.to(device=device, dtype=torch.float32).eval()
     if "rgb" in cfg["policy"]["encoder"] and model.obs_encoder.rgb_encoder.tune_mode == "lora":
         rgb_encoder = model.obs_encoder.rgb_encoder
         rgb_encoder.backbone = rgb_encoder.backbone.merge_and_unload(safe_merge=True)
-    info = build_policy_info(cfg, model, path, weights)
+    info = build_policy_info(inference_cfg, model, path, weights)
     return PolicyRuntime(model, info, config=cfg, global_step=step, seed=seed)
 
 
 def build_policy_info(cfg, model, path, weights) -> PolicyInfo:
     dataset = cfg["dataset"]
+    decoder = cfg["policy"]["decoder"]
     fields = tuple(dataset["sensor_modalities"])
     rgb = {
         "resize_hw": dataset.get("rgb_preprocess_size"),
@@ -79,8 +82,8 @@ def build_policy_info(cfg, model, path, weights) -> PolicyInfo:
     return PolicyInfo(
         checkpoint_path=str(path),
         weights=weights,
-        inference_steps=cfg["policy"]["decoder"]["num_inference_steps"],
-        sampler=getattr(model.action_decoder, "sampler", None),
+        inference_steps=decoder["num_inference_steps"],
+        sampler=decoder.get("sampler"),
         task_name=cfg["task_name"],
         observation_fields=fields,
         n_obs_steps=cfg["n_obs_steps"],
@@ -177,6 +180,3 @@ class PolicyRuntime:
                              rtc_guidance_cap=rtc_guidance_cap)
         finally:
             self.generator.set_state(generator_state)
-
-    def close(self):
-        self.model = None

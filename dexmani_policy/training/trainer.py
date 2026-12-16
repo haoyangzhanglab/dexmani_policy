@@ -6,7 +6,7 @@ import torch
 from tqdm import tqdm
 
 from dexmani_policy.common.io import save_checkpoint
-from dexmani_policy.common.runtime import get_rng_state, map_dict, set_rng_state
+from dexmani_policy.common.runtime import get_rng_state, map_dict, set_rng_state, torch_precision
 from dexmani_policy.common.validation import nonnegative_float, positive_int
 from dexmani_policy.training.optimization import EMA, build_lr_scheduler, optimizer_step
 from dexmani_policy.training.run import accumulate_metrics, mean_metrics, training_run
@@ -15,12 +15,10 @@ from dexmani_policy.training.run import accumulate_metrics, mean_metrics, traini
 class Trainer:
     """Train over shuffled windows, resuming at optimizer update boundaries."""
 
-    def __init__(self, config: dict, model, loader, optimizer, *, checkpoint=None, val_loader=None):
+    def __init__(self, config: dict, model, optimizer, *, checkpoint=None):
         self.config = config
         self.model = model
         self.optimizer = optimizer
-        self.loader = loader
-        self.val_loader = val_loader
         self.output_dir = Path(config["workspace"]["output_dir"])
         training = config["training"]
         self.device = torch.device(training["device"])
@@ -31,11 +29,10 @@ class Trainer:
         )
         self.max_grad_norm = nonnegative_float(training.get("max_grad_norm", 0.0), "training.max_grad_norm")
 
-        initial_step = 0
-        self.resume_rng_state = None
-        if checkpoint is not None:
-            initial_step = checkpoint["global_step"]
-            self.resume_rng_state = checkpoint["rng_state"]
+        if checkpoint is None:
+            initial_step, self.resume_rng_state = 0, None
+        else:
+            initial_step, self.resume_rng_state = checkpoint["global_step"], checkpoint["rng_state"]
             # AdamW restores moments by position. A changed order would silently swap their owners.
             state = checkpoint["optimizer_state"]
             names = [group["param_names"] for group in optimizer.param_groups]
@@ -64,7 +61,7 @@ class Trainer:
             "rng_state": get_rng_state(self.device),
         }
 
-    def save(self, *, final):
+    def save(self):
         path = self.output_dir / "checkpoints" / f"step_{self.global_step:08d}.pt"
         save_checkpoint(path, self.checkpoint(), update_latest=True)
         print(f"Saved {path}")
@@ -76,16 +73,16 @@ class Trainer:
         return self.model(batch)
 
     @torch.no_grad()
-    def validate(self, log, stop_requested):
+    def validate(self, loader, log, stop_requested):
         self.model.eval()
         totals: dict[str, torch.Tensor] = {}
-        for batch in self.val_loader:
+        for batch in loader:
             if stop_requested():
                 break
             loss, metrics = self.batch_loss(batch)
             accumulate_metrics(totals, loss, metrics, weight=self.model.loss_weight(batch))
         else:
-            means = mean_metrics(totals, len(self.val_loader.dataset))
+            means = mean_metrics(totals, len(loader.dataset))
             log({f"val/{key}": value for key, value in means.items()}, self.global_step)
         self.model.train()
 
@@ -110,19 +107,17 @@ class Trainer:
         optimizer_step(
             self.optimizer, self.scheduler, finite, self.max_grad_norm, divisor=total_weight, ema=self.ema,
         )
-        if record:
-            return mean_metrics(totals, total_weight)
+        return mean_metrics(totals, total_weight) if record else None
 
-    def train(self) -> None:
+    def train(self, loader, *, val_loader=None) -> None:
         training = self.config["training"]
-        loader = self.loader
         initial = self.global_step
         total_steps = training["total_steps"]
         log_interval = training["log_interval_steps"]
         save_interval = training.get("save_interval_steps")
         if save_interval is None:
             save_interval = training["save_every_epochs"] * loader.updates_per_epoch
-        if self.val_loader is not None:
+        if val_loader is not None:
             val_interval = training["val_every_epochs"] * loader.updates_per_epoch
 
         max_updates = self.config.pop("max_updates", None)
@@ -130,25 +125,28 @@ class Trainer:
         if max_updates is not None:
             stop_step = min(total_steps, initial + positive_int(max_updates, "max_updates"))
 
-        torch.backends.cudnn.deterministic = False
-        torch.backends.cudnn.benchmark = training.get("cudnn_benchmark", True)
-        torch.set_float32_matmul_precision("highest")
         compiled = training.get("use_compile", False)
-        if compiled:
-            self.model.compile_backbone(mode=training["compile_mode"])
-            if self.teacher is not None:
-                self.teacher.compile_backbone(mode=training["compile_mode"])
+        mark_cudagraph_step = compiled and loader.accumulation > 1
+        cudnn = torch.backends.cudnn
         with (
+            torch_precision(
+                enabled=cudnn.enabled, benchmark=training.get("cudnn_benchmark", True),
+                benchmark_limit=cudnn.benchmark_limit, deterministic=False, allow_tf32=cudnn.allow_tf32,
+            ),
             training_run(self.config, resume_step=initial) as (log, stop_requested),
             tqdm(initial=initial, total=total_steps, desc="Steps", mininterval=5.0, miniters=1) as pbar,
         ):
+            if compiled:
+                self.model.compile_backbone(mode=training["compile_mode"])
+                if self.teacher is not None:
+                    self.teacher.compile_backbone(mode=training["compile_mode"])
             if self.resume_rng_state is not None:
                 set_rng_state(self.resume_rng_state, self.device)
                 self.resume_rng_state = None
             for step, epoch, batches, group_size in loader.iter_updates(initial, stop_step):
                 record = step in (initial + 1, stop_step) or step % log_interval == 0
                 lr = self.optimizer.param_groups[0]["lr"]
-                if compiled and loader.accumulation > 1:
+                if mark_cudagraph_step:
                     # CUDA graphs must not reuse .grad storage between microbatches of the same update.
                     torch.compiler.cudagraph_mark_step_begin()
                 metrics = self.train_step(batches, group_size, record=record)
@@ -157,10 +155,10 @@ class Trainer:
                     scalars = {"lr": lr, "epoch": float(epoch), **metrics}
                     pbar.set_postfix(loss=f"{metrics['loss']:.5f}", lr=f"{lr:.2e}", refresh=False)
                     log({f"train/{key}": value for key, value in scalars.items()}, step)
-                if self.val_loader is not None and step % val_interval == 0 and not stop_requested():
-                    self.validate(log, stop_requested)
+                if val_loader is not None and step % val_interval == 0 and not stop_requested():
+                    self.validate(val_loader, log, stop_requested)
                 done = stop_requested() or step == stop_step
                 if done or step % save_interval == 0:
-                    self.save(final=done)
+                    self.save()
                 if done:
                     break

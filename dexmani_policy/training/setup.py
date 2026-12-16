@@ -27,18 +27,20 @@ def build_dataset(cfg):
 
 def prepare_training(cfg, dataset, *, resume):
     """Bind the actual demonstration split and convert epoch budgets to optimizer steps."""
-    from dexmani_policy.datasets.loader import WindowDataLoader
+    from dexmani_policy.datasets.loader import WINDOW_SHUFFLE, WindowDataLoader
 
     store = dataset.episode_store
     store.validate_task(cfg["task_name"])
     cfg["zarr_path"] = store.path
     metadata = dataset.training_metadata()
+    if cfg["dataloader"]["shuffle"]:
+        metadata["window_shuffle"] = WINDOW_SHUFFLE
     if resume:
         for key, value in metadata.items():
             if key == "control_dt_s":
                 validate_control_dt(value, cfg[key])
-            elif cfg[key] != value:
-                raise ValueError(f"Training dataset changed on resume: {key}")
+            elif cfg.get(key, ...) != value:
+                raise ValueError(f"Training data or sampling changed on resume: {key}")
     else:
         cfg.update(metadata)
         if dataset.action_key is not None:
@@ -75,4 +77,4 @@ def train_policy(cfg, *, checkpoint=None):
         raise ValueError(f"{type(policy).__name__} requires training.use_ema=true")
     policy.train()
     optimizer = build_optimizer(policy, **cfg["optimizer"])
-    Trainer(cfg, policy, loader, optimizer, checkpoint=checkpoint).train()
+    Trainer(cfg, policy, optimizer, checkpoint=checkpoint).train(loader)

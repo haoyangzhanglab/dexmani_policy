@@ -1,27 +1,39 @@
 """Initialize a new policy from training demonstrations and optional pretrained components."""
 
-import logging
+import hashlib
 
 import torch
 
 from dexmani_policy.common.io import module_state
 from dexmani_policy.models.build import build_policy
 
-logger = logging.getLogger(__name__)
 
+def bind_pretraining(cfg, dataset, method, task_name, fit_ids, state, *, selection_ids=()):
+    """Validate the actual demonstration budget, then bind the shared first-stage artifact once."""
+    fit, selection = set(fit_ids), set(selection_ids)
+    used = fit | selection
+    if task_name == cfg["task_name"]:
+        held_out = used.intersection(dataset.sources["val_episode_ids"])
+        if held_out:
+            raise ValueError(f"{method} used {len(held_out)} held-out policy demonstrations")
+        extra = used.difference(dataset.sources["train_episode_ids"])
+    else:
+        extra = used
+    if extra and cfg["initialization"].get("allow_extra_demos") is not True:
+        raise ValueError(
+            f"{method} from {task_name} uses {len(extra)} demonstrations outside the policy split. "
+            "Align fitting and selection IDs, or use +initialization.allow_extra_demos=true for transfer."
+        )
 
-def validate_pretraining_sources(dataset, name, task_name, sources):
-    """Count both fitting and model selection against the policy's training budget."""
-    task = dataset.episode_store.attrs["task_name"]
-    if task_name != task:
-        logger.warning("Using %s from %s for policy task %s", name, task_name, task)
-        return
-    held_out = sources.intersection(dataset.sources["val_episode_ids"])
-    if held_out:
-        raise ValueError(f"{name} used {len(held_out)} held-out policy sources")
-    extra = sources.difference(dataset.sources["train_episode_ids"])
-    if extra:
-        logger.warning("%s used %d sources outside the policy training split", name, len(extra))
+    # Re-exporting identical weights may change the archive. Use the loaded CPU tensors and original demo IDs.
+    digest = hashlib.sha256(repr((sorted(fit), sorted(selection))).encode())
+    for name, tensor in sorted(state.items()):
+        digest.update(repr((name, tensor.dtype, tuple(tensor.shape))).encode())
+        digest.update(tensor.detach().contiguous().numpy())
+    cfg["pretraining"] = {
+        "method": method, "task_name": task_name, "fit_demos": len(fit), "selection_demos": len(selection),
+        "extra_demos": len(extra), "artifact": digest.hexdigest(),
+    }
 
 
 def initialize_policy(cfg, dataset, *, inherited=None):

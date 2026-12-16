@@ -24,7 +24,7 @@ def ddpm_posterior(alpha_bar: torch.Tensor) -> torch.Tensor:
 class DiffusionDecoder(ActionDenoiser):
     def __init__(
         self, model: nn.Module, num_training_steps: int, num_inference_steps: int,
-        prediction_type: str, clip_sample: bool, action_repeat: int, sampler: str = "ddim",
+        prediction_type: str, clip_sample: bool, action_repeat: int, sampler: str,
     ) -> None:
         super().__init__(model, num_inference_steps, action_repeat)
         if self.num_inference_steps == 1:

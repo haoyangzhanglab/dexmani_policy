@@ -7,6 +7,8 @@ from dexmani_policy.policies.base import DenoisingPolicy
 
 
 class HandQueryPolicy(DenoisingPolicy):
+    encoder_class = HandQueryObsEncoder
+    backbone_class = DiTX
     supported_action_keys = ("action",)
     supports_rtc = True
     required_identity_fields = frozenset({"point_cloud", "eef_pose", "fingertip_xyz", "finger_tactile_force"})
@@ -19,8 +21,8 @@ class HandQueryPolicy(DenoisingPolicy):
         if action_dim != 19:
             raise ValueError("HandQueryPolicy requires joint action=7+12")
 
-        self.obs_encoder = HandQueryObsEncoder(n_obs_steps=n_obs_steps, **encoder)
-        action_backbone = DiTX(
+        self.obs_encoder = self.encoder_class(n_obs_steps=n_obs_steps, **encoder)
+        action_backbone = self.backbone_class(
             horizon=horizon, action_dim=action_dim, arm_dim=7, n_obs_steps=n_obs_steps,
             obs_token_dim=self.obs_encoder.out_dim, **backbone,
         )
@@ -31,8 +33,3 @@ class HandQueryPolicy(DenoisingPolicy):
         if encoder["use_tactile"]:
             return fields
         return [key for key in fields if key != "finger_tactile_force"]
-
-    def compute_loss(self, batch: dict):
-        cond = self.encode_obs(batch["obs"])
-        normalized_actions = self.normalize_actions(batch["action"])
-        return self.action_decoder.compute_loss(cond, normalized_actions)
