@@ -11,7 +11,7 @@ import numpy as np
 
 from dexmani_policy.common.actions import validate_control_dt
 from dexmani_policy.common.io import write_json
-from dexmani_policy.evaluation.frame_export import CAMERA_MODALITIES, EXPORT_MODALITIES, camera_views, export_frames
+from dexmani_policy.evaluation.frames import CAMERA_MODALITIES, EXPORT_MODALITIES, camera_views, export_frames
 from dexmani_policy.evaluation.recording import DEXJOCO_RNG_NAMES, initial_scene_state, load_replay
 
 

@@ -6,7 +6,7 @@ from torch import nn
 from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS
 from dexmani_policy.models.action.backbones.sat import PANDA_EEF_ALLEGRO_JOINTS, XARM7_XHAND_JOINTS, SATBackbone
 from dexmani_policy.models.action.denoising.flow import RectifiedFlow
-from dexmani_policy.models.obs.fusion.rgb_point import RGBPointObsEncoder
+from dexmani_policy.models.obs.fusion.semantic_point import SemanticPointObsEncoder
 from dexmani_policy.models.obs.pointcloud.pointnet import GlobalPointNetEncoder
 from dexmani_policy.policies.base import DenoisingPolicy
 
@@ -14,9 +14,9 @@ from dexmani_policy.policies.base import DenoisingPolicy
 class SATObsEncoder(nn.Module):
     """Adapt frame-major RGB-3D tokens to SAT's observation context."""
 
-    def __init__(self, n_obs_steps, out_dim, global_scene_token, **rgb_point) -> None:
+    def __init__(self, n_obs_steps, out_dim, global_scene_token, **semantic_point) -> None:
         super().__init__()
-        self.encoder = RGBPointObsEncoder(n_obs_steps=n_obs_steps, **rgb_point)
+        self.encoder = SemanticPointObsEncoder(n_obs_steps=n_obs_steps, **semantic_point)
         self.projection = nn.Linear(self.encoder.out_dim, out_dim)
         self.frame_embedding = nn.Parameter(torch.zeros(1, n_obs_steps, 1, out_dim))
         self.scene_pointnet = GlobalPointNetEncoder(3, out_dim) if global_scene_token else None

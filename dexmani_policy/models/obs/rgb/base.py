@@ -32,11 +32,15 @@ class RGBEncoder(nn.Module):
 
     def preprocess(self, images: torch.Tensor) -> torch.Tensor:
         """Convert CHW uint8 or float32 [0, 1] images to normalized backbone inputs."""
+        resize = images.shape[-2:] != self.image_size
         if images.dtype == torch.uint8:
             images = images.float().div_(255.0)
-        if self.image_size != images.shape[-2:]:
+        elif not resize:
+            # Only this path still aliases the caller's input.
+            return images.sub(self.image_mean).div_(self.image_std)
+        if resize:
             images = F.interpolate(images, size=self.image_size, mode=self.interpolation)
-        return images.sub(self.image_mean).div_(self.image_std)
+        return images.sub_(self.image_mean).div_(self.image_std)
 
     def set_tune_mode(self, tune_mode: str):
         trainable = {"freeze": False, "full": True}[tune_mode]

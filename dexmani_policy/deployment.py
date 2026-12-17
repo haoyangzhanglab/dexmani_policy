@@ -95,6 +95,7 @@ def build_policy_info(cfg, model, path, weights) -> PolicyInfo:
     fields = tuple(dataset["sensor_modalities"])
     rgb = {
         "resize_hw": dataset.get("rgb_preprocess_size"),
+        "resize_with_pad": dataset.get("rgb_resize_with_pad", False),
         "crop_hw": dataset.get("rgb_random_crop_size"),
     } if "rgb" in fields else {}
     return PolicyInfo(

@@ -48,6 +48,8 @@ class ViTEncoder(RGBEncoder):
             self.patch_size = self.backbone.patch_embed.patch_size[0]
             hidden_dim = self.backbone.num_features
             self.num_prefix_tokens = self.backbone.num_prefix_tokens
+            last_block = len(self.backbone.blocks) - 1
+            self.patch_layers = [last_block // 2, last_block]
         else:
             config = AutoConfig.for_model(**architecture)
             config._attn_implementation = "sdpa"
@@ -78,6 +80,12 @@ class ViTEncoder(RGBEncoder):
     def forward(self, rgb: torch.Tensor, *, return_patches: bool = False) -> torch.Tensor:
         rgb = self.preprocess(rgb)
         if self.kind == "dinov3":
+            if return_patches:
+                # timm strips CLS and register tokens from each normalized NLC output.
+                patches = self.backbone.forward_intermediates(
+                    rgb, indices=self.patch_layers, norm=True, output_fmt="NLC", intermediates_only=True,
+                )
+                return self.proj(torch.lerp(patches[0], patches[-1], 0.5))
             tokens = self.backbone.forward_features(rgb)
         else:
             outputs = self.backbone(pixel_values=rgb, return_dict=True)

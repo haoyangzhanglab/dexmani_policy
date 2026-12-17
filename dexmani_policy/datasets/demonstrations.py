@@ -16,12 +16,14 @@ class DemonstrationDataset(EpisodeWindowDataset):
     def __init__(
         self, zarr_path: str | Path, *, sensor_modalities: list[str], action_key: str,
         augmentation_cfg: dict | None = None,
-        rgb_preprocess_size: Sequence[int] | None = None, rgb_random_crop_size: Sequence[int] | None = None,
+        rgb_preprocess_size: Sequence[int] | None = None, rgb_resize_with_pad: bool = False,
+        rgb_random_crop_size: Sequence[int] | float | None = None,
         rgb_color_aug: Callable[[torch.Tensor], torch.Tensor] | None = None,
         pc_dim: int | None = None, point_cloud_key: str = "point_cloud", **window,
     ) -> None:
         self.rgb_options = {
-            "resize_hw": rgb_preprocess_size, "crop_hw": rgb_random_crop_size, "color_augmentation": rgb_color_aug,
+            "resize_hw": rgb_preprocess_size, "resize_with_pad": rgb_resize_with_pad,
+            "crop_hw": rgb_random_crop_size, "color_augmentation": rgb_color_aug,
         }
         self.sensor_modalities = sensor_modalities
         store = EpisodeStore(

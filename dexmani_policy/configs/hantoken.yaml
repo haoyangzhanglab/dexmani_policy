@@ -1,6 +1,5 @@
 defaults:
-  - common/train
-  - vision: dinov2
+  - common/semantic_point
   - _self_
   - eval: dexjoco
 
@@ -8,37 +7,14 @@ policy_name: hantoken
 horizon: 33
 n_action_steps: 16
 
-dataset:
-  sensor_modalities: ["${policy.encoder.state_key}", point_cloud, rgb, camera_intrinsic, camera_extrinsic]
-
 normalization:
   action: mean_std
-  rgb: identity
-  point_cloud: identity
-  camera_intrinsic: identity
-  camera_extrinsic: identity
 
 dataloader:
   batch_size: 32
 
 policy:
   _target_: dexmani_policy.policies.hantoken.HanTokenPolicy
-  encoder:
-    pc_dim: 3
-    patch:
-      num_points: 1024
-      fps_random_start: true
-      channels: 192
-      local_hidden_dim: 32
-      num_patches: 128
-      group_size: 32
-      geometry_scale: 0.10
-    spatial:
-      depth: 2
-      num_heads: 8
-      mlp_ratio: 2.0
-      rope_scale: 0.05
-      rope_base: 100.0
 
   backbone:
     block_size: 4
@@ -60,4 +36,3 @@ training:
   lr_warmup_steps: 5000
   use_compile: true
   compile_mode: default  # PyTorch 2.4 的 CUDA Graph 回放可能破坏梯度累积。
-  total_steps: 80000

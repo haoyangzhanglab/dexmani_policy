@@ -1,6 +1,5 @@
 defaults:
-  - common/train
-  - vision: dinov2
+  - common/semantic_point
   - _self_
   - eval: dexjoco
 
@@ -10,33 +9,8 @@ initialization:
   _target_: dexmani_policy.training.pretrain.hand_codec.temporal_vae.initialize_latent_flow
   action_vae: ???  # 第一阶段时序 VAE 的 checkpoint。
 
-dataset:
-  sensor_modalities: ["${policy.encoder.state_key}", point_cloud, rgb, camera_intrinsic, camera_extrinsic]
-
-normalization:
-  rgb: identity
-  point_cloud: identity
-  camera_intrinsic: identity
-  camera_extrinsic: identity
-
 policy:
   _target_: dexmani_policy.policies.cola_flow.CoLAFlowPolicy
-  encoder:
-    pc_dim: 3
-    patch:
-      num_points: 1024
-      fps_random_start: true
-      channels: 192
-      local_hidden_dim: 32
-      num_patches: 128
-      group_size: 32
-      geometry_scale: 0.10
-    spatial:
-      depth: 2
-      num_heads: 8
-      mlp_ratio: 2.0
-      rope_scale: 0.05
-      rope_base: 100.0
 
   backbone:
     n_layers: 6

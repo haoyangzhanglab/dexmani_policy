@@ -14,19 +14,38 @@ def resize_affine_xy(input_hw, output_hw):
 
 def preprocess_rgb(
     obs: dict[str, torch.Tensor], *,
-    resize_hw: Sequence[int] | None = None, crop_hw: Sequence[int] | None = None,
+    resize_hw: Sequence[int] | None = None, resize_with_pad: bool = False,
+    crop_hw: Sequence[int] | float | None = None,
     seeds: Sequence[int | None] | None = None,
     color_augmentation: Callable[[torch.Tensor], torch.Tensor] | None = None,
 ) -> None:
     """Resize BTHWC together. Training passes one augmentation seed per window."""
+    if resize_with_pad and "camera_intrinsic" in obs:
+        raise ValueError("Calibrated RGB requires rgb_resize_with_pad=false to preserve the camera frustum")
+
     rgb = obs["rgb"].movedim(-1, 2)
     batch, steps = rgb.shape[:2]
     input_hw = rgb.shape[-2:]
-    if resize_hw is not None and tuple(resize_hw) != input_hw:
-        rgb = F.interpolate(
-            rgb.flatten(0, 1), size=tuple(resize_hw), mode="bilinear", align_corners=False, antialias=True,
-        ).unflatten(0, (batch, steps))
+    if resize_hw is not None:
+        height, width = resize_hw
+        scaled_h, scaled_w = height, width
+        if resize_with_pad:
+            scale = min(height / input_hw[0], width / input_hw[1])
+            scaled_h, scaled_w = round(input_hw[0] * scale), round(input_hw[1] * scale)
+        if (scaled_h, scaled_w) != input_hw:
+            rgb = F.interpolate(
+                rgb.flatten(0, 1), size=(scaled_h, scaled_w), mode="bilinear", align_corners=False, antialias=True,
+            ).unflatten(0, (batch, steps))
+        dh, dw = height - scaled_h, width - scaled_w
+        if dh or dw:
+            pad_top, pad_left = dh // 2, dw // 2
+            rgb = F.pad(rgb, (pad_left, dw - pad_left, pad_top, dh - pad_top))
     height, width = rgb.shape[-2:]
+    # Ratios augment training only. Fixed pixel crops also center-crop at inference.
+    if isinstance(crop_hw, (int, float)):
+        if not 0 < crop_hw <= 1:
+            raise ValueError("RGB crop ratio must be in (0, 1]")
+        crop_hw = (int(height * crop_hw), int(width * crop_hw)) if seeds is not None else None
     if crop_hw is not None:
         crop_h, crop_w = crop_hw
         if not (0 < crop_h <= height and 0 < crop_w <= width):

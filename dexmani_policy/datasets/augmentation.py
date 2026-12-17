@@ -10,7 +10,7 @@ from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS
 BT601_LUMA = (0.299, 0.587, 0.114)
 
 
-def jitter_point_colors(points, rng, *, brightness=0.125, contrast=0.5, saturation=0.5):
+def jitter_point_colors(points, rng, *, brightness, contrast, saturation):
     """Apply one set of color factors across the observation window."""
     rgb = points[..., -3:].copy()
     if brightness:
@@ -56,9 +56,7 @@ def jitter_xyz(points, rng, *, noise_std, clip_range=None):
         add_noise(points[..., :3], rng, noise_std=noise_std, clip_range=clip_range)
 
 
-def build_rgb_augmentation(
-    brightness=0.6, contrast=0.3, saturation=0.3, hue=0.08, grayscale_prob=0.2, prob=1.0,
-) -> torch.nn.Module | None:
+def build_rgb_augmentation(brightness, contrast, saturation, hue, grayscale_prob, prob) -> torch.nn.Module | None:
     """Build the window-shared torchvision transform for uint8 TCHW images."""
     jitter = any((brightness, contrast, saturation, hue))
     if not prob or not (jitter or grayscale_prob):
@@ -66,12 +64,12 @@ def build_rgb_augmentation(
 
     from torchvision.transforms import v2
 
-    operations = []
+    operations: list[torch.nn.Module] = [v2.ToDtype(torch.float32, scale=True)]
     if jitter:
         operations.append(v2.ColorJitter(brightness=brightness, contrast=contrast, saturation=saturation, hue=hue))
     if grayscale_prob:
         operations.append(v2.RandomGrayscale(p=grayscale_prob))
-    operations = [v2.ToDtype(torch.float32, scale=True), *operations, v2.ToDtype(torch.uint8, scale=True)]
+    operations.append(v2.ToDtype(torch.uint8, scale=True))
     return v2.Compose(operations) if prob == 1 else v2.RandomApply(operations, p=prob)
 
 

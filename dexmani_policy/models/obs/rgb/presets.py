@@ -11,7 +11,7 @@ RESNET18 = {
     "model_name": "resnet18",
     "tune_mode": "full",
     "norm_mode": "group_norm",
-    "image_size": [76, 76],
+    "image_size": [224, 224],
     "spatial_softmax_keypoints": None,
 }
 DINO = {**IMAGE_NORMALIZATION, "tune_mode": "freeze", "image_size": [224, 224]}
@@ -21,7 +21,11 @@ DINOV3 = {**DINO, "name": "dinov3", "architecture": {"model_name": "vit_small_pa
 VISION_PRESETS = {
     "resnet18": {
         "initialization": {"rgb": None},
-        "dataset": {"rgb_preprocess_size": [84, 84], "rgb_random_crop_size": "${..policy.encoder.rgb.image_size}"},
+        "dataset": {
+            "rgb_preprocess_size": "${..policy.encoder.rgb.image_size}",
+            "rgb_resize_with_pad": True,
+            "rgb_random_crop_size": 0.95,
+        },
         "policy": {"encoder": {"rgb": RESNET18}},
     },
     "dinov2": {

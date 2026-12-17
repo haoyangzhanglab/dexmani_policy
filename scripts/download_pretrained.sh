@@ -2,12 +2,12 @@
 set -eu
 
 usage() {
-    echo "Usage: ${0##*/} [dinov2|dinov3] (default: dinov2)"
+    echo "Usage: ${0##*/} [dinov3|dinov2] (default: dinov3)"
     exit "$1"
 }
 
 (( $# <= 1 )) || usage 2 >&2
-vision=${1-dinov2}
+vision=${1-dinov3}
 files=(config.json model.safetensors)
 case "$vision" in
     dinov2) repo=facebook/dinov2-small ;;

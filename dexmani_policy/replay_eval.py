@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from dexmani_policy.evaluation.frame_export import EXPORT_MODALITIES
+from dexmani_policy.evaluation.frames import EXPORT_MODALITIES
 from dexmani_policy.evaluation.replay import replay_episode
 
 

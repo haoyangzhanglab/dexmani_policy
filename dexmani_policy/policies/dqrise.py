@@ -7,7 +7,7 @@ from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS
 from dexmani_policy.models.action.backbones.ditx import DiTX
 from dexmani_policy.models.action.denoising.flow import RectifiedFlow
 from dexmani_policy.models.action.hand_codec.codebook import HandStateCodebook
-from dexmani_policy.models.obs.fusion.rgb_point import RGBPointObsEncoder
+from dexmani_policy.models.obs.fusion.semantic_point import SemanticPointObsEncoder
 from dexmani_policy.policies.base import DenoisingPolicy
 
 
@@ -22,7 +22,7 @@ class DQRISEPolicy(DenoisingPolicy):
     ) -> None:
         super().__init__(horizon, n_obs_steps, center_rotvec=center_rotvec)
         self.arm_dim, self.hand_dim = arm_hand_dims(action_dim)
-        self.obs_encoder = RGBPointObsEncoder(n_obs_steps=n_obs_steps, **encoder)
+        self.obs_encoder = SemanticPointObsEncoder(n_obs_steps=n_obs_steps, **encoder)
         action_backbone = DiTX(
             horizon=horizon, action_dim=self.arm_dim + 1, arm_dim=self.arm_dim, n_obs_steps=n_obs_steps,
             obs_token_dim=self.obs_encoder.out_dim, **backbone,

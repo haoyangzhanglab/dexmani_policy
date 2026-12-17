@@ -13,12 +13,12 @@ dataset:
       noise: {noise_std: 0.0002, prob: 1.0}
   rgb_color_aug:
     _target_: dexmani_policy.datasets.augmentation.build_rgb_augmentation
-    brightness: 0.3
-    contrast: 0.2
-    saturation: 0.2
-    hue: 0.05
-    grayscale_prob: 0.1
-    prob: 0.25
+    brightness: 0.15
+    contrast: 0.1
+    saturation: 0.1
+    hue: 0.02
+    grayscale_prob: 0.0
+    prob: 0.1
 
 normalization:
   rgb: identity
