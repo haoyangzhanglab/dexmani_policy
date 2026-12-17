@@ -4,7 +4,7 @@ from dexmani_policy.common.actions import arm_hand_dims
 from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS
 from dexmani_policy.models.action.backbones.ditx import DiTX
 from dexmani_policy.models.action.denoising.flow import RectifiedFlow
-from dexmani_policy.models.obs.fusion.rgb_point import RGBPointObsEncoder
+from dexmani_policy.models.obs.fusion.semantic_point import SemanticPointObsEncoder
 from dexmani_policy.policies.base import DenoisingPolicy
 
 
@@ -28,7 +28,7 @@ class FlowMatchPolicy(DenoisingPolicy):
         if encoder["state_key"] == "joint_state" and action_dim != 19:
             raise ValueError("Joint-state FlowMatch requires the 7+12 joint action layout")
 
-        self.obs_encoder = RGBPointObsEncoder(n_obs_steps=n_obs_steps, **encoder)
+        self.obs_encoder = SemanticPointObsEncoder(n_obs_steps=n_obs_steps, **encoder)
         action_backbone = DiTX(
             horizon=horizon, action_dim=action_dim, n_obs_steps=n_obs_steps,
             arm_dim=arm_hand_dims(action_dim)[0] if backbone["factorized"] else None,

@@ -51,7 +51,7 @@ flowchart LR
 
 ### RGB 与点云融合
 
-以下六个配方都用[融合编码器](dexmani_policy/models/obs/fusion/rgb_point.py)将局部点云与图像特征对齐，再加入本体状态。研究动作表示时，可先用 `flowmatch` 建立连续动作基线。
+以下六个配方都用[融合编码器](dexmani_policy/models/obs/fusion/semantic_point.py)将局部点云与图像特征对齐，再加入本体状态。研究动作表示时，可先用 `flowmatch` 建立连续动作基线。
 
 | 配方 | 支持环境 | 动作表示与生成 |
 | --- | --- | --- |

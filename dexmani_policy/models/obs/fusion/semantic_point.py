@@ -1,4 +1,4 @@
-"""RGB-aligned scene encoding and late joint-state conditioning."""
+"""Spatially aligned semantic point encoding and late joint-state conditioning."""
 
 import torch
 import torch.nn.functional as F
@@ -10,7 +10,7 @@ from dexmani_policy.models.obs.pointcloud.transformer import PointPatchTokenizer
 from dexmani_policy.models.obs.rgb.base import build_rgb_encoder
 
 
-class RGBPointFusion(nn.Module):
+class SemanticPointFusion(nn.Module):
     def __init__(self, image_channels: int, geometry_channels: int):
         super().__init__()
         self.out_dim = geometry_channels
@@ -35,8 +35,8 @@ class RGBPointFusion(nn.Module):
         return self.fusion_projection(torch.cat((geometry, semantic.to(geometry.dtype)), dim=-1))
 
 
-class RGBPointObsEncoder(nn.Module):
-    """Return RGB-aligned point tokens and one robot state token per observation frame."""
+class SemanticPointObsEncoder(nn.Module):
+    """Return semantic point tokens and one robot state token per observation frame."""
 
     state_encoder_class: type[nn.Module] = StateEncoder
 
@@ -49,7 +49,7 @@ class RGBPointObsEncoder(nn.Module):
         self.state_key = state_key
 
         if rgb["name"] == "resnet":
-            raise ValueError("RGB-point fusion needs image patches. Use vision=dinov2 or vision=dinov3.")
+            raise ValueError("Semantic point fusion needs image patches. Use vision=dinov2 or vision=dinov3.")
         self.patch_encoder = PointPatchTokenizer(input_channels=pc_dim, **patch)
         self.rgb_encoder = build_rgb_encoder(**rgb)
         height, width = self.rgb_encoder.image_size
@@ -57,7 +57,7 @@ class RGBPointObsEncoder(nn.Module):
         if height % patch_size or width % patch_size:
             raise ValueError("RGB input height and width must be divisible by the encoder patch_size")
         self.patch_grid = (height // patch_size, width // patch_size)
-        self.rgb_fusion = RGBPointFusion(self.rgb_encoder.out_dim, self.patch_encoder.out_dim)
+        self.rgb_fusion = SemanticPointFusion(self.rgb_encoder.out_dim, self.patch_encoder.out_dim)
         self.spatial_encoder = SpatialTransformer(channels=self.rgb_fusion.out_dim, **spatial)
         self.out_dim = self.spatial_encoder.out_dim
         self.joint_encoder = self.state_encoder_class(state_dim, self.out_dim)
@@ -71,7 +71,7 @@ class RGBPointObsEncoder(nn.Module):
         input_hw = obs["rgb"].shape[-2:]
         image_hw = self.rgb_encoder.image_size
         if input_hw != image_hw and self.rgb_encoder.interpolation not in ("bilinear", "bicubic"):
-            raise ValueError("RGB-point alignment requires half-pixel resizing")
+            raise ValueError("Semantic point alignment requires half-pixel resizing")
         grid_xy, valid = project_points_to_grid(
             centers,
             obs["camera_intrinsic"].unflatten(-1, (3, 3)),

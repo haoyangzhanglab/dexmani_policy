@@ -41,7 +41,7 @@
 两个示例的 `point_cloud` 每帧均为 `[1024, 6]`，前三列为 XYZ，后三列为取值在 `[0, 1]` 的 RGB。融合多种观测时，还需核对坐标系和字段顺序。
 
 - [Hand Query](../dexmani_policy/models/obs/fusion/hand_query.py) 使用基座坐标系下的点云、腕部位姿 `eef_pose`（位置和 6D 旋转）与指尖位置。指尖位置和[触觉力](https://github.com/haoyangzhanglab/dexmani_sim/blob/main/dexmani_sim/sensors/tactile.py)均为 `[5, 3]`，按拇指到小指排列。触觉力在各指尖的局部坐标系下表示，来自上一控制周期，模拟器已做归一化。
-- [RGB 与点云融合](../dexmani_policy/models/obs/fusion/rgb_point.py)需要同一时刻的 `uint8 [H, W, 3]` 图像、点云和相机标定。内参是原图的 3×3 矩阵，外参是从点云坐标系到 OpenCV 相机坐标系的 3×4 矩阵，按行展开后分别为 9 维和 12 维。
+- [RGB 与点云融合](../dexmani_policy/models/obs/fusion/semantic_point.py)需要同一时刻的 `uint8 [H, W, 3]` 图像、点云和相机标定。内参是原图的 3×3 矩阵，外参是从点云坐标系到 OpenCV 相机坐标系的 3×4 矩阵，按行展开后分别为 9 维和 12 维。
 
 ## 观测与动作的时间对齐
 

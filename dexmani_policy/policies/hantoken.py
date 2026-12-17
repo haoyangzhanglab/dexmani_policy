@@ -8,7 +8,7 @@ from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS
 from dexmani_policy.common.rotation import quaternion_to_rotvec
 from dexmani_policy.models.action.backbones.hantoken import HanTokenBackbone
 from dexmani_policy.models.layers import StateEncoder
-from dexmani_policy.models.obs.fusion.rgb_point import RGBPointObsEncoder
+from dexmani_policy.models.obs.fusion.semantic_point import SemanticPointObsEncoder
 from dexmani_policy.policies.base import BasePolicy
 
 
@@ -22,7 +22,7 @@ class ArmHandStateEncoder(nn.Module):
         return self.arm(state[..., :7]) + self.hand(state[..., 7:])
 
 
-class HanTokenObsEncoder(RGBPointObsEncoder):
+class HanTokenObsEncoder(SemanticPointObsEncoder):
     state_encoder_class = ArmHandStateEncoder
 
     def __init__(self, n_obs_steps: int, hidden_dim: int, **encoder) -> None:
