@@ -11,7 +11,7 @@ from dexmani_policy.datasets.loader import WindowDataLoader
 from dexmani_policy.models.obs.intermediate.cordvip import CordViPPretrainModel
 from dexmani_policy.training.initialization import bind_pretraining, initialize_policy, normalizer_states
 from dexmani_policy.training.setup import prepare_training
-from dexmani_policy.training.trainer import Trainer
+from dexmani_policy.training.trainer import Trainer, training_precision
 
 
 def export_encoder(checkpoint: dict, output_path: str | Path) -> None:
@@ -43,26 +43,27 @@ def train_cordvip(cfg, *, checkpoint=None):
     loader = prepare_training(cfg, dataset, resume=checkpoint is not None)
     training = cfg["training"]
 
-    model = CordViPPretrainModel(
-        dataset.shape_meta, cfg["normalization"], n_obs_steps=dataset.n_obs_steps, **cfg["model"],
-    )
-    if checkpoint is None:
-        dataset.fit_normalizer(model.normalizer)
-    else:
-        model.load_state_dict(checkpoint["model_state"], assign=True)
-        model.normalizer.validate()
-    model.to(device=training["device"], dtype=torch.float32)
-
-    names, parameters = zip(*model.named_parameters())
-    optimizer = torch.optim.AdamW([{"params": parameters, "param_names": list(names)}], **cfg["optimizer"])
-
-    val_loader = None
-    validation = dataset.get_validation_dataset()
-    if validation is not None:
-        val_loader = WindowDataLoader(
-            validation, seed=training["seed"], batch_size=cfg["dataloader"]["batch_size"], shuffle=False,
+    with training_precision(training):
+        model = CordViPPretrainModel(
+            dataset.shape_meta, cfg["normalization"], n_obs_steps=dataset.n_obs_steps, **cfg["model"],
         )
-    CordViPTrainer(cfg, model, optimizer, checkpoint=checkpoint).train(loader, val_loader=val_loader)
+        if checkpoint is None:
+            dataset.fit_normalizer(model.normalizer)
+        else:
+            model.load_state_dict(checkpoint["model_state"], assign=True)
+            model.normalizer.validate()
+        model.to(device=training["device"], dtype=torch.float32)
+
+        names, parameters = zip(*model.named_parameters())
+        optimizer = torch.optim.AdamW([{"params": parameters, "param_names": list(names)}], **cfg["optimizer"])
+
+        val_loader = None
+        validation = dataset.get_validation_dataset()
+        if validation is not None:
+            val_loader = WindowDataLoader(
+                validation, seed=training["seed"], batch_size=cfg["dataloader"]["batch_size"], shuffle=False,
+            )
+        CordViPTrainer(cfg, model, optimizer, checkpoint=checkpoint).train(loader, val_loader=val_loader)
 
 
 def initialize_cordvip(cfg, dataset):

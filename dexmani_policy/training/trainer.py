@@ -12,6 +12,16 @@ from dexmani_policy.training.optimization import EMA, build_lr_scheduler, optimi
 from dexmani_policy.training.run import accumulate_metrics, mean_metrics, training_run
 
 
+def training_precision(training):
+    """Apply the same cuDNN and matmul settings during initialization and training."""
+    cudnn = torch.backends.cudnn
+    return torch_precision(
+        enabled=cudnn.enabled, benchmark=training.get("cudnn_benchmark", True),
+        benchmark_limit=cudnn.benchmark_limit, deterministic=training.get("cudnn_deterministic", False),
+        allow_tf32=cudnn.allow_tf32,
+    )
+
+
 class Trainer:
     """Train over shuffled windows, resuming at optimizer update boundaries."""
 
@@ -63,7 +73,7 @@ class Trainer:
 
     def save(self):
         path = self.output_dir / "checkpoints" / f"step_{self.global_step:08d}.pt"
-        save_checkpoint(path, self.checkpoint(), update_latest=True)
+        save_checkpoint(path, self.checkpoint(), alias="latest.pt")
         print(f"Saved {path}")
 
     def batch_loss(self, batch):
@@ -130,12 +140,7 @@ class Trainer:
 
         compiled = training.get("use_compile", False)
         mark_cudagraph_step = compiled and loader.accumulation > 1
-        cudnn = torch.backends.cudnn
         with (
-            torch_precision(
-                enabled=cudnn.enabled, benchmark=training.get("cudnn_benchmark", True),
-                benchmark_limit=cudnn.benchmark_limit, deterministic=False, allow_tf32=cudnn.allow_tf32,
-            ),
             training_run(self.config, resume_step=initial) as (log, stop_requested),
             tqdm(initial=initial, total=total_steps, desc="Steps", mininterval=5.0, miniters=1) as pbar,
         ):

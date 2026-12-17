@@ -56,6 +56,8 @@ class EpisodeWindowDataset(Dataset):
         self.lengths = store.episode_lengths[mask]
         self.packed_starts = self.lengths.cumsum() - self.lengths
         counts = np.maximum(self.lengths - self.min_frames + 1, 0)
+        if not counts.any():
+            raise ValueError(f"No usable windows. At least one selected episode must have {self.min_frames} frames")
         self.window_offsets = np.r_[0, counts.cumsum()]
         self.cache = {}
 

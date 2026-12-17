@@ -35,15 +35,19 @@ class EpisodeRunner:
         self.physics_kwargs: dict[str, bool] = {}
 
     def rollout(self, env, initial_observation, episode_seed: int, actions: list[np.ndarray] | None):
-        n_obs_steps = self.policy.info.n_obs_steps
+        policy_info = self.policy.info
+        n_obs_steps = policy_info.n_obs_steps
         # Pad once at reset. Environments may overwrite their arrays on the next step.
         history = {
             name: np.repeat(initial_observation[name][None], n_obs_steps, axis=0)
-            for name in self.policy.info.observation_fields
+            for name in policy_info.observation_fields
         }
         self.policy.reset_episode(seed=episode_seed)
 
         task_done_step = None
+        sim = self.simulator == "dexmani_sim"
+        track_ik = sim and policy_info.action_mode == "eef"
+        ik_failures = 0
         remaining = None
         while True:
             plan = self.policy.predict(history)
@@ -69,12 +73,23 @@ class EpisodeRunner:
                                 raise ValueError(f"{name} changed shape from {frames.shape[1:]} to {frame.shape}")
                             np.copyto(frames[index - self.action_steps], frame, casting="no")
                 if actions is not None:
-                    actions.append(info["executed_joint_action"] if self.simulator == "dexmani_sim" else action.copy())
+                    actions.append(info["executed_joint_action"] if sim else action.copy())
+                if track_ik:
+                    # A failed solve holds the previous joint target, including on physics-only steps.
+                    ik_failures += int(info["ik_failed"])
                 if info["success_condition"] and task_done_step is None:
                     task_done_step = env.action_cnt
 
                 if done or truncated:
-                    return task_done_step, info, bool(done), bool(truncated)
+                    result = {
+                        "steps": task_done_step, "total_steps": env.action_cnt, "success": bool(info["success"]),
+                        "terminated": bool(done), "truncated": bool(truncated),
+                    }
+                    if sim:
+                        result["failed"] = bool(info["failed"])
+                    if track_ik:
+                        result["ik_failures"] = ik_failures
+                    return result
 
     def episodes(self, eval_seed, episode_seeds, /, *, video, save_replay):
         """Yield each seed, its environment, initial observation and optional replay state."""
@@ -86,13 +101,10 @@ class EpisodeRunner:
         with closing(self.episodes(eval_seed, episode_seeds, video=video, save_replay=save_replay)) as episodes:
             for index, (episode_seed, env, observation, state) in enumerate(episodes):
                 actions: list[np.ndarray] | None = [] if save_replay else None
-                steps, info, terminated, truncated = self.rollout(env, observation, episode_seed, actions)
                 result = {
-                    "episode_index": index, "episode_seed": episode_seed, "steps": steps, "total_steps": env.action_cnt,
-                    "success": bool(info["success"]), "terminated": terminated, "truncated": truncated,
+                    "episode_index": index, "episode_seed": episode_seed,
+                    **self.rollout(env, observation, episode_seed, actions),
                 }
-                if self.simulator == "dexmani_sim":
-                    result["failed"] = bool(info["failed"])
                 if video:
                     path = Path("videos") / f"seed_{eval_seed}" / f"episode_{index}.mp4"
                     fps = 1 / env.dt if self.simulator == "dexmani_sim" else env.metadata["render_fps"]

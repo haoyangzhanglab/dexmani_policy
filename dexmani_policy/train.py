@@ -7,7 +7,7 @@ from hydra.core.config_store import ConfigStore
 from hydra.utils import get_method
 from omegaconf import OmegaConf
 
-from dexmani_policy.configs.vision import VISION_PRESETS
+from dexmani_policy.models.obs.rgb.presets import VISION_PRESETS
 from dexmani_policy.training.setup import build_dataset
 
 __all__ = ["build_dataset", "load_config", "main"]

@@ -31,8 +31,10 @@ class DemonstrationDataset(EpisodeWindowDataset):
         action_space = "eef_rotvec" if action_key == "action_rotvec" else "joint"
         if store.attrs["action_space"] != action_space:
             raise ValueError(f"Dataset action_space must be {action_space} for {action_key}")
-        if action_key == "action_rotvec" and store.attrs["observation_timing"] != "before_action":
-            raise ValueError("DexJoCo requires observations recorded before the corresponding action")
+        # DexManiSim omits this attribute. DexJoCo records it explicitly.
+        timing = store.attrs.get("observation_timing", "before_action" if action_space == "joint" else None)
+        if timing != "before_action":
+            raise ValueError(f"Expected observations before the corresponding action, got observation_timing={timing!r}")
 
         self.augmentations = build_augmentations(augmentation_cfg or {}, store.frame_shapes)
         self.has_random_augmentation = bool(self.augmentations) or (
@@ -47,11 +49,8 @@ class DemonstrationDataset(EpisodeWindowDataset):
         actions = torch.from_numpy(batch.pop(self.action_key))
         seeds = None
         if self.has_random_augmentation:
-            if epoch_key is None:
-                seeds = [None] * len(indices)
-            else:
-                # Per-window randomness is independent of worker assignment and batch size.
-                seeds = (indices.astype(np.uint64) ^ epoch_key).tolist()
+            # Worker assignment and batch size must not affect a window's augmentation.
+            seeds = [None] * len(indices) if epoch_key is None else (indices.astype(np.uint64) ^ epoch_key).tolist()
             if self.augmentations:
                 augment_windows(batch, self.augmentations, seeds)
         obs = observation_tensors(batch, seeds=seeds, **self.rgb_options)

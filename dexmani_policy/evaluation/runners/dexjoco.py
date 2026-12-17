@@ -36,8 +36,6 @@ class DexJoCoRunner(EpisodeRunner):
         if info.action_mode != "eef_rotvec":
             raise ValueError("DexJoCo requires action_rotvec")
         if blend_actions:
-            if info.control_action_dim not in (22, 44):
-                raise ValueError("DexJoCo action blending requires 22 or 44 physical action dimensions")
             if info.future_steps - self.action_steps < 2:
                 raise ValueError("--blend-actions requires at least two overlapping actions")
             self.action_blender = blend_action_overlap
@@ -73,6 +71,8 @@ class DexJoCoRunner(EpisodeRunner):
         }
         with closing(DexJoCoEnv(info.task_name, **env_kwargs)) as env:
             validate_control_dt(env.dt, info.control_dt_s)
+            if env.action_space.shape != (info.control_action_dim,):
+                raise ValueError(f"DexJoCo expects action shape {env.action_space.shape}, got ({info.control_action_dim},)")
             processing = dexjoco_observation_processing(env.data_processing, info.observation_fields)
             if processing != info.data_processing:
                 raise ValueError(

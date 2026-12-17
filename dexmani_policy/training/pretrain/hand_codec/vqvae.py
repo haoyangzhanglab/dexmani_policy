@@ -2,14 +2,13 @@
 
 import json
 import logging
-from shutil import copyfile
 
 import torch
 from torch import Tensor
 from torch.utils.data import BatchSampler, DataLoader, RandomSampler
 
 from dexmani_policy.common.actions import arm_hand_dims
-from dexmani_policy.common.io import atomic_path, save_checkpoint
+from dexmani_policy.common.io import save_checkpoint
 from dexmani_policy.common.normalizer import FieldNormalizer, fit_limits
 from dexmani_policy.common.validation import nonnegative_float, positive_int
 from dexmani_policy.datasets.episodes import EpisodeStore
@@ -119,7 +118,7 @@ def train_vqvae(config):
         "training_data": config["training_data"],
     }
     last_path = checkpoint_dir / "last.pt"
-    best_path = checkpoint_dir / "best_export.pt"
+    source = checkpoint_dir / "best_export.pt" if selecting else last_path
     best_mae = float("inf")
     with (output_dir / "metrics.jsonl").open("a", encoding="utf-8", buffering=1) as log:
         for epoch in range(1, num_epochs + 1):
@@ -139,14 +138,12 @@ def train_vqvae(config):
                 continue
             path = last_path if epoch == num_epochs else checkpoint_dir / f"epoch_{epoch:04d}.pt"
             checkpoint.update(epoch=epoch, model_state=vqvae.state_dict())
-            save_checkpoint(path, checkpoint)
-            if selecting and metrics["val_mae_rad"] < best_mae:
+            best = selecting and metrics["val_mae_rad"] < best_mae
+            save_checkpoint(path, checkpoint, alias=source.name if best else None)
+            if best:
                 best_mae = metrics["val_mae_rad"]
-                with atomic_path(best_path) as temporary:
-                    copyfile(path, temporary)
                 logger.info("best XHand table: epoch %d, validation MAE %.5f rad", epoch, best_mae)
 
     codebook_path = output_dir / "codebook.npz"
-    source = best_path if selecting else last_path
     export_codebook(source, codebook_path)
     print(f"Saved {codebook_path} from {source.name}")

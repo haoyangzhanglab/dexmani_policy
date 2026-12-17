@@ -10,14 +10,18 @@ class DexManiSimRunner(EpisodeRunner):
     supported_action_keys = ("action", "action_ee")
 
     def __init__(self, policy, *, blend_actions=False, **kwargs):
-        from dexmani_sim import DATA_DIR
-
         super().__init__(policy, **kwargs)
         if blend_actions:
             raise ValueError("--blend-actions requires DexJoCo")
-        control_mode = {"joint": "joint", "eef": "ee"}[policy.info.action_mode]
+        info = policy.info
+        control_mode, width = {"joint": ("joint", 19), "eef": ("ee", 21)}[info.action_mode]
+        if info.control_action_dim != width:
+            raise ValueError(f"DexManiSim {control_mode} expects {width} actions, got {info.control_action_dim}")
+
+        from dexmani_sim import DATA_DIR
+
         self.env_kwargs = {"render_mode": "rgb_array", **self.env_kwargs, "control_mode": control_mode}
-        pool = DATA_DIR / "eval_seeds" / f"{policy.info.task_name}.txt"
+        pool = DATA_DIR / "eval_seeds" / f"{info.task_name}.txt"
         self.episode_pool = sorted(map(int, pool.read_text().split()))
         validate_seeds(self.episode_pool, "Episode seed pool")
 
@@ -29,11 +33,22 @@ class DexManiSimRunner(EpisodeRunner):
         count = len(eval_seeds) * episodes_per_seed
         if count > len(self.episode_pool):
             raise ValueError(f"Requested {count} distinct scenes from a pool of {len(self.episode_pool)}")
+        cfg = self.policy.config
+        training = {episode[0] for episode in cfg["training_windows"]["episodes"]}
+        validation = {episode[0] for episode in cfg.get("validation_episodes", ())}
+        prior = cfg.get("pretraining")
+        if prior and prior["task_name"] == cfg["task_name"] and prior["extra_demos"]:
+            training.update(prior["extra_episode_ids"])
         pool = self.episode_pool.copy()
         groups = {}
         for seed in eval_seeds:
             random.Random(seed).shuffle(pool)
             groups[seed] = pool[:episodes_per_seed]
+            # Filtering the pool per policy would silently break paired comparisons.
+            if overlap := training.intersection(groups[seed]):
+                raise ValueError(f"DexManiSim evaluation includes training scenes: {sorted(overlap)}")
+            if overlap := validation.intersection(groups[seed]):
+                raise ValueError(f"DexManiSim evaluation includes validation scenes: {sorted(overlap)}")
             del pool[:episodes_per_seed]
         return groups
 

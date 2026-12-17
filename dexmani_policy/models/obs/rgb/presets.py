@@ -1,4 +1,4 @@
-"""RGB presets used by Hydra and the weight downloader."""
+"""RGB presets shared by Hydra and the weight downloader."""
 
 IMAGE_NORMALIZATION = {
     "image_mean": [0.485, 0.456, 0.406],

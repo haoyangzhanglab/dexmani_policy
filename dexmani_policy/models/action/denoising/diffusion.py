@@ -5,7 +5,7 @@ import torch.nn.functional as F
 from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
 from torch import nn
 
-from .base import ActionDenoiser, training_noise
+from .base import ActionDenoiser
 from .rtc import RTCGuidance
 
 
@@ -68,20 +68,10 @@ class DiffusionDecoder(ActionDenoiser):
             return x_t, actions
         return x_t, (alpha * noise - sigma * actions).to(actions.dtype)
 
-    def forward(
-        self, cond: torch.Tensor, actions: torch.Tensor, *, noise=None, timestep=None,
-    ) -> tuple[torch.Tensor, dict]:
+    def forward(self, cond: torch.Tensor, actions: torch.Tensor) -> tuple[torch.Tensor, dict]:
         actions = self.repeat_actions(cond, actions)
-        noise = training_noise(actions, noise)
-        if timestep is None:
-            timestep = torch.randint(len(self.noise_levels), (len(actions),), device=actions.device)
-        elif (
-            timestep.shape != (len(actions),) or timestep.dtype not in (torch.int32, torch.int64)
-            or not ((0 <= timestep) & (timestep < len(self.noise_levels))).all()
-        ):
-            raise ValueError("Expected one valid diffusion step index per training trajectory")
-        else:
-            timestep = timestep.to(actions.device)
+        noise = torch.randn_like(actions)
+        timestep = torch.randint(len(self.noise_levels), (len(actions),), device=actions.device)
         x_t, target = self.training_pair(actions, noise, timestep)
         model_output = self.model(x=x_t, timestep=timestep, context=cond)
         return F.mse_loss(model_output.float(), target.float()), {}

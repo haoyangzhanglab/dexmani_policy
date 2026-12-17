@@ -80,20 +80,21 @@ def train_policy(cfg, *, checkpoint=None):
     """Train a policy or a temporal VAE on aligned demonstration windows."""
     from dexmani_policy.models.build import build_policy
     from dexmani_policy.training.optimization import build_optimizer
-    from dexmani_policy.training.trainer import Trainer
+    from dexmani_policy.training.trainer import Trainer, training_precision
 
     dataset = build_dataset(cfg)
     loader = prepare_training(cfg, dataset, resume=checkpoint is not None)
 
     training = cfg["training"]
-    if checkpoint is None:
-        initialize = get_method(cfg["initialization"]["_target_"])
-        policy = initialize(cfg, dataset)
-    else:
-        policy = build_policy(cfg, state_dict=checkpoint["model_state"]).to(training["device"])
+    with training_precision(training):
+        if checkpoint is None:
+            initialize = get_method(cfg["initialization"]["_target_"])
+            policy = initialize(cfg, dataset)
+        else:
+            policy = build_policy(cfg, state_dict=checkpoint["model_state"]).to(training["device"])
 
-    if policy.requires_ema_for_loss and not training["use_ema"]:
-        raise ValueError(f"{type(policy).__name__} requires training.use_ema=true")
-    policy.train()
-    optimizer = build_optimizer(policy, **cfg["optimizer"])
-    Trainer(cfg, policy, optimizer, checkpoint=checkpoint).train(loader)
+        if policy.requires_ema_for_loss and not training["use_ema"]:
+            raise ValueError(f"{type(policy).__name__} requires training.use_ema=true")
+        policy.train()
+        optimizer = build_optimizer(policy, **cfg["optimizer"])
+        Trainer(cfg, policy, optimizer, checkpoint=checkpoint).train(loader)

@@ -34,6 +34,9 @@ def bind_pretraining(cfg, dataset, method, task_name, fit_ids, state, *, selecti
         "method": method, "task_name": task_name, "fit_demos": len(fit), "selection_demos": len(selection),
         "extra_demos": len(extra), "artifact": digest.hexdigest(),
     }
+    if extra and task_name == cfg["task_name"]:
+        # The simulator must also exclude scenes used only to fit or select the prior.
+        cfg["pretraining"]["extra_episode_ids"] = sorted(extra)
 
 
 def initialize_policy(cfg, dataset, *, inherited=None):

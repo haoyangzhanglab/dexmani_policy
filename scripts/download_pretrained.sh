@@ -21,7 +21,7 @@ CDPATH= cd -- "$(dirname -- "$0")/.."
 directory=$(python -c '
 import sys
 from pathlib import Path
-from dexmani_policy.configs.vision import VISION_PRESETS
+from dexmani_policy.models.obs.rgb.presets import VISION_PRESETS
 print(Path(VISION_PRESETS[sys.argv[1]]["initialization"]["rgb"]).resolve())
 ' "$vision")
 

@@ -6,7 +6,7 @@ from torch.nn import functional as F
 
 from dexmani_policy.common.validation import positive_float
 
-from .base import ActionDenoiser, training_noise
+from .base import ActionDenoiser
 from .rtc import RTCGuidance
 
 
@@ -94,17 +94,10 @@ class RectifiedFlow(FlowDecoder):
         self.inference_init = inference_init
         self.loss_fn = loss_fn
 
-    def forward(
-        self, cond: torch.Tensor, actions: torch.Tensor, *, noise=None, timestep=None,
-    ) -> tuple[torch.Tensor, dict]:
+    def forward(self, cond: torch.Tensor, actions: torch.Tensor) -> tuple[torch.Tensor, dict]:
         actions = self.repeat_actions(cond, actions)
-        noise = training_noise(actions, noise)
-        if timestep is None:
-            timestep = sample_timesteps(actions, self.time_sample_mode, time_shift_alpha=self.time_shift_alpha)
-        elif timestep.shape != (len(actions),) or not ((0 <= timestep) & (timestep <= 1)).all():
-            raise ValueError("Expected one flow time in [0, 1] per training trajectory")
-        else:
-            timestep = timestep.to(device=actions.device, dtype=torch.float32)
+        noise = torch.randn_like(actions)
+        timestep = sample_timesteps(actions, self.time_sample_mode, time_shift_alpha=self.time_shift_alpha)
         x_t, v_target = flow_matching_pair(actions, noise, timestep)
         v_pred = self.model(x=x_t, timestep=timestep, context=cond)
         return self.loss_fn(v_pred.float(), v_target.float()), {}

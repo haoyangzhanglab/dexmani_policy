@@ -89,7 +89,6 @@ class DenoisingPolicy(BasePolicy):
         return self.normalize_actions(actions)
 
     def forward(self, batch: dict, **loss_inputs) -> tuple[torch.Tensor, dict]:
-        """Pass paired noise and times or the consistency teacher to the decoder."""
         cond = self.encode_obs(batch["obs"])
         targets = self.encode_actions(batch["action"])
         return self.action_decoder(cond, targets, **loss_inputs)

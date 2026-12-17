@@ -76,7 +76,7 @@ class RGBPointObsEncoder(nn.Module):
             centers,
             obs["camera_intrinsic"].unflatten(-1, (3, 3)),
             obs["camera_extrinsic"].unflatten(-1, (3, 4)),
-            input_hw, image_hw,
+            input_hw,
         )
         rgb_grid = self.rgb_encoder(obs["rgb"], return_patches=True).unflatten(1, self.patch_grid)
         fused_tokens = self.rgb_fusion(geometry, rgb_grid, grid_xy, valid)

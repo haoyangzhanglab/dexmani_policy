@@ -33,14 +33,14 @@ def module_state(state, name):
     return {key[len(prefix):]: value for key, value in state.items() if key.startswith(prefix)}
 
 
-def save_checkpoint(path: str | Path, checkpoint: dict, *, update_latest: bool = False) -> None:
+def save_checkpoint(path: str | Path, checkpoint: dict, *, alias: str | None = None) -> None:
     import torch
 
     path = Path(path).expanduser()
     with atomic_path(path) as temporary:
         torch.save(checkpoint, temporary)
-    if update_latest:
-        with atomic_path(path.with_name("latest.pt")) as temporary:
+    if alias is not None:
+        with atomic_path(path.with_name(alias)) as temporary:
             temporary.unlink()
             temporary.symlink_to(path.name)
 

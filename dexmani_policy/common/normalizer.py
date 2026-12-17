@@ -52,14 +52,22 @@ class FieldNormalizer(nn.Module):
         if not valid.all():
             raise ValueError(f"Invalid affine parameters for {key}: expected finite values and nonzero scale")
 
-    def normalize(self, value: torch.Tensor, *, channels: slice | None = None) -> torch.Tensor:
+    def affine_params(self, value: torch.Tensor, channels: slice | None = None):
         scale, offset = self.scale, self.offset
         if channels is not None:
             scale, offset = scale[..., channels], offset[..., channels]
+        # A single state or output channel must never broadcast to all joints.
+        if scale.ndim and value.shape[-scale.ndim:] != scale.shape:
+            raise ValueError(f"Expected trailing dimensions {tuple(scale.shape)}, got {tuple(value.shape)}")
+        return scale, offset
+
+    def normalize(self, value: torch.Tensor, *, channels: slice | None = None) -> torch.Tensor:
+        scale, offset = self.affine_params(value, channels)
         return torch.addcmul(offset, value, scale)
 
     def unnormalize(self, value: torch.Tensor) -> torch.Tensor:
-        return (value - self.offset).div_(self.scale)
+        scale, offset = self.affine_params(value)
+        return (value - offset).div_(scale)
 
 
 class LinearNormalizer(nn.ModuleDict):

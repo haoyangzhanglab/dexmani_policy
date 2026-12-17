@@ -95,14 +95,12 @@ def build_augmentations(config, frame_shapes):
             raise ValueError("Augmentation probability must be in [0,1]")
         if not prob:
             continue
-        if field not in frame_shapes:
-            option = "state.noise" if field == "joint_state" else "pc"
-            raise ValueError(f"dataset.augmentation_cfg.{option} requires {field!r}, got {tuple(frame_shapes)}")
+        shape = frame_shapes[field]
         if any(v is not None and not 0 <= v < np.inf for v in kwargs.values()):
             raise ValueError(f"Invalid augmentation strength for {field}: {kwargs}")
         if kwargs.get("max_dropout_ratio", 0) > 1:
             raise ValueError("max_dropout_ratio must be in [0,1]")
-        if transform is jitter_point_colors and frame_shapes[field][-1] < 6:
+        if transform is jitter_point_colors and shape[-1] < 6:
             raise ValueError("Point color augmentation requires XYZRGB channels")
         if transform is jitter_xyz and kwargs["noise_std"] and CALIBRATED_POINT_CLOUD_FIELDS.issubset(frame_shapes):
             raise ValueError("Calibrated RGB/point clouds cannot use independent XYZ coordinate noise")

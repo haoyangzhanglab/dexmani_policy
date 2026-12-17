@@ -69,14 +69,10 @@ def preprocess_rgb(
 @torch.no_grad()
 def project_points_to_grid(
     points: torch.Tensor, intrinsics: torch.Tensor, extrinsics: torch.Tensor,
-    input_hw: Sequence[int], image_hw: Sequence[int],
+    input_hw: Sequence[int],
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Map metric XYZ to grid_sample coordinates and mask points outside the camera frustum."""
-    height, width = image_hw
-    # Keep the same half-pixel transform and FP32 rounding as image preprocessing.
-    resize = resize_affine_xy(input_hw, image_hw)
-    transform_xy = torch.tensor((*resize, (width, height)), dtype=torch.float32)
-    scale, shift, size = transform_xy.to(points.device, non_blocking=True).unbind()
+    height, width = input_hw
     with torch.autocast(device_type=points.device.type, enabled=False):
         points = points.float()
         transform = extrinsics.float()
@@ -94,9 +90,13 @@ def project_points_to_grid(
             & (denominator[..., 0].abs() > 1e-6)
         )
         pixels = homogeneous[..., :2] / torch.where(valid[..., None], denominator, 1)
-        pixels.mul_(scale).add_(shift)
-        valid &= ((pixels >= -0.5) & (pixels < size - 0.5)).all(-1)
-        grid = (pixels + 0.5).div_(size).mul_(2).sub_(1)
+        # With align_corners=False, (u + 0.5) / width is invariant to resizing.
+        # Test the original pixel bounds before rounding the normalized coordinates.
+        u, v = pixels.unbind(-1)
+        valid &= (u >= -0.5) & (u < width - 0.5) & (v >= -0.5) & (v < height - 0.5)
+        grid = pixels.add_(0.5)
+        grid[..., 0].mul_(2 / width)
+        grid[..., 1].mul_(2 / height)
         # A valid pixel just inside the right edge can round to exactly +1.
-        grid.clamp_(-1, 1 - torch.finfo(torch.float32).eps / 2)
+        grid.sub_(1).clamp_(-1, 1 - torch.finfo(torch.float32).eps / 2)
         return torch.where(valid[..., None], grid, 0.0), valid

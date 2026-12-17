@@ -62,8 +62,10 @@ class TemporalVAEPretraining(BasePolicy):
 class CoLAVAEPretraining(TemporalVAEPretraining):
     encoder_class = None
 
-    def kl_loss(self, mu, logvar, _):
-        return 0.5 * (mu.square() + logvar.exp() - 1 - logvar).mean()
+    @staticmethod
+    def kl_loss(mu, logvar, _):
+        logvar = logvar.float()
+        return 0.5 * (logvar.expm1() - logvar + mu.float().square()).mean()
 
 
 class LDPVAEPretraining(TemporalVAEPretraining):

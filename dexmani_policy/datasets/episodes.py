@@ -20,6 +20,8 @@ def source_episode_ids(attrs, meta, count: int) -> Sequence[int | str]:
         if seeds.shape != (count,) or seeds.dtype.kind not in "iu":
             raise ValueError("episode_seeds must contain one integer per episode")
         return seeds.tolist()
+    if attrs.get("action_space") == "joint":
+        raise ValueError("DexManiSim requires meta/episode_seeds to identify training scenes")
     # DexJoCo preserves the original episode_index order.
     return range(count)
 
@@ -113,14 +115,15 @@ class EpisodeStore:
 
         array = self.data[key]
         output = np.empty((flat.size, *shape), dtype=frame_dtype(key))
-        order = flat.argsort()
-        chunks = flat[order] // array.chunks[0]
-        for positions in np.split(order, np.flatnonzero(np.diff(chunks)) + 1):
-            first, last = flat[positions[0]], flat[positions[-1]]
-            block = array[first:last + 1, ..., :shape[-1]]
-            # Direct copies avoid a second image-sized gather for every compressed chunk.
+        chunk_size = array.chunks[0]
+        chunks, offsets = np.divmod(flat, chunk_size)
+        order = chunks.argsort()
+        for positions in np.split(order, np.flatnonzero(np.diff(chunks[order])) + 1):
+            # A whole-chunk read lets Zarr decompress directly into the block.
+            start = chunks[positions[0]] * chunk_size
+            block = array[start:start + chunk_size][..., :shape[-1]]
             for i in positions:
-                output[i] = block[flat[i] - first]
+                output[i] = block[offsets[i]]
         validate_frames(key, output)
         return output.reshape(rows.shape + shape)
 

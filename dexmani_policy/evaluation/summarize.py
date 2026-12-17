@@ -30,8 +30,16 @@ def summarize(root, *, by, evaluation):
 
         cfg = result["config"]
         cfg.update(protocol=result["protocol"], global_step=result["global_step"], weights=result["weights"])
+        training = cfg["training"]
+        # Expose omitted options to explicit --by queries before comparing effective settings.
+        if not training.setdefault("use_compile", False):
+            training.setdefault("compile_mode", None)
         group = (cfg["task_name"], cfg["policy_name"], *variant_values(cfg, by))
-        seed = cfg["training"].pop("seed")
+        seed = training.pop("seed")
+        # Storage choices and disabled compiler options do not change the training recipe.
+        cfg["dataset"].pop("stream_fields")
+        if not training["use_compile"]:
+            del training["compile_mode"]
         reference, runs = groups.setdefault(group, (cfg, {}))
         if seed in runs:
             raise ValueError(f"{group} repeats training seed {seed}. Select one --eval or split variants with --by.")

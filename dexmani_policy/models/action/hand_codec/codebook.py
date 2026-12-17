@@ -34,8 +34,9 @@ class HandStateCodebook(nn.Module):
 
     def decode(self, continuous: Tensor) -> Tensor:
         """Round scalar ranks half-up and return their hand poses."""
-        if not torch.isfinite(continuous).all():
-            raise ValueError("Continuous hand indices must be finite before quantization")
+        # Gather only valid indices and propagate invalid ranks to the control output check.
+        invalid = ~torch.isfinite(continuous)
         scaled = (continuous.float().clamp(-1.0, 1.0) + 1.0) * 0.5 * (self.num_codes - 1)
-        indices = torch.floor(scaled + 0.5).long()
-        return self.hand_prototypes[indices]
+        indices = torch.floor(scaled + 0.5).masked_fill_(invalid, 0).long()
+        # A scalar index returns a view of the codebook.
+        return self.hand_prototypes[indices].masked_fill(invalid.unsqueeze(-1), torch.nan)

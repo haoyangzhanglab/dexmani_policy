@@ -150,9 +150,10 @@ class PolicyRuntime:
         return {name: tensor.to(self.generator.device, non_blocking=True) for name, tensor in tensors.items()}
 
     def predict_batch(
-        self, observations: dict[str, torch.Tensor], *, generator: torch.Generator | None = None, **kwargs,
+        self, observations: dict[str, torch.Tensor], *, generator: torch.Generator | None = None,
+        output_device: str | torch.device | None = None, **kwargs,
     ) -> torch.Tensor:
-        """Predict from prepared tensors. Pass a separate generator to preserve episode noise."""
+        """Keep offline batches on device. Use output_device="cpu" for checked control actions."""
         if generator is None:
             generator = self.generator
         with torch.inference_mode(), torch.autocast(device_type=self.generator.device.type, enabled=False):
@@ -161,6 +162,10 @@ class PolicyRuntime:
         expected = (batch_size, self.info.future_steps, self.info.control_action_dim)
         if prediction.shape != expected:
             raise ValueError(f"Physical policy prediction requires shape {expected}, got {tuple(prediction.shape)}")
+        # Validate at the control boundary without synchronizing every offline CUDA batch.
+        prediction = prediction.to(device=output_device, dtype=torch.float32)
+        if prediction.device.type == "cpu" and not torch.isfinite(prediction).all():
+            raise ValueError("Nonfinite physical policy prediction")
         return prediction
 
     def predict(self, observation, *, noise=None, rtc_prefix=None, delay_steps=0, rtc_guidance_cap=0.0):
@@ -171,12 +176,9 @@ class PolicyRuntime:
             rtc_prefix = torch.from_numpy(np.ascontiguousarray(rtc_prefix)).unsqueeze(0)
         prediction = self.predict_batch(
             self.prepare_observations(observation), noise=noise, rtc_prefix=rtc_prefix,
-            delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap,
+            delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap, output_device="cpu",
         )
-        actions = prediction[0].to(device="cpu", dtype=torch.float32).contiguous().numpy()
-        if not np.isfinite(actions).all():
-            raise ValueError("Nonfinite physical policy prediction")
-        return actions
+        return prediction[0].contiguous().numpy()
 
     def warmup(self, observation, *, rtc_delay=0, rtc_guidance_cap=None):
         generator_state = self.generator.get_state()
