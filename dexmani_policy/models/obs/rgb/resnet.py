@@ -7,6 +7,7 @@ from torchvision.models import get_model
 from torchvision.ops import FrozenBatchNorm2d
 
 from .base import RGBEncoder
+from .presets import DEFAULT_NUM_KEYPOINTS
 
 
 class SpatialSoftmax(nn.Module):
@@ -14,7 +15,7 @@ class SpatialSoftmax(nn.Module):
 
     def __init__(self, channels: int, num_keypoints: int):
         super().__init__()
-        self.heatmaps = nn.Conv2d(channels, num_keypoints, kernel_size=1)
+        self.heatmaps = nn.Conv2d(channels, num_keypoints, kernel_size=1, bias=False)
 
     def forward(self, features: torch.Tensor) -> torch.Tensor:
         logits = self.heatmaps(features)
@@ -22,7 +23,7 @@ class SpatialSoftmax(nn.Module):
         if height * width == 1:
             raise ValueError(
                 "SpatialSoftmax produces constant keypoints on 1x1 heatmaps. "
-                "Increase image_size or set spatial_softmax_keypoints=null."
+                "Increase image_size or set readout=avg."
             )
         weights = logits.flatten(2).softmax(dim=-1, dtype=torch.float32).view_as(logits)
         x = torch.linspace(-1, 1, width, device=logits.device)
@@ -33,10 +34,12 @@ class SpatialSoftmax(nn.Module):
 
 
 class ResNetEncoder(RGBEncoder):
+    pool: nn.Module
+
     def __init__(
         self, model_name: str, tune_mode: Literal["freeze", "full"],
         norm_mode: Literal["batch_norm", "frozen_bn", "group_norm"],
-        spatial_softmax_keypoints: int | None, out_dim: int | None = None, **preprocess,
+        readout: Literal["avg", "spatial_softmax"], out_dim: int, num_keypoints: int, **preprocess,
     ):
         super().__init__(**preprocess)
         norm_layers = {
@@ -48,14 +51,17 @@ class ResNetEncoder(RGBEncoder):
         backbone = get_model(model_name, norm_layer=norm_layers[norm_mode])
         self.backbone = nn.Sequential(*list(backbone.children())[:-2])
         hidden_dim = backbone.fc.in_features
-        if spatial_softmax_keypoints is None:
-            self.spatial_softmax = None
-            self.out_dim = hidden_dim if out_dim is None else out_dim
-            self.proj = nn.Identity() if self.out_dim == hidden_dim else nn.Conv2d(hidden_dim, self.out_dim, 1)
+        self.out_dim = out_dim
+        if readout == "avg":
+            if num_keypoints != DEFAULT_NUM_KEYPOINTS:
+                raise ValueError("Changing num_keypoints requires readout=spatial_softmax")
+            self.pool = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten(1))
+            self.proj = nn.Identity() if out_dim == hidden_dim else nn.Linear(hidden_dim, out_dim)
+        elif readout == "spatial_softmax":
+            self.pool = SpatialSoftmax(hidden_dim, num_keypoints)
+            self.proj = nn.Linear(2 * num_keypoints, out_dim)
         else:
-            self.spatial_softmax = SpatialSoftmax(hidden_dim, spatial_softmax_keypoints)
-            self.out_dim = 2 * spatial_softmax_keypoints if out_dim is None else out_dim
-            self.proj = nn.Linear(2 * spatial_softmax_keypoints, self.out_dim)
+            raise ValueError(f"Unsupported ResNet readout: {readout}")
 
         self.set_tune_mode(tune_mode)
 
@@ -69,7 +75,4 @@ class ResNetEncoder(RGBEncoder):
     def forward(self, rgb: torch.Tensor) -> torch.Tensor:
         # Match the convolution weights' layout for fused AdamW on CUDA.
         feature_map = self.backbone(self.preprocess(rgb).contiguous())
-        if self.spatial_softmax is not None:
-            return self.proj(self.spatial_softmax(feature_map))
-        pooled = feature_map.mean(dim=(-2, -1), keepdim=True)
-        return self.proj(pooled).flatten(1)
+        return self.proj(self.pool(feature_map))

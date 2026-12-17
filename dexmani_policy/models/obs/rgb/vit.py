@@ -29,34 +29,37 @@ def apply_lora(backbone, kind):
 
 class ViTEncoder(RGBEncoder):
     def __init__(
-        self, kind: str, *, architecture: dict,
+        self, kind: Literal["dinov2", "dinov3"], *, architecture: dict,
         tune_mode: Literal["freeze", "full", "lora"],
-        global_token_type: Literal["avg", "cls", "pooler"] = "avg",
+        readout: Literal["avg", "cls", "patches"],
         out_dim: int | None = None, **preprocess,
     ):
         super().__init__(**preprocess)
-        token_types = {"dinov2": ("avg", "cls", "pooler"), "dinov3": ("avg", "cls")}[kind]
-        if global_token_type not in token_types:
-            raise ValueError(f"Unsupported global_token_type: {global_token_type}")
+        if readout not in ("avg", "cls", "patches"):
+            raise ValueError(f"Unsupported ViT readout: {readout}")
 
         self.kind = kind
-        self.global_token_type = global_token_type
+        self.readout = readout
         if kind == "dinov3":
             import timm
 
             self.backbone = timm.create_model(**architecture, pretrained=False)
-            self.patch_size = self.backbone.patch_embed.patch_size[0]
+            patch_h, patch_w = self.backbone.patch_embed.patch_size
             hidden_dim = self.backbone.num_features
             self.num_prefix_tokens = self.backbone.num_prefix_tokens
-            last_block = len(self.backbone.blocks) - 1
-            self.patch_layers = [last_block // 2, last_block]
-        else:
+        elif kind == "dinov2":
             config = AutoConfig.for_model(**architecture)
             config._attn_implementation = "sdpa"
             self.backbone = AutoModel.from_config(config, torch_dtype=torch.float32)
-            self.patch_size = int(config.patch_size)
+            patch_h = patch_w = int(config.patch_size)
             hidden_dim = int(config.hidden_size)
             self.num_prefix_tokens = 1 + int(getattr(config, "num_register_tokens", 0))
+        else:
+            raise ValueError(f"Unsupported ViT backbone: {kind}")
+        height, width = self.image_size
+        if height % patch_h or width % patch_w:
+            raise ValueError(f"RGB image_size {self.image_size} must be divisible by patch size {(patch_h, patch_w)}")
+        self.patch_grid = (height // patch_h, width // patch_w)
         self.out_dim = hidden_dim if out_dim is None else int(out_dim)
         self.proj = nn.Identity() if self.out_dim == hidden_dim else nn.Linear(hidden_dim, self.out_dim)
 
@@ -77,22 +80,17 @@ class ViTEncoder(RGBEncoder):
             }
             backbone.load_state_dict(state)
 
-    def forward(self, rgb: torch.Tensor, *, return_patches: bool = False) -> torch.Tensor:
+    def forward(self, rgb: torch.Tensor) -> torch.Tensor:
+        """Read a global vector or a BCHW feature grid from the final normalized tokens."""
         rgb = self.preprocess(rgb)
         if self.kind == "dinov3":
-            if return_patches:
-                # timm strips CLS and register tokens from each normalized NLC output.
-                patches = self.backbone.forward_intermediates(
-                    rgb, indices=self.patch_layers, norm=True, output_fmt="NLC", intermediates_only=True,
-                )
-                return self.proj(torch.lerp(patches[0], patches[-1], 0.5))
             tokens = self.backbone.forward_features(rgb)
         else:
-            outputs = self.backbone(pixel_values=rgb, return_dict=True)
-            if not return_patches and self.global_token_type == "pooler":
-                return self.proj(outputs.pooler_output)
-            tokens = outputs.last_hidden_state
-        if not return_patches and self.global_token_type == "cls":
+            tokens = self.backbone(pixel_values=rgb, return_dict=True).last_hidden_state
+        if self.readout == "cls":
             return self.proj(tokens[:, 0])
-        patches = tokens[:, self.num_prefix_tokens :]
-        return self.proj(patches if return_patches else patches.mean(dim=1))
+        # Only spatial tokens have image coordinates. Skip CLS and any registers.
+        patches = tokens[:, self.num_prefix_tokens:]
+        if self.readout == "avg":
+            return self.proj(patches.mean(dim=1))
+        return self.proj(patches).transpose(1, 2).unflatten(-1, self.patch_grid)

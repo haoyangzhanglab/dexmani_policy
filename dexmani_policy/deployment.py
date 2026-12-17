@@ -32,7 +32,6 @@ class PolicyInfo:
     future_steps: int
     control_action_dim: int
     action_mode: str
-    rgb_preprocessing: dict
     supports_rtc: bool
     control_dt_s: float
     data_processing: dict | None
@@ -90,14 +89,7 @@ def load_policy(
 
 
 def build_policy_info(cfg, model, path, weights) -> PolicyInfo:
-    dataset = cfg["dataset"]
     decoder = cfg["policy"]["decoder"]
-    fields = tuple(dataset["sensor_modalities"])
-    rgb = {
-        "resize_hw": dataset.get("rgb_preprocess_size"),
-        "resize_with_pad": dataset.get("rgb_resize_with_pad", False),
-        "crop_hw": dataset.get("rgb_random_crop_size"),
-    } if "rgb" in fields else {}
     return PolicyInfo(
         checkpoint_path=str(path),
         weights=weights,
@@ -108,13 +100,12 @@ def build_policy_info(cfg, model, path, weights) -> PolicyInfo:
         compile_mode=model.compile_mode,
         noise_shape=model.noise_shape,
         task_name=cfg["task_name"],
-        observation_fields=fields,
+        observation_fields=tuple(cfg["dataset"]["sensor_modalities"]),
         n_obs_steps=cfg["n_obs_steps"],
         n_action_steps=validate_action_steps(cfg["n_action_steps"], model.future_steps),
         future_steps=model.future_steps,
         control_action_dim=cfg["shape_meta"]["action"][-1],
         action_mode={"action": "joint", "action_ee": "eef", "action_rotvec": "eef_rotvec"}[cfg["action_key"]],
-        rgb_preprocessing=rgb,
         supports_rtc=model.supports_rtc,
         control_dt_s=cfg["control_dt_s"],
         data_processing=cfg["data_processing"],
@@ -128,6 +119,9 @@ class PolicyRuntime:
         self.config = config
         self.global_step = global_step
         self.observation_dims = {key: config["shape_meta"][key][-1] for key in info.observation_fields}
+        self.calibrated_rgb_hw = (
+            tuple(config["shape_meta"]["rgb"][:2]) if "camera_intrinsic" in info.observation_fields else None
+        )
         self.generator = torch.Generator(device=next(model.parameters()).device).manual_seed(seed)
 
     def reset_episode(self, *, seed=None):
@@ -147,14 +141,28 @@ class PolicyRuntime:
             value = np.ascontiguousarray(value, dtype=frame_dtype(name))
             validate_frames(name, value)
             batch[name] = value[None]
-        tensors = observation_tensors(batch, **self.info.rgb_preprocessing)
+        tensors = observation_tensors(batch, self.config["policy"]["encoder"].get("rgb"))
         return {name: tensor.to(self.generator.device, non_blocking=True) for name, tensor in tensors.items()}
 
     def predict_batch(
         self, observations: dict[str, torch.Tensor], *, generator: torch.Generator | None = None,
         output_device: str | torch.device | None = None, **kwargs,
     ) -> torch.Tensor:
-        """Keep offline batches on device. Use output_device="cpu" for checked control actions."""
+        """Check external camera calibration. Use output_device="cpu" for control actions."""
+        if self.calibrated_rgb_hw is not None:
+            # Transfer both matrices together so an external CUDA batch synchronizes only once.
+            camera = torch.cat((observations["camera_intrinsic"], observations["camera_extrinsic"]), dim=-1)
+            matrices = camera.detach().to(device="cpu", dtype=torch.float32).numpy()
+            validate_frames("camera_intrinsic", matrices[..., :9])
+            validate_frames("camera_extrinsic", matrices[..., 9:])
+        return self.predict_prepared(observations, generator=generator, output_device=output_device, **kwargs)
+
+    def predict_prepared(self, observations, *, generator=None, output_device=None, **kwargs) -> torch.Tensor:
+        """Run already validated windows without reading camera tensors back from the device."""
+        if self.calibrated_rgb_hw is not None:
+            hw = observations["rgb"].shape[-2:]
+            if hw != self.calibrated_rgb_hw:
+                raise ValueError(f"Expected RGB at {self.calibrated_rgb_hw} with matching camera_intrinsic, got {hw}")
         if generator is None:
             generator = self.generator
         with torch.inference_mode(), torch.autocast(device_type=self.generator.device.type, enabled=False):
@@ -163,7 +171,7 @@ class PolicyRuntime:
         expected = (batch_size, self.info.future_steps, self.info.control_action_dim)
         if prediction.shape != expected:
             raise ValueError(f"Physical policy prediction requires shape {expected}, got {tuple(prediction.shape)}")
-        # Validate at the control boundary without synchronizing every offline CUDA batch.
+        # Check physical actions at the control boundary.
         prediction = prediction.to(device=output_device, dtype=torch.float32)
         if prediction.device.type == "cpu" and not torch.isfinite(prediction).all():
             raise ValueError("Nonfinite physical policy prediction")
@@ -175,7 +183,7 @@ class PolicyRuntime:
             noise = torch.as_tensor(noise).unsqueeze(0)
         if rtc_prefix is not None:
             rtc_prefix = torch.from_numpy(np.ascontiguousarray(rtc_prefix)).unsqueeze(0)
-        prediction = self.predict_batch(
+        prediction = self.predict_prepared(
             self.prepare_observations(observation), noise=noise, rtc_prefix=rtc_prefix,
             delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap, output_device="cpu",
         )

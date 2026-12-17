@@ -56,11 +56,13 @@ def jitter_xyz(points, rng, *, noise_std, clip_range=None):
         add_noise(points[..., :3], rng, noise_std=noise_std, clip_range=clip_range)
 
 
-def build_rgb_augmentation(brightness, contrast, saturation, hue, grayscale_prob, prob) -> torch.nn.Module | None:
-    """Build the window-shared torchvision transform for uint8 TCHW images."""
-    jitter = any((brightness, contrast, saturation, hue))
-    if not prob or not (jitter or grayscale_prob):
+def build_rgb_augmentation(brightness, contrast, saturation, hue, grayscale_prob, prob) -> Callable | None:
+    """Bind one torchvision transform for all batches of uint8 RGB windows."""
+    if not prob:
         return None
+    jitter = any((brightness, contrast, saturation, hue))
+    if not (jitter or grayscale_prob):
+        raise ValueError("Set a color augmentation strength or disable dataset.rgb_color_aug with prob=0")
 
     from torchvision.transforms import v2
 
@@ -70,20 +72,30 @@ def build_rgb_augmentation(brightness, contrast, saturation, hue, grayscale_prob
     if grayscale_prob:
         operations.append(v2.RandomGrayscale(p=grayscale_prob))
     operations.append(v2.ToDtype(torch.uint8, scale=True))
-    return v2.Compose(operations) if prob == 1 else v2.RandomApply(operations, p=prob)
+    transform = v2.Compose(operations) if prob == 1 else v2.RandomApply(operations, p=prob)
+    return partial(augment_rgb_windows, transform)
 
 
-def build_augmentations(config, frame_shapes):
+def augment_rgb_windows(transform, rgb, seeds):
+    """Draw one set of color factors per TCHW window."""
+    with torch.random.fork_rng(devices=[], enabled=seeds[0] is not None):
+        for window, seed in zip(rgb, seeds, strict=True):
+            if seed is not None:
+                torch.default_generator.manual_seed(seed)
+            window.copy_(transform(window))
+
+
+def build_augmentations(frame_shapes, *, pc=None, state=None):
     """Bind in-place transforms once, in the order used to draw their random numbers."""
-    pc = config.get("pc") or {}
-    state = config.get("state") or {}
+    pc = pc or {}
+    state = state or {}
     operations: list[tuple[str, Callable, dict | None]] = [
         ("point_cloud", jitter_xyz, pc.get("coord_noise")),
         ("point_cloud", jitter_point_colors, pc.get("color")),
         ("point_cloud", drop_points, pc.get("dropout")),
         ("joint_state", add_noise, state.get("noise")),
     ]
-    augmentations: list[tuple[str, float, Callable]] = []
+    augmentations = []
     for field, transform, options in operations:
         if not options:
             continue

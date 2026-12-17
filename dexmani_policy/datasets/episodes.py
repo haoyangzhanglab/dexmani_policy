@@ -62,6 +62,12 @@ class EpisodeStore:
                 raise ValueError(f"{key} must have {ends[-1]} frames, got {array.shape[0]}")
             self.frame_shapes[key] = array.shape[1:] if width is None else (array.shape[1], width)
 
+        if "rgb" in self.data:
+            processing = self.attrs.get("data_processing") or {}
+            size = processing.get("rgb", {}).get("size")
+            if size is not None and tuple(size) != self.frame_shapes["rgb"][:2]:
+                raise ValueError(f"RGB shape {self.frame_shapes['rgb']} disagrees with camera size {size}")
+
     def validate_task(self, task_name):
         if self.attrs["task_name"] != task_name:
             raise ValueError(f"Dataset task mismatch: dataset={self.attrs['task_name']}, config={task_name}")

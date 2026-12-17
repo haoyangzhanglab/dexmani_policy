@@ -1,5 +1,8 @@
 """Shared image preprocessing and fine-tuning for RGB backbones."""
 
+from os.path import expanduser
+from typing import Literal
+
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -9,20 +12,28 @@ def resolve_rgb_architecture(rgb, source):
     """Record the backbone architecture for checkpoint loading without the original weights."""
     if source is None and rgb["tune_mode"] != "full":
         raise ValueError("Frozen and LoRA backbones require initialization.rgb")
-    if rgb["name"] == "dinov2" and "architecture" not in rgb:
-        from transformers import AutoConfig
+    if rgb["name"] == "dinov2":
+        architecture = rgb.get("architecture", source)
+        if architecture is None:
+            raise ValueError("Set initialization.rgb or provide a DINOv2 architecture to train from scratch")
+        if isinstance(architecture, str):
+            from transformers import AutoConfig
 
-        rgb["architecture"] = AutoConfig.from_pretrained(source).to_diff_dict()
+            rgb["architecture"] = AutoConfig.from_pretrained(expanduser(architecture)).to_diff_dict()
 
 
 class RGBEncoder(nn.Module):
     backbone: nn.Module
     tune_mode: str
+    out_dim: int
 
-    def __init__(self, image_size, image_mean, image_std, interpolation):
+    def __init__(self, image_size, image_mean, image_std, interpolation, antialias):
         super().__init__()
+        if interpolation not in ("bilinear", "bicubic"):
+            raise ValueError("RGB resizing requires bilinear or bicubic interpolation for half-pixel alignment")
         self.image_size = tuple(image_size)
         self.interpolation = interpolation
+        self.antialias = antialias
         mean = torch.tensor(image_mean, dtype=torch.float32).view(3, 1, 1)
         std = torch.tensor(image_std, dtype=torch.float32).view(3, 1, 1)
         if not (mean.isfinite() & std.isfinite() & (std > 0)).all():
@@ -31,15 +42,15 @@ class RGBEncoder(nn.Module):
         self.register_buffer("image_std", std, persistent=False)
 
     def preprocess(self, images: torch.Tensor) -> torch.Tensor:
-        """Convert CHW uint8 or float32 [0, 1] images to normalized backbone inputs."""
-        resize = images.shape[-2:] != self.image_size
-        if images.dtype == torch.uint8:
-            images = images.float().div_(255.0)
-        elif not resize:
-            # Only this path still aliases the caller's input.
-            return images.sub(self.image_mean).div_(self.image_std)
-        if resize:
-            images = F.interpolate(images, size=self.image_size, mode=self.interpolation)
+        if images.dtype != torch.uint8:
+            raise TypeError("RGB encoders expect uint8 images in [0, 255]")
+        images = images.float().div_(255)
+        if images.shape[-2:] != self.image_size:
+            images = F.interpolate(
+                images, size=self.image_size, mode=self.interpolation, align_corners=False, antialias=self.antialias,
+            )
+            if self.interpolation == "bicubic":
+                images.clamp_(0, 1)
         return images.sub_(self.image_mean).div_(self.image_std)
 
     def set_tune_mode(self, tune_mode: str):
@@ -54,12 +65,13 @@ class RGBEncoder(nn.Module):
         return self
 
 
-def build_rgb_encoder(name, **config):
+def build_rgb_encoder(name: Literal["resnet", "dinov2", "dinov3"], **config) -> RGBEncoder:
     if name == "resnet":
         from .resnet import ResNetEncoder
 
         return ResNetEncoder(**config)
+    if name in ("dinov2", "dinov3"):
+        from .vit import ViTEncoder
 
-    from .vit import ViTEncoder
-
-    return ViTEncoder(name, **config)
+        return ViTEncoder(name, **config)
+    raise ValueError(f"Unsupported RGB backbone: {name}")

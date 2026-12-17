@@ -3,7 +3,7 @@
 import numpy as np
 import torch
 
-from dexmani_policy.common.camera import preprocess_rgb
+from dexmani_policy.common.camera import prepare_rgb
 
 NUM_FINGERTIPS = 5
 NUM_HAND_KEYPOINTS = 1 + NUM_FINGERTIPS  # wrist and fingertips
@@ -25,11 +25,14 @@ def frame_dtype(name):
     return np.uint8 if name == "rgb" else np.float32
 
 
-def observation_tensors(batch: dict[str, np.ndarray], **rgb_options) -> dict[str, torch.Tensor]:
-    """Convert [B,T,...] sensor windows to model inputs, preserving physical units."""
+def observation_tensors(
+    batch: dict[str, np.ndarray], rgb_config: dict | None, *, color_aug=None, seeds=None,
+) -> dict[str, torch.Tensor]:
+    """Keep calibrated frames at the resolution of their intrinsics until encoding."""
     obs = {key: torch.from_numpy(values) for key, values in batch.items()}
     if "rgb" in obs:
-        preprocess_rgb(obs, **rgb_options)
+        resize = None if "camera_intrinsic" in obs else rgb_config
+        obs["rgb"] = prepare_rgb(obs["rgb"], resize, color_aug, seeds)
     return obs
 
 
@@ -62,10 +65,24 @@ def validate_frame_array(name: str, array, *, width: int | None = None) -> None:
         raise ValueError(f"{name} requires feature width {width}, got frame shape {shape}")
 
 
-def validate_frames(name, frames) -> None:
+def validate_frames(name: str, frames: np.ndarray) -> None:
     if name == "rgb":
         return  # uint8
     if not np.isfinite(frames).all():
         raise ValueError(f"Nonfinite {name} values")
-    if name in POINT_CLOUD_FIELDS and not frames[..., :3].any(axis=(1, 2)).all():
-        raise ValueError(f"{name} contains a frame with all XYZ zero")
+    if name == "camera_intrinsic":
+        if not (frames[..., 6:] == (0, 0, 1)).all():
+            raise ValueError("OpenCV camera_intrinsic must have last row [0, 0, 1]")
+        if (frames[..., 0] <= 0).any() or (frames[..., 4] <= 0).any():
+            raise ValueError("OpenCV camera_intrinsic requires positive focal lengths fx and fy")
+    elif name == "camera_extrinsic":
+        rotation = frames.reshape(-1, 3, 4)[..., :3]
+        if not rotation.any(axis=-1).all():
+            raise ValueError("OpenCV camera_extrinsic contains a missing rotation axis")
+    elif name in POINT_CLOUD_FIELDS:
+        if not frames[..., :3].any(axis=(1, 2)).all():
+            raise ValueError(f"{name} contains a frame with all XYZ zero")
+        if frames.shape[-1] == 6:
+            rgb = frames[..., 3:]
+            if rgb.min() < 0 or rgb.max() > 1:
+                raise ValueError(f"{name} requires XYZRGB colors in [0, 1]")

@@ -13,7 +13,6 @@ from dexmani_policy.models.obs.rgb.base import build_rgb_encoder
 class SemanticPointFusion(nn.Module):
     def __init__(self, image_channels: int, geometry_channels: int):
         super().__init__()
-        self.out_dim = geometry_channels
         self.rgb_norm = nn.LayerNorm(image_channels)
         self.semantic_projection = nn.Linear(image_channels, geometry_channels)
         self.semantic_gain = nn.Parameter(torch.full((geometry_channels,), 0.1))
@@ -24,7 +23,7 @@ class SemanticPointFusion(nn.Module):
     ) -> torch.Tensor:
         with torch.autocast(device_type=rgb_grid.device.type, enabled=False):
             sampled = F.grid_sample(
-                rgb_grid.permute(0, 3, 1, 2).float(), grid_xy.unsqueeze(2),
+                rgb_grid.float(), grid_xy.unsqueeze(2),
                 mode="bilinear", padding_mode="border", align_corners=False,
             ).squeeze(-1).transpose(1, 2)
         semantic = self.semantic_projection(self.rgb_norm(sampled))
@@ -49,14 +48,9 @@ class SemanticPointObsEncoder(nn.Module):
         if rgb["name"] == "resnet":
             raise ValueError("Semantic point fusion needs image patches. Use vision=dinov2 or vision=dinov3.")
         self.patch_encoder = PointPatchTokenizer(input_channels=pc_dim, **patch)
-        self.rgb_encoder = build_rgb_encoder(**rgb)
-        height, width = self.rgb_encoder.image_size
-        patch_size = self.rgb_encoder.patch_size
-        if height % patch_size or width % patch_size:
-            raise ValueError("RGB input height and width must be divisible by the encoder patch_size")
-        self.patch_grid = (height // patch_size, width // patch_size)
+        self.rgb_encoder = build_rgb_encoder(**rgb, readout="patches")
         self.semantic_fusion = SemanticPointFusion(self.rgb_encoder.out_dim, self.patch_encoder.out_dim)
-        self.spatial_encoder = SpatialTransformer(channels=self.semantic_fusion.out_dim, **spatial)
+        self.spatial_encoder = SpatialTransformer(channels=self.patch_encoder.out_dim, **spatial)
         self.out_dim = self.spatial_encoder.out_dim
         self.joint_encoder = self.state_encoder_class(state_dim, self.out_dim)
         self.token_type_embedding = nn.Parameter(torch.empty(1, 2, self.out_dim))
@@ -65,19 +59,13 @@ class SemanticPointObsEncoder(nn.Module):
 
     def encode_frames(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
         """Keep [batch, history, tokens, channels] until the policy adds its frame context."""
-        input_hw = obs["rgb"].shape[-2:]
-        image_hw = self.rgb_encoder.image_size
-        if input_hw != image_hw and self.rgb_encoder.interpolation not in ("bilinear", "bicubic"):
-            raise ValueError("Aligning image patches with points requires half-pixel resizing")
-
-        # Release the frozen ViT's activations before building the point encoder's graph.
-        rgb_grid = self.rgb_encoder(obs["rgb"], return_patches=True).unflatten(1, self.patch_grid)
+        rgb_grid = self.rgb_encoder(obs["rgb"])
         geometry, centers = self.patch_encoder(obs["point_cloud"])
         grid_xy, valid = project_points_to_grid(
             centers,
             obs["camera_intrinsic"].unflatten(-1, (3, 3)),
             obs["camera_extrinsic"].unflatten(-1, (3, 4)),
-            input_hw,
+            obs["rgb"].shape[-2:],
         )
         fused_tokens = self.semantic_fusion(geometry, rgb_grid, grid_xy, valid)
         scene_tokens = self.spatial_encoder(fused_tokens, centers)

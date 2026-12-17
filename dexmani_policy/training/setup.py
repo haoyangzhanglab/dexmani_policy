@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING
 
-from hydra.utils import get_class, get_method, instantiate
+from hydra.utils import get_class, get_method
 
 from dexmani_policy.common.actions import validate_control_dt
 from dexmani_policy.common.validation import positive_int
@@ -14,7 +14,8 @@ if TYPE_CHECKING:
 
 def build_dataset(cfg, *, validation=False):
     """Build training windows or recover the held-out split of a saved run."""
-    options = cfg["dataset"]
+    options = dict(cfg["dataset"])
+    dataset_class = get_class(options.pop("_target_"))
     policy_cfg = cfg["policy"]
     policy_class: type[BasePolicy] = get_class(policy_cfg["_target_"])
     runner_class: type[EpisodeRunner] = get_class(cfg["env_runner"]["_target_"])
@@ -23,12 +24,12 @@ def build_dataset(cfg, *, validation=False):
         if action_key not in component.supported_action_keys:
             raise ValueError(f"{component.__name__} does not support {action_key=}")
     encoder = policy_cfg["encoder"]
-    modalities = policy_class.observation_fields(options["sensor_modalities"], encoder)
-    dataset = instantiate(
-        options, zarr_path=cfg["zarr_path"], action_key=action_key, horizon=cfg["horizon"],
+    modalities = policy_class.observation_fields(options.pop("sensor_modalities"), encoder)
+    dataset = dataset_class(
+        zarr_path=cfg["zarr_path"], action_key=action_key, horizon=cfg["horizon"],
         n_obs_steps=cfg["n_obs_steps"], n_action_steps=cfg["n_action_steps"],
         sensor_modalities=modalities, mask_action_padding=policy_class.mask_action_padding,
-        pc_dim=encoder.get("pc_dim"), _convert_="all",
+        pc_dim=encoder.get("pc_dim"), rgb_config=encoder.get("rgb"), **options,
     )
     if validation:
         bind_training_data(cfg, dataset, verify=True)

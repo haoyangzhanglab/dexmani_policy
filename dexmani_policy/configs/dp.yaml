@@ -12,7 +12,6 @@ dataset:
     state:
       noise: {noise_std: 0.0002, prob: 1.0}
   rgb_color_aug:
-    _target_: dexmani_policy.datasets.augmentation.build_rgb_augmentation
     brightness: 0.15
     contrast: 0.1
     saturation: 0.1
@@ -31,6 +30,10 @@ policy:
   encoder:
     state_key: joint_state
     state_out_dim: 64
+    rgb:
+      antialias: true  # Resize the full frame before color augmentation and padding.
+      readout: avg
+      out_dim: 512
 
   backbone:
     diffusion_step_embed_dim: 128

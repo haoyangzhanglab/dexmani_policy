@@ -21,6 +21,10 @@ class DexManiSimRunner(EpisodeRunner):
         from dexmani_sim import DATA_DIR
 
         self.env_kwargs = {"render_mode": "rgb_array", **self.env_kwargs, "control_mode": control_mode}
+        if "rgb" in info.observation_fields:
+            height, width = policy.config["shape_meta"]["rgb"][:2]
+            self.env_kwargs.setdefault("camera_height", height)
+            self.env_kwargs.setdefault("camera_width", width)
         pool = DATA_DIR / "eval_seeds" / f"{info.task_name}.txt"
         self.episode_pool = sorted(map(int, pool.read_text().split()))
         validate_seeds(self.episode_pool, "Episode seed pool")
