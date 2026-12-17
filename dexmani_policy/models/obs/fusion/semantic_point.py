@@ -11,13 +11,14 @@ from dexmani_policy.models.obs.rgb.base import build_rgb_encoder
 
 
 class SemanticPointFusion(nn.Module):
+    """Inject spatially sampled visual semantics without overwriting geometry."""
+
     def __init__(self, image_channels: int, geometry_channels: int):
         super().__init__()
         self.out_dim = geometry_channels
         self.rgb_norm = nn.LayerNorm(image_channels)
         self.semantic_projection = nn.Linear(image_channels, geometry_channels)
-        self.geometry_norm = nn.LayerNorm(geometry_channels)
-        self.fusion_projection = nn.Linear(2 * geometry_channels, self.out_dim)
+        self.semantic_gain = nn.Parameter(torch.full((geometry_channels,), 0.1))
 
     def forward(
         self, geometry_tokens: torch.Tensor, rgb_grid: torch.Tensor,
@@ -29,10 +30,10 @@ class SemanticPointFusion(nn.Module):
                 mode="bilinear", padding_mode="border", align_corners=False,
             ).squeeze(-1).transpose(1, 2)
         semantic = self.semantic_projection(self.rgb_norm(sampled))
-        # Mask after the projection so its bias cannot fill unsupported patches.
+        semantic = self.semantic_gain.to(semantic.dtype) * semantic
+        # Mask after the projection so invalid points retain their geometry exactly.
         semantic = torch.where(valid.unsqueeze(-1), semantic, 0.0)
-        geometry = self.geometry_norm(geometry_tokens)
-        return self.fusion_projection(torch.cat((geometry, semantic.to(geometry.dtype)), dim=-1))
+        return geometry_tokens + semantic.to(geometry_tokens.dtype)
 
 
 class SemanticPointObsEncoder(nn.Module):
@@ -57,8 +58,8 @@ class SemanticPointObsEncoder(nn.Module):
         if height % patch_size or width % patch_size:
             raise ValueError("RGB input height and width must be divisible by the encoder patch_size")
         self.patch_grid = (height // patch_size, width // patch_size)
-        self.rgb_fusion = SemanticPointFusion(self.rgb_encoder.out_dim, self.patch_encoder.out_dim)
-        self.spatial_encoder = SpatialTransformer(channels=self.rgb_fusion.out_dim, **spatial)
+        self.semantic_fusion = SemanticPointFusion(self.rgb_encoder.out_dim, self.patch_encoder.out_dim)
+        self.spatial_encoder = SpatialTransformer(channels=self.semantic_fusion.out_dim, **spatial)
         self.out_dim = self.spatial_encoder.out_dim
         self.joint_encoder = self.state_encoder_class(state_dim, self.out_dim)
         self.token_type_embedding = nn.Parameter(torch.empty(1, 2, self.out_dim))
@@ -79,7 +80,7 @@ class SemanticPointObsEncoder(nn.Module):
             input_hw,
         )
         rgb_grid = self.rgb_encoder(obs["rgb"], return_patches=True).unflatten(1, self.patch_grid)
-        fused_tokens = self.rgb_fusion(geometry, rgb_grid, grid_xy, valid)
+        fused_tokens = self.semantic_fusion(geometry, rgb_grid, grid_xy, valid)
         scene_tokens = self.spatial_encoder(fused_tokens, centers)
         state_token = self.joint_encoder(obs[self.state_key]).unsqueeze(1)
         scene_tokens = scene_tokens + self.token_type_embedding[:, :1].to(scene_tokens.dtype)

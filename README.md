@@ -51,7 +51,9 @@ flowchart LR
 
 ### RGB 与点云融合
 
-以下六个配方都用[融合编码器](dexmani_policy/models/obs/fusion/semantic_point.py)将局部点云与图像特征对齐，再加入本体状态。研究动作表示时，可先用 `flowmatch` 建立连续动作基线。
+以下六个配方都用[语义点编码器](dexmani_policy/models/obs/fusion/semantic_point.py)将局部点云与图像特征对齐，通过轻量残差融合保留几何特征，再加入本体状态。研究动作表示时，可先用 `flowmatch` 建立连续动作基线。
+
+默认 DINOv2 保留末层特征；使用 `vision=dinov3` 时，在一次视觉前向中平均归一化的中间层与末层 patch 特征，维度不变。支持 BF16 的 GPU 可使用 `training.use_bfloat16=true`；相机投影和双线性采样仍为 FP32。融合结构已变更，旧版融合编码器 checkpoint 不能直接严格加载到新版。
 
 | 配方 | 支持环境 | 动作表示与生成 |
 | --- | --- | --- |

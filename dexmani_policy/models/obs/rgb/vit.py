@@ -78,6 +78,15 @@ class ViTEncoder(RGBEncoder):
     def forward(self, rgb: torch.Tensor, *, return_patches: bool = False) -> torch.Tensor:
         rgb = self.preprocess(rgb)
         if self.kind == "dinov3":
+            if return_patches and len(self.backbone.blocks) > 1:
+                # Retain only the middle block and final features in a single forward.
+                # timm returns intermediate spatial tokens without prefix tokens.
+                middle = len(self.backbone.blocks) // 2 - 1
+                tokens, (intermediate,) = self.backbone.forward_intermediates(
+                    rgb, indices=[middle], norm=True, output_fmt="NLC",
+                )
+                patches = tokens[:, self.num_prefix_tokens :]
+                return self.proj(torch.lerp(intermediate, patches, 0.5))
             tokens = self.backbone.forward_features(rgb)
         else:
             outputs = self.backbone(pixel_values=rgb, return_dict=True)
