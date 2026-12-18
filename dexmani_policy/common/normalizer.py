@@ -3,7 +3,7 @@
 import torch
 from torch import nn
 
-from dexmani_policy.common.observations import POINT_CLOUD_FIELDS
+from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS, POINT_CLOUD_FIELDS
 
 
 def fit_limits(chunks):
@@ -71,16 +71,18 @@ class FieldNormalizer(nn.Module):
 
 
 class LinearNormalizer(nn.ModuleDict):
-    def __init__(self, shape_meta, modes, *, required_identity_fields=()):
+    def __init__(self, shape_meta, modes):
         super().__init__()
         self.fitters = {}
+        # Projection needs raw XYZ and calibration in the same coordinate system.
+        identity_fields = CALIBRATED_POINT_CLOUD_FIELDS if "camera_intrinsic" in shape_meta else {"rgb"}
         for key, shape in shape_meta.items():
             mode = modes[key]
             if mode == "identity":
                 if key == "action":
                     raise ValueError("action must use limits or mean_std")
                 continue
-            if key == "rgb" or key in required_identity_fields:
+            if key in identity_fields:
                 raise ValueError(f"{key} must use identity")
             self.fitters[key] = {"limits": fit_limits, "mean_std": fit_mean_std}[mode]
             # Pool across cloud points while keeping separate statistics per channel.

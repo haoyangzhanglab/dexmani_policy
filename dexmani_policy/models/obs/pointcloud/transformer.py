@@ -1,7 +1,4 @@
-"""Local point patches and spatial attention over their 3D centers.
-
-Keeping tokenization and attention separate allows RGB fusion between them.
-"""
+"""Local point patches and spatial attention over their 3D centers."""
 
 import torch
 import torch.nn.functional as F
@@ -59,9 +56,9 @@ class PointPatchTokenizer(nn.Module):
     ) -> None:
         super().__init__()
         self.out_dim = channels
-        self.num_patches = positive_int(num_patches, "num_patches")
-        self.group_size = positive_int(group_size, "group_size")
-        self.num_points = positive_int(num_points, "num_points")
+        self.num_patches = num_patches
+        self.group_size = group_size
+        self.num_points = num_points
         self.fps_random_start = fps_random_start
 
         self.geometry_embedding = LocalGeometryEmbedding(

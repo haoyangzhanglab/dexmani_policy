@@ -13,7 +13,9 @@ def build_policy(cfg, *, state_dict: dict | None = None) -> BasePolicy:
     shapes = cfg["shape_meta"]
     policy_cfg = dict(cfg["policy"], action_dim=shapes["action"][-1])
     encoder = policy_cfg["encoder"]
-    if encoder.get("state_key") in shapes:
+    if not cfg["dataset"]["sensor_modalities"]:
+        del policy_cfg["encoder"]
+    elif "state_key" in encoder:
         policy_cfg["encoder"] = dict(encoder, state_dim=shapes[encoder["state_key"]][-1])
     if policy_cfg.get("center_rotvec") and (
         cfg["action_key"] != "action_rotvec" or policy_cfg["action_dim"] not in (22, 44)
@@ -30,7 +32,7 @@ def build_policy(cfg, *, state_dict: dict | None = None) -> BasePolicy:
         context = init_empty_weights(include_buffers=False)
     with context:
         policy = instantiate(policy_cfg, horizon=cfg["horizon"], n_obs_steps=cfg["n_obs_steps"], _convert_="all")
-    policy.normalizer = LinearNormalizer(shapes, modes, required_identity_fields=policy.required_identity_fields)
+    policy.normalizer = LinearNormalizer(shapes, modes)
     if state_dict is not None:
         # Assign before creating the optimizer, while the checkpoint is still on CPU.
         policy.load_state_dict(state_dict, assign=True)

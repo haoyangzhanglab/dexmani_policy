@@ -1,7 +1,6 @@
 """FlowMatch predicts actions from calibrated RGB, local point clouds and robot state."""
 
 from dexmani_policy.common.actions import arm_hand_dims
-from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS
 from dexmani_policy.models.action.backbones.ditx import DiTX
 from dexmani_policy.models.action.denoising.flow import RectifiedFlow
 from dexmani_policy.models.obs.fusion.semantic_point import SemanticPointObsEncoder
@@ -18,7 +17,6 @@ def hand_as_one_mse(prediction, target):
 class FlowMatchPolicy(DenoisingPolicy):
     supported_action_keys = ("action", "action_rotvec")
     supports_rtc = True
-    required_identity_fields = CALIBRATED_POINT_CLOUD_FIELDS
 
     def __init__(
         self, horizon: int, n_obs_steps: int, action_dim: int,

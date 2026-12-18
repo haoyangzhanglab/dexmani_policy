@@ -76,7 +76,7 @@ def build_augmentations(frame_shapes, *, pc=None, state=None):
     """Bind in-place transforms once, in the order used to draw their random numbers."""
     pc = pc or {}
     state = state or {}
-    operations: list[tuple[str, Callable, dict | None]] = [
+    operations = [
         ("point_cloud", jitter_xyz, pc.get("coord_noise")),
         ("point_cloud", jitter_point_colors, pc.get("color")),
         ("joint_state", add_noise, state.get("noise")),
@@ -92,7 +92,7 @@ def build_augmentations(frame_shapes, *, pc=None, state=None):
         if not prob:
             continue
         shape = frame_shapes[field]
-        if any(v is not None and not 0 <= v < np.inf for v in kwargs.values()):
+        if any(not 0 <= v < np.inf for v in kwargs.values()):
             raise ValueError(f"Invalid augmentation strength for {field}: {kwargs}")
         if transform is jitter_point_colors and shape[-1] < 6:
             raise ValueError("Point color augmentation requires XYZRGB channels")

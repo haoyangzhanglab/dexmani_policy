@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from itertools import groupby
 from math import prod
 from pathlib import Path
 
@@ -123,10 +124,8 @@ class EpisodeStore:
         output = np.empty((flat.size, *shape), dtype=frame_dtype(key))
         chunk_size = array.chunks[0]
         chunks, offsets = np.divmod(flat, chunk_size)
-        order = chunks.argsort()
-        for positions in np.split(order, np.flatnonzero(np.diff(chunks[order])) + 1):
-            # A whole-chunk read lets Zarr decompress directly into the block.
-            start = chunks[positions[0]] * chunk_size
+        for chunk, positions in groupby(chunks.argsort(), key=chunks.__getitem__):
+            start = chunk * chunk_size
             block = array[start:start + chunk_size][..., :shape[-1]]
             for i in positions:
                 output[i] = block[offsets[i]]

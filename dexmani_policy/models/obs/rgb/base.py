@@ -70,8 +70,6 @@ def build_rgb_encoder(name: Literal["resnet", "dinov2", "dinov3"], **config) -> 
         from .resnet import ResNetEncoder
 
         return ResNetEncoder(**config)
-    if name in ("dinov2", "dinov3"):
-        from .vit import ViTEncoder
+    from .vit import ViTEncoder
 
-        return ViTEncoder(name, **config)
-    raise ValueError(f"Unsupported RGB backbone: {name}")
+    return ViTEncoder(name, **config)

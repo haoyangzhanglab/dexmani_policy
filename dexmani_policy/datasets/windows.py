@@ -1,24 +1,18 @@
 """Fixed-length windows with episode-local padding and aligned observation prefixes."""
 
 from copy import copy
-from typing import NamedTuple
 
 import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from dexmani_policy.common.actions import action_window
+from dexmani_policy.common.actions import action_window, validate_action_steps
 from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.common.observations import dexjoco_observation_processing
 from dexmani_policy.common.rotation import rebase_eef_rotvec
 from dexmani_policy.common.runtime import map_dict
 from dexmani_policy.common.validation import positive_float
 from dexmani_policy.datasets.episodes import EpisodeStore
-
-
-class WindowFrames(NamedTuple):
-    local: np.ndarray
-    valid: np.ndarray | None
 
 
 class EpisodeWindowDataset(Dataset):
@@ -29,7 +23,6 @@ class EpisodeWindowDataset(Dataset):
     """
 
     sensor_modalities: list[str] | tuple[str, ...]
-    has_random_augmentation = False
 
     def __init__(
         self, store: EpisodeStore, *, horizon: int, n_obs_steps: int, stream_fields,
@@ -44,7 +37,8 @@ class EpisodeWindowDataset(Dataset):
         if action_key is not None:
             self.fields["action"] = action_key
         self.shape_meta = {key: list(store.frame_shapes[source]) for key, source in self.fields.items()}
-        current, future_steps = action_window(horizon, n_obs_steps, n_action_steps)
+        current, future_steps = action_window(horizon, n_obs_steps)
+        validate_action_steps(n_action_steps, future_steps)
         # With a per-step loss mask, the current action alone is a valid target.
         self.min_frames = 1 if mask_action_padding else future_steps - (n_action_steps - 1)
         self.frame_offsets = np.arange(horizon) - current
@@ -78,7 +72,7 @@ class EpisodeWindowDataset(Dataset):
         if not self.val_mask.any():
             return None
         validation = copy(self)
-        validation.has_random_augmentation = False
+        validation.augment = False
         # Mark real targets for every policy without changing which windows are sampled.
         validation.return_action_mask = self.action_key is not None
         validation.select_episodes(self.val_mask)
@@ -89,18 +83,13 @@ class EpisodeWindowDataset(Dataset):
 
     def __getitem__(self, index):
         """The sampler supplies a batch. A scalar fetches one example for inspection."""
-        indices, epoch_key = index if isinstance(index, tuple) else (index, None)
-        single = np.isscalar(indices)
-        indices = np.asarray([indices] if single else indices, dtype=np.int64)
-        batch, frames = self.read_windows(indices)
-        seeds = None
-        if self.has_random_augmentation:
-            # Augmentation follows the window, independent of batch size and worker assignment.
-            seeds = [None] * len(indices) if epoch_key is None else (indices.astype(np.uint64) ^ epoch_key).tolist()
-        result = self.window_batch(batch, frames, seeds)
-        return map_dict(result, lambda x: x[0]) if single else result
+        if isinstance(index, tuple):
+            return self.window_batch(*index)
+        indices = np.asarray(index, dtype=np.int64)
+        result = self.window_batch(indices.reshape(-1), None)
+        return map_dict(result, lambda x: x[0]) if indices.ndim == 0 else result
 
-    def window_batch(self, batch, frames: WindowFrames, seeds):
+    def window_batch(self, indices, epoch_key):
         raise NotImplementedError
 
     def training_metadata(self):
@@ -152,8 +141,8 @@ class EpisodeWindowDataset(Dataset):
                 field.offset[3:9] = 0
         normalizer.validate()
 
-    def read_windows(self, indices: np.ndarray, keys=None) -> tuple[dict, WindowFrames]:
-        """Gather observations and targets once with shared, episode-local padding."""
+    def read_windows(self, indices: np.ndarray, keys=None):
+        """Gather fields and return clipped episode indices and the optional unpadded target mask."""
         indices = indices[:, None]
         if (indices < 0).any():
             raise IndexError("Negative window indices would silently pad the first episode")
@@ -173,4 +162,4 @@ class EpisodeWindowDataset(Dataset):
             else:
                 rows = self.starts[episode] + local[:, :length]
                 batch[key] = self.episode_store.read_rows(key, rows)
-        return batch, WindowFrames(local, valid)
+        return batch, local, valid

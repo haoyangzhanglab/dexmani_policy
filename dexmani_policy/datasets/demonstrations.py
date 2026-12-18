@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import numpy as np
 import torch
 
 from dexmani_policy.common.observations import observation_tensors
@@ -35,16 +36,20 @@ class DemonstrationDataset(EpisodeWindowDataset):
             raise ValueError(f"Expected observations before the corresponding action, got observation_timing={timing!r}")
 
         self.augmentations = build_augmentations(store.frame_shapes, **(augmentation_cfg or {}))
-        self.has_random_augmentation = bool(self.augmentations) or self.rgb_color_aug is not None
-
+        self.augment = bool(self.augmentations) or self.rgb_color_aug is not None
         super().__init__(store, action_key=action_key, **window)
 
-    def window_batch(self, batch, frames, seeds):
+    def window_batch(self, indices, epoch_key):
+        batch, _, valid = self.read_windows(indices)
         actions = torch.from_numpy(batch.pop(self.action_key))
-        if seeds is not None and self.augmentations:
-            augment_windows(batch, self.augmentations, seeds)
+        seeds = None
+        if self.augment:
+            # Tie augmentation to the window, independent of batching and worker assignment.
+            seeds = [None] * len(indices) if epoch_key is None else (indices.astype(np.uint64) ^ epoch_key).tolist()
+            if self.augmentations:
+                augment_windows(batch, self.augmentations, seeds)
         obs = observation_tensors(batch, self.rgb_config, color_aug=self.rgb_color_aug, seeds=seeds)
         result = {"obs": obs, "action": actions}
-        if frames.valid is not None:
-            result["action_valid"] = torch.from_numpy(frames.valid)
+        if valid is not None:
+            result["action_valid"] = torch.from_numpy(valid)
         return result

@@ -4,7 +4,6 @@ import torch
 
 from dexmani_policy.common.actions import validate_single_arm_dexjoco
 from dexmani_policy.common.normalizer import FieldNormalizer
-from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS
 from dexmani_policy.models.action.backbones.ditx import DiTX
 from dexmani_policy.models.action.denoising.flow import RectifiedFlow
 from dexmani_policy.models.action.hand_codec.temporal_vae import TemporalActionVAE
@@ -14,7 +13,6 @@ from dexmani_policy.policies.base import DenoisingPolicy
 
 class CoLAFlowPolicy(DenoisingPolicy):
     supported_action_keys = ("action_rotvec",)
-    required_identity_fields = CALIBRATED_POINT_CLOUD_FIELDS
 
     def __init__(
         self, horizon: int, n_obs_steps: int, action_dim: int,
@@ -42,7 +40,7 @@ class CoLAFlowPolicy(DenoisingPolicy):
     def posterior_mean(self, actions: torch.Tensor) -> torch.Tensor:
         # Fit the latent normalizer and form training targets with the same FP32 posterior.
         with torch.autocast(device_type=actions.device.type, enabled=False):
-            mu, _ = self.action_vae.encode(self.normalize_actions(actions))
+            mu, _ = self.action_vae.encode(super().encode_actions(actions))
         return mu
 
     def encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
@@ -50,4 +48,4 @@ class CoLAFlowPolicy(DenoisingPolicy):
 
     def decode_actions(self, latents: torch.Tensor) -> torch.Tensor:
         latents = self.latent_normalizer.unnormalize(latents)
-        return self.unnormalize_actions(self.action_vae.decode(latents))
+        return super().decode_actions(self.action_vae.decode(latents))

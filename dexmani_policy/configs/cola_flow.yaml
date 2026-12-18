@@ -1,5 +1,5 @@
 defaults:
-  - common/semantic_point
+  - common/dit_flow
   - _self_
   - eval: dexjoco
 
@@ -11,28 +11,3 @@ initialization:
 
 policy:
   _target_: dexmani_policy.policies.cola_flow.CoLAFlowPolicy
-  backbone:
-    n_layers: 6
-    hidden_dim: 768
-    n_head: 8
-    mlp_ratio: 4.0
-    p_drop_attn: 0.1
-    qkv_bias: false
-    qk_norm: true
-    timestep_embed_dim: 128
-
-  decoder:
-    action_repeat: 4
-    num_inference_steps: 10
-    time_sample_mode: beta
-    time_shift_alpha: 3.0  # 仅用于 shifted_uniform。
-
-optimizer:
-  weight_decay: 1.0e-3
-  betas: [0.9, 0.95]
-
-training:
-  lr_scheduler: cosine_with_min_lr
-  lr_min_ratio: 0.005
-  lr_warmup_steps: 5000
-  use_compile: true

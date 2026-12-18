@@ -91,12 +91,6 @@ class ConditionalUnet1D(nn.Module):
             nn.Conv1d(start_dim, input_dim, 1),
         )
 
-    def prepare_sampling(self, context, timesteps):
-        def predict(x, step):
-            return self(x, timesteps[step], context)
-
-        return predict
-
     def forward(self, x: torch.Tensor, timestep: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
         x = x.transpose(1, 2)
         t_embed = self.diffusion_step_encoder(timestep.expand(x.shape[0]))

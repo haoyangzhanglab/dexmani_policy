@@ -3,7 +3,6 @@
 import torch
 from torch import nn
 
-from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS
 from dexmani_policy.models.action.backbones.sat import PANDA_EEF_ALLEGRO_JOINTS, XARM7_XHAND_JOINTS, SATBackbone
 from dexmani_policy.models.action.denoising.flow import RectifiedFlow
 from dexmani_policy.models.obs.fusion.semantic_point import SemanticPointObsEncoder
@@ -37,7 +36,6 @@ class SATObsEncoder(nn.Module):
 
 class SATPolicy(DenoisingPolicy):
     supported_action_keys = ("action", "action_rotvec")
-    required_identity_fields = CALIBRATED_POINT_CLOUD_FIELDS
     decay_all_decoder_params = True  # SAT applies AdamW decay to the whole action backbone.
 
     def __init__(

@@ -1,5 +1,5 @@
 defaults:
-  - common/train
+  - common/diffusion
   - vision: resnet18
   - _self_
   - eval: dexmani_sim
@@ -34,22 +34,6 @@ policy:
       antialias: true  # Resize the full frame before color augmentation and padding.
       readout: avg
       out_dim: 512
-
-  backbone:
-    diffusion_step_embed_dim: 128
-    down_dims: [256, 512, 1024]
-    kernel_size: 5
-    n_groups: 8
-    cond_predict_scale: true
-
-  decoder:
-    action_repeat: 1
-    clip_sample: true
-    num_training_steps: 100
-    num_inference_steps: 10
-    prediction_type: sample
-    sampler: ddim  # ddim 或 ddpm，仅影响推理。
-    timestep_spacing: leading  # trailing 从最后一个训练噪声级开始。
 
 training:
   use_compile: true

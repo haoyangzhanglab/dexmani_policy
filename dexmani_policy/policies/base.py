@@ -16,7 +16,6 @@ class BasePolicy(nn.Module):
     obs_encoder: nn.Module
     action_decoder: nn.Module
     normalizer: LinearNormalizer
-    required_identity_fields: frozenset[str] = frozenset()
     supported_action_keys: tuple[str, ...]
     supports_rtc = False
     mask_action_padding = False
@@ -44,13 +43,13 @@ class BasePolicy(nn.Module):
     def encode_obs(self, obs_dict: dict) -> torch.Tensor:
         return self.obs_encoder(self.preprocess_obs(obs_dict))
 
-    def normalize_actions(self, actions: torch.Tensor) -> torch.Tensor:
-        """Map physical actions to normalized coordinates, keeping the same shape."""
+    def encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
+        """Continuous policies use normalized actions directly as training targets."""
         if self.center_rotvec:
             actions = rebase_eef_rotvec(actions)
         return self.normalizer["action"].normalize(actions)
 
-    def unnormalize_actions(self, actions: torch.Tensor) -> torch.Tensor:
+    def decode_actions(self, actions: torch.Tensor) -> torch.Tensor:
         """Restore physical units and the robot's rotation reference."""
         actions = self.normalizer["action"].unnormalize(actions)
         return rebase_eef_rotvec(actions) if self.center_rotvec else actions
@@ -63,9 +62,9 @@ class BasePolicy(nn.Module):
     def action_backbone(self):
         return self.action_decoder
 
-    def compile_backbone(self, **compile_kwargs) -> None:
-        self.action_backbone.compile(**compile_kwargs)
-        self.compile_mode = compile_kwargs.get("mode", "default")
+    def compile_backbone(self, *, mode: str) -> None:
+        self.action_backbone.compile(mode=mode)
+        self.compile_mode = mode
 
 
 class DenoisingPolicy(BasePolicy):
@@ -80,17 +79,10 @@ class DenoisingPolicy(BasePolicy):
         """Shape of a single initial noise trajectory, before decoding or cropping."""
         return self.action_backbone.action_shape
 
-    def encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
-        return self.normalize_actions(actions)
-
     def forward(self, batch: dict, **loss_inputs) -> tuple[torch.Tensor, dict]:
         cond = self.encode_obs(batch["obs"])
         targets = self.encode_actions(batch["action"])
         return self.action_decoder(cond, targets, **loss_inputs)
-
-    def decode_actions(self, prediction: torch.Tensor) -> torch.Tensor:
-        """Convert a denoised sequence into a full window of physical actions."""
-        return self.unnormalize_actions(prediction)
 
     def prepare_rtc_prefix(self, prefix, delay_steps, cap, batch_size):
         """Check physical actions on the input device. Transfer only an active prefix."""
@@ -132,7 +124,7 @@ class DenoisingPolicy(BasePolicy):
         with torch.inference_mode(inference), torch.no_grad():
             rtc = None
             if prefix is not None:
-                prefix = self.normalize_actions(prefix)
+                prefix = self.encode_actions(prefix)
                 rtc = RTCGuidance(prefix, self.action_start_index, delay_steps, rtc_guidance_cap)
             cond = self.encode_obs(obs_dict)
             prediction = self.action_decoder.conditional_sample(cond, noise=noise, generator=generator, rtc=rtc)

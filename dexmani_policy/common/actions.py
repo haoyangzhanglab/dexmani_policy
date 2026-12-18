@@ -12,12 +12,10 @@ def validate_action_steps(action_steps: int, future_steps: int) -> int:
     return action_steps
 
 
-def action_window(horizon: int, n_obs_steps: int, n_action_steps: int = 1) -> tuple[int, int]:
+def action_window(horizon: int, n_obs_steps: int) -> tuple[int, int]:
     """Return the current action's index and the number of actions available from there."""
     start = positive_int(n_obs_steps, "n_obs_steps") - 1
-    future_steps = positive_int(horizon, "horizon") - start
-    validate_action_steps(n_action_steps, future_steps)
-    return start, future_steps
+    return start, positive_int(horizon, "horizon") - start
 
 
 def arm_hand_dims(action_dim: int) -> tuple[int, int]:

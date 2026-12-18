@@ -67,27 +67,19 @@ def experiment_config(cfg):
 
 def build_eval_protocol(runner):
     """Record the settings used by this rollout, including inference overrides."""
-    import torch
-
     info = runner.policy.info
-    cfg = runner.policy.config
     protocol = {
-        "simulator": runner.simulator, "task_name": info.task_name, "action_key": cfg["action_key"],
+        "simulator": runner.simulator, "task_name": info.task_name, "action_key": runner.policy.config["action_key"],
         "control_dt_s": info.control_dt_s, "action_steps": runner.action_steps,
         "inference_steps": info.inference_steps, "compile_mode": info.compile_mode,
         "skip_intermediate_observations": runner.skip_intermediate_observations,
-        "deterministic_cudnn": torch.backends.cudnn.deterministic,
-        "cudnn_allow_tf32": torch.backends.cudnn.allow_tf32,
         "env_kwargs": runner.env_kwargs,
     }
     if info.sampler is not None:
         protocol.update(sampler=info.sampler, timestep_spacing=info.timestep_spacing)
     if info.inference_init is not None:
         protocol["inference_init"] = info.inference_init
-    if runner.simulator == "dexmani_sim":
-        protocol["env_rebuild_interval"] = 1
-    else:
-        protocol["train_group"] = cfg["train_group"]
+    if runner.simulator == "dexjoco":
         protocol["blend_actions"] = runner.action_blender is not None
     return protocol
 

@@ -4,7 +4,6 @@ import torch
 from torch import nn
 
 from dexmani_policy.common.actions import validate_single_arm_dexjoco
-from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS
 from dexmani_policy.common.rotation import quaternion_to_rotvec
 from dexmani_policy.models.action.backbones.hantoken import HanTokenBackbone
 from dexmani_policy.models.layers import StateEncoder
@@ -40,7 +39,6 @@ class HanTokenPolicy(BasePolicy):
     """Predict only the future steps and exclude padded targets from the loss."""
 
     supported_action_keys = ("action_rotvec",)
-    required_identity_fields = CALIBRATED_POINT_CLOUD_FIELDS
     mask_action_padding = True
     noise_shape = None
 
@@ -66,7 +64,7 @@ class HanTokenPolicy(BasePolicy):
     def predict_normalized(self, obs_dict: dict) -> torch.Tensor:
         proprio = obs_dict["proprio"][:, -1]
         rotvec = quaternion_to_rotvec(proprio[:, 3:7])
-        normalized_current = self.normalize_actions(torch.cat((proprio[:, :3], rotvec, proprio[:, 7:]), dim=-1))
+        normalized_current = self.encode_actions(torch.cat((proprio[:, :3], rotvec, proprio[:, 7:]), dim=-1))
         return self.action_decoder(self.encode_obs(obs_dict), normalized_current)
 
     def loss_weight(self, batch: dict) -> int:
@@ -74,7 +72,7 @@ class HanTokenPolicy(BasePolicy):
 
     def forward(self, batch: dict) -> tuple[torch.Tensor, dict]:
         action_pred = self.predict_normalized(batch["obs"])
-        normalized_actions = self.normalize_actions(batch["action"][:, self.action_start_index:])
+        normalized_actions = self.encode_actions(batch["action"][:, self.action_start_index:])
         valid = batch["action_valid"][:, self.action_start_index:]
         error = (action_pred.float() - normalized_actions.float()).abs()
         loss = (error.mean(dim=-1) * valid).sum() / valid.sum()
@@ -89,4 +87,4 @@ class HanTokenPolicy(BasePolicy):
             raise ValueError("HanToken directly regresses actions and accepts no sampling noise")
         if rtc_prefix is not None or delay_steps or rtc_guidance_cap:
             raise NotImplementedError("HanToken does not support RTC")
-        return self.unnormalize_actions(self.predict_normalized(obs_dict))
+        return self.decode_actions(self.predict_normalized(obs_dict))

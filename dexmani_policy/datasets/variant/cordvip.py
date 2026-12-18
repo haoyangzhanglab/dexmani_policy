@@ -18,8 +18,8 @@ class CordViPPretrainDataset(EpisodeWindowDataset):
                 raise ValueError(f"{store.path}: contact_map must be floating point")
         super().__init__(store, horizon=n_obs_steps, n_obs_steps=n_obs_steps, **window)
 
-    def window_batch(self, batch, frames, seeds):
-        local = frames.local
+    def window_batch(self, indices, _):
+        batch, local, _ = self.read_windows(indices)
         obs = {key: torch.from_numpy(batch[key]) for key in self.sensor_modalities}
         result = {"obs": obs, "joint_history_mask": torch.from_numpy(local < local[:, -1:])}
         if "contact_map" in batch:

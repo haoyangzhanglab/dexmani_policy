@@ -3,7 +3,6 @@
 import torch
 
 from dexmani_policy.common.actions import arm_hand_dims
-from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS
 from dexmani_policy.models.action.backbones.ditx import DiTX
 from dexmani_policy.models.action.denoising.flow import RectifiedFlow
 from dexmani_policy.models.action.hand_codec.codebook import HandStateCodebook
@@ -13,7 +12,6 @@ from dexmani_policy.policies.base import DenoisingPolicy
 
 class DQRISEPolicy(DenoisingPolicy):
     supported_action_keys = ("action", "action_rotvec")
-    required_identity_fields = CALIBRATED_POINT_CLOUD_FIELDS
 
     def __init__(
         self, horizon: int, n_obs_steps: int, action_dim: int,
@@ -31,10 +29,10 @@ class DQRISEPolicy(DenoisingPolicy):
         self.hand_codebook = HandStateCodebook(self.hand_dim, num_codes)
 
     def encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
-        arm, hand = self.normalize_actions(actions).split((self.arm_dim, self.hand_dim), dim=-1)
+        arm, hand = super().encode_actions(actions).split((self.arm_dim, self.hand_dim), dim=-1)
         return torch.cat((arm, self.hand_codebook.encode(hand)), dim=-1)
 
     def decode_actions(self, prediction: torch.Tensor) -> torch.Tensor:
         arm = prediction[..., :-1]
         hand = self.hand_codebook.decode(prediction[..., -1])
-        return self.unnormalize_actions(torch.cat((arm, hand), dim=-1))
+        return super().decode_actions(torch.cat((arm, hand), dim=-1))

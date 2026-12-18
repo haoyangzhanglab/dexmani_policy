@@ -49,7 +49,7 @@ class DiffusionDecoder(ActionDenoiser):
         alpha_bar = scheduler.alphas_cumprod
         levels = torch.stack((alpha_bar.sqrt(), (1 - alpha_bar).sqrt()), dim=-1)
         self.register_buffer("noise_levels", levels, persistent=False)
-        # diffusers 0.27 can append -1 through floating-point arange for trailing grids.
+        # Floating-point trailing grids can include an extra -1.
         self.register_buffer("timesteps", scheduler.timesteps[:self.num_inference_steps], persistent=False)
         # Both samplers end at x_0 (alpha=1, sigma=0).
         grid = torch.cat((levels[self.timesteps], levels.new_tensor([[1, 0]])))
@@ -103,14 +103,13 @@ class DiffusionDecoder(ActionDenoiser):
                 guidance = alpha[1:] * sigma[:-1] - alpha[:-1] * sigma[1:]
             guidance *= (alpha[:-1] * sigma[:-1]).reciprocal().clamp(max=rtc.cap)
 
-        predict = self.model.prepare_sampling(cond, self.timesteps)
         sample = self.initial_sample(cond, noise, generator)
         for i in range(self.num_inference_steps):
             final = i == self.num_inference_steps - 1
             with torch.set_grad_enabled(rtc is not None):
                 if rtc is not None:
                     sample.requires_grad_()
-                model_output = predict(sample, i)
+                model_output = self.model(sample, self.timesteps[i], cond)
                 x0_pred = self.predict_x0(sample, model_output, alpha[i], sigma[i])
                 if rtc is not None:
                     correction = rtc.correction(x0_pred, sample, self.clip_range)

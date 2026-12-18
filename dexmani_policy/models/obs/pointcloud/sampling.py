@@ -12,7 +12,7 @@ def sample_farthest_points(
     if not 1 <= num_samples <= pointcloud.size(1):
         raise ValueError(f"FPS requires 1 to {pointcloud.size(1)} samples, got {num_samples}")
     if random_start:
-        # PyTorch3D starts at index zero. Swap in one uniformly sampled point per cloud.
+        # Swap in random starts as a batch to avoid PyTorch3D's per-cloud device sync.
         batch, count, _ = pointcloud.shape
         rows = torch.arange(batch, device=pointcloud.device)
         starts = torch.randint(count, (batch,), device=pointcloud.device)
@@ -44,7 +44,7 @@ def sample_knn_patches(
     xyz: torch.Tensor, num_patches: int, group_size: int, *, random_start: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return FPS centers and kNN member indices."""
-    if group_size > xyz.size(1):
+    if not 1 <= group_size <= xyz.size(1):
         raise ValueError(f"Cannot sample {group_size} neighbors from {xyz.size(1)} points")
     from pytorch3d.ops import knn_points
 

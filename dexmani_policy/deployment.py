@@ -84,15 +84,9 @@ def load_policy(
     model.requires_grad_(False)
     if compile_mode is not None:
         model.compile_backbone(mode=compile_mode)
-    info = build_policy_info(inference_cfg, model, path, weights, action_steps=action_steps)
-    return PolicyRuntime(model, info, config=cfg, global_step=step, seed=seed)
-
-
-def build_policy_info(cfg, model, path, weights, *, action_steps=None) -> PolicyInfo:
-    decoder = cfg["policy"]["decoder"]
     if action_steps is None:
         action_steps = cfg["n_action_steps"]
-    return PolicyInfo(
+    info = PolicyInfo(
         checkpoint_path=str(path),
         weights=weights,
         inference_steps=decoder["num_inference_steps"],
@@ -112,6 +106,7 @@ def build_policy_info(cfg, model, path, weights, *, action_steps=None) -> Policy
         control_dt_s=cfg["control_dt_s"],
         data_processing=cfg["data_processing"],
     )
+    return PolicyRuntime(model, info, config=cfg, global_step=step, seed=seed)
 
 
 class PolicyRuntime:
@@ -151,6 +146,9 @@ class PolicyRuntime:
         output_device: str | torch.device | None = None, **kwargs,
     ) -> torch.Tensor:
         """Predict independent observation windows. Use output_device="cpu" for control actions."""
+        for name, width in self.observation_dims.items():
+            if name in POINT_CLOUD_FIELDS and observations[name].shape[-1] > width:
+                observations = {**observations, name: observations[name][..., :width]}
         if self.calibrated_rgb_hw is not None:
             # Transfer both matrices together so an external CUDA batch synchronizes only once.
             camera = torch.cat((observations["camera_intrinsic"], observations["camera_extrinsic"]), dim=-1)
@@ -192,11 +190,14 @@ class PolicyRuntime:
         return prediction[0].contiguous().numpy()
 
     def warmup(self, observation, *, rtc_delay=0, rtc_guidance_cap=None):
+        observations = self.prepare_observations(observation)
         generator_state = self.generator.get_state()
         try:
-            prefix = self.predict(observation)
+            prefix = self.predict_prepared(observations, output_device="cpu")
             if rtc_guidance_cap is not None:
-                self.predict(observation, rtc_prefix=prefix, delay_steps=rtc_delay,
-                             rtc_guidance_cap=rtc_guidance_cap)
+                self.predict_prepared(
+                    observations, rtc_prefix=prefix, delay_steps=rtc_delay,
+                    rtc_guidance_cap=rtc_guidance_cap, output_device="cpu",
+                )
         finally:
             self.generator.set_state(generator_state)

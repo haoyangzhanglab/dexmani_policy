@@ -1,69 +1,48 @@
 """Build the configured dataset, bind its training split, and start or resume optimization."""
 
-from typing import TYPE_CHECKING
-
-from hydra.utils import get_class, get_method
+from hydra.utils import get_class, get_method, instantiate
 
 from dexmani_policy.common.actions import validate_control_dt
 from dexmani_policy.common.validation import positive_int
 
-if TYPE_CHECKING:
-    from dexmani_policy.evaluation.runners.base import EpisodeRunner
-    from dexmani_policy.policies.base import BasePolicy
 
-
-def build_dataset(cfg, *, validation=False):
-    """Build training windows or recover the held-out split of a saved run."""
-    options = dict(cfg["dataset"])
-    dataset_class = get_class(options.pop("_target_"))
+def build_dataset(cfg):
+    """Align demonstration windows with the policy and simulator action layout."""
     policy_cfg = cfg["policy"]
-    policy_class: type[BasePolicy] = get_class(policy_cfg["_target_"])
-    runner_class: type[EpisodeRunner] = get_class(cfg["env_runner"]["_target_"])
+    policy_class = get_class(policy_cfg["_target_"])
+    runner_class = get_class(cfg["env_runner"]["_target_"])
     action_key = cfg["action_key"]
     for component in (policy_class, runner_class):
         if action_key not in component.supported_action_keys:
             raise ValueError(f"{component.__name__} does not support {action_key=}")
     encoder = policy_cfg["encoder"]
-    dataset = dataset_class(
+    return instantiate(
+        cfg["dataset"], _convert_="all",
         zarr_path=cfg["zarr_path"], action_key=action_key, horizon=cfg["horizon"],
         n_obs_steps=cfg["n_obs_steps"], n_action_steps=cfg["n_action_steps"],
         mask_action_padding=policy_class.mask_action_padding,
-        pc_dim=encoder.get("pc_dim"), rgb_config=encoder.get("rgb"), **options,
+        pc_dim=encoder.get("pc_dim"), rgb_config=encoder.get("rgb"),
     )
-    if validation:
-        bind_training_data(cfg, dataset, verify=True)
-        return dataset.get_validation_dataset()
-    return dataset
-
-
-def bind_training_data(cfg, dataset, *, verify):
-    """Record a new split or verify it before resuming or reading held-out windows."""
-    from dexmani_policy.datasets.loader import WINDOW_SHUFFLE
-
-    store = dataset.episode_store
-    store.validate_task(cfg["task_name"])
-    metadata = dataset.training_metadata()
-    if cfg["dataloader"]["shuffle"]:
-        metadata["window_shuffle"] = WINDOW_SHUFFLE
-    if verify:
-        # Optional fields must also match when a split or shuffling is removed.
-        for key in metadata.keys() | {"validation_episodes", "window_shuffle"}:
-            if key == "control_dt_s":
-                validate_control_dt(metadata[key], cfg[key])
-            elif cfg.get(key, ...) != metadata.get(key, ...):
-                raise ValueError(f"Dataset or sampling differs from the checkpoint: {key}")
-    else:
-        cfg.update(metadata)
-        if dataset.action_key is not None:
-            cfg["normalization"] = {key: cfg["normalization"][key] for key in dataset.shape_meta}
 
 
 def prepare_training(cfg, dataset, *, resume):
-    """Bind the actual demonstration split and convert epoch budgets to optimizer steps."""
+    """Bind the demonstration split and convert epoch budgets to optimizer steps."""
     from dexmani_policy.datasets.loader import WindowDataLoader
 
-    bind_training_data(cfg, dataset, verify=resume)
-    cfg["zarr_path"] = dataset.episode_store.path
+    store = dataset.episode_store
+    store.validate_task(cfg["task_name"])
+    cfg["zarr_path"] = store.path
+    metadata = dataset.training_metadata()
+    if resume:
+        for key in metadata.keys() | {"validation_episodes"}:
+            if key == "control_dt_s":
+                validate_control_dt(metadata[key], cfg[key])
+            elif cfg.get(key) != metadata.get(key):
+                raise ValueError(f"Dataset or sampling differs from the checkpoint: {key}")
+    else:
+        cfg.update(metadata)
+        cfg["normalization"] = {key: cfg["normalization"][key] for key in dataset.shape_meta}
+
     training = cfg["training"]
     loader = WindowDataLoader(
         dataset, seed=training["seed"], accumulation=training["gradient_accumulation_steps"], **cfg["dataloader"],

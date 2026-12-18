@@ -37,18 +37,18 @@ def build_optimizer(
     obs_lr: float, obs_weight_decay: float, eps: float = 1e-8,
 ) -> torch.optim.AdamW:
     """Check trainable parameter coverage and retain parameter names for resume."""
+    groups = adamw_groups(model.action_decoder, lr, weight_decay, decay_all=model.decay_all_decoder_params)
     if nonnegative_float(obs_lr, "optimizer.obs_lr") == 0:
         model.obs_encoder.requires_grad_(False).eval()
-    groups = adamw_groups(model.action_decoder, lr, weight_decay, decay_all=model.decay_all_decoder_params)
-    groups += adamw_groups(model.obs_encoder, obs_lr, obs_weight_decay, decay_all=model.decay_all_encoder_params)
+    else:
+        groups += adamw_groups(model.obs_encoder, obs_lr, obs_weight_decay, decay_all=model.decay_all_encoder_params)
     groups = [group for group in groups if group["params"]]
     names = {param: name for name, param in model.named_parameters() if param.requires_grad}
     for group in groups:
         group["param_names"] = [names.pop(p) for p in group["params"]]
     if names:
         raise ValueError(f"Trainable parameters missing from optimizer: {list(names.values())}")
-    beta1, beta2 = betas
-    return torch.optim.AdamW(groups, lr=lr, betas=(beta1, beta2), eps=eps, fused=next(model.parameters()).is_cuda)
+    return torch.optim.AdamW(groups, lr=lr, betas=tuple(betas), eps=eps, fused=next(model.parameters()).is_cuda)
 
 
 def build_lr_scheduler(optimizer, name, num_warmup_steps, num_training_steps, *, global_step=0, lr_min_ratio=None):

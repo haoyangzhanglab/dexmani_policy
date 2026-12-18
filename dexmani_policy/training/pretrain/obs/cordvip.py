@@ -9,7 +9,7 @@ from hydra.utils import instantiate
 from dexmani_policy.common.io import load_checkpoint, module_state, save_checkpoint
 from dexmani_policy.datasets.loader import WindowDataLoader
 from dexmani_policy.models.obs.intermediate.cordvip import CordViPPretrainModel
-from dexmani_policy.training.initialization import bind_pretraining, initialize_policy, normalizer_states
+from dexmani_policy.training.initialization import bind_pretraining, initialize_policy
 from dexmani_policy.training.setup import prepare_training
 from dexmani_policy.training.trainer import Trainer, training_precision
 
@@ -74,12 +74,12 @@ def initialize_cordvip(cfg, dataset):
     bind_pretraining(cfg, dataset, "cordvip", prior["task_name"], prior["train_episode_ids"],
                      prior["encoder_state"] | prior["normalizer_state"])
     processing = cfg["data_processing"] or {}
-    # Keep the coordinate system in which the encoder was trained.
+    inherited = {}
     for key in dataset.sensor_modalities:
         if prior["data_processing"].get(key) != processing.get(key):
             raise ValueError(f"CordViP encoder and policy dataset differ in {key} preprocessing")
         cfg["normalization"][key] = prior["normalization"][key]
-    inherited = normalizer_states(prior["normalizer_state"], dataset.sensor_modalities)
+        inherited[key] = module_state(prior["normalizer_state"], key)
     model = initialize_policy(cfg, dataset, inherited=inherited)
     model.obs_encoder.load_state_dict(prior["encoder_state"])
     return model

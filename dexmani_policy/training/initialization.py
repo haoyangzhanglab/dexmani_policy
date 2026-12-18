@@ -4,7 +4,6 @@ import hashlib
 
 import torch
 
-from dexmani_policy.common.io import module_state
 from dexmani_policy.models.build import build_policy
 
 
@@ -53,7 +52,3 @@ def initialize_policy(cfg, dataset, *, inherited=None):
         model.obs_encoder.rgb_encoder.load_pretrained(source)
     dataset.fit_normalizer(model.normalizer, inherited=inherited, center_rotvec=model.center_rotvec)
     return model.to(device=cfg["training"]["device"], dtype=torch.float32)
-
-
-def normalizer_states(state, keys):
-    return {key: module_state(state, key) for key in keys}

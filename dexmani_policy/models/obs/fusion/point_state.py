@@ -21,7 +21,6 @@ class PointStateObsEncoder(nn.Module):
         self.pc_encoder = pointnet(input_channels=pc_dim, output_channels=pc_out_dim)
         self.state_encoder = StateEncoder(state_dim, state_out_dim)
         self.state_key = state_key
-        self.pc_dim = pc_dim
         self.num_points = num_points
         self.n_obs_steps = n_obs_steps
         self.fps_random_start = fps_random_start
@@ -29,8 +28,7 @@ class PointStateObsEncoder(nn.Module):
 
     def forward(self, obs: dict) -> torch.Tensor:
         pc = subsample_points(
-            obs["point_cloud"][..., :self.pc_dim], self.num_points,
-            random_start=self.training and self.fps_random_start,
+            obs["point_cloud"], self.num_points, random_start=self.training and self.fps_random_start,
         )
         obs_features = torch.cat((self.pc_encoder(pc), self.state_encoder(obs[self.state_key])), dim=-1)
         return obs_features.unflatten(0, (-1, self.n_obs_steps)).flatten(1)

@@ -8,23 +8,12 @@ from hydra.utils import get_method
 from omegaconf import OmegaConf
 
 from dexmani_policy.models.obs.rgb.presets import VISION_PRESETS
-from dexmani_policy.training.setup import build_dataset
-
-__all__ = ["build_dataset", "load_config", "main"]
-
-CONFIG_ROOT = Path(__file__).resolve().with_name("configs")
 
 for name, preset in VISION_PRESETS.items():
     ConfigStore.instance().store(group="vision", name=name, node=preset, package="_global_")
 
 
-def load_config(config, overrides=()):
-    """Compose a recipe for interactive inspection without starting a run."""
-    with hydra.initialize_config_dir(config_dir=str(CONFIG_ROOT), version_base=None):
-        return hydra.compose(config_name=config, overrides=list(overrides))
-
-
-@hydra.main(version_base=None, config_path=str(CONFIG_ROOT))
+@hydra.main(version_base=None, config_path="configs")
 def main(cfg):
     from dexmani_policy.common.runtime import set_seed
 

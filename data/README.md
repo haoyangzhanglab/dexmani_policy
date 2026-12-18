@@ -1,12 +1,19 @@
 # 第三方模型权重
 
-`data/pretrained/` 存放第三方发布的模型权重及配套配置。安装[项目依赖](../README.md#安装与数据准备)后，在仓库根目录按需下载。
+`data/pretrained/` 仅存放第三方公开发布的模型权重、配套配置和许可文件。当前[视觉配方](../dexmani_policy/models/obs/rgb/presets.py)支持以下两种 DINO 权重。
 
-| 模型与来源 | 视觉配置 | 下载命令 | 默认目录 |
-| --- | --- | --- | --- |
-| [DINOv3 ViT-S/16](https://huggingface.co/timm/vit_small_patch16_dinov3.lvd1689m) | `vision=dinov3` | `./scripts/download_pretrained.sh dinov3` | `data/pretrained/dinov3-small/` |
-| [DINOv2 ViT-S/14](https://huggingface.co/facebook/dinov2-small) | `vision=dinov2` | `./scripts/download_pretrained.sh dinov2` | `data/pretrained/dinov2-small/` |
+| 权重来源 | 视觉配方 | 本地目录 |
+| --- | --- | --- |
+| [DINOv3 ViT-S/16](https://huggingface.co/timm/vit_small_patch16_dinov3.lvd1689m) | `vision=dinov3` | `data/pretrained/dinov3-small/` |
+| [DINOv2 ViT-S/14](https://huggingface.co/facebook/dinov2-small) | `vision=dinov2` | `data/pretrained/dinov2-small/` |
 
-[下载脚本](../scripts/download_pretrained.sh)默认下载 DINOv3，保存路径取自[视觉配置](../dexmani_policy/models/obs/rgb/presets.py)。已有权重时，用 `initialization.rgb=/path/to/model` 指向包含 `config.json` 和 `model.safetensors` 的目录，并选择对应的 `vision`。
+[安装依赖](../README.md#安装与数据准备)后，在仓库根目录按需运行[下载脚本](../scripts/download_pretrained.sh)。
 
-权重的使用与分发请遵循各模型发布方的许可条款。
+```bash
+./scripts/download_pretrained.sh dinov3  # 语义点云配方默认使用
+./scripts/download_pretrained.sh dinov2  # 配合 vision=dinov2
+```
+
+已有权重时，选择对应的 `vision`，用 `initialization.rgb=/path/to/model` 指向包含 `config.json` 和 `model.safetensors` 的目录。
+
+使用与分发权重时请遵循各模型发布方的许可条款。
