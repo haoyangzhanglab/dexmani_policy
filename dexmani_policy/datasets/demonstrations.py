@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-import numpy as np
 import torch
 
 from dexmani_policy.common.observations import observation_tensors
@@ -40,18 +39,12 @@ class DemonstrationDataset(EpisodeWindowDataset):
 
         super().__init__(store, action_key=action_key, **window)
 
-    def get_batch(self, index):
-        indices, epoch_key = index if isinstance(index, tuple) else (index, None)
-        batch, valid, _ = self.read_windows(indices)
+    def window_batch(self, batch, frames, seeds):
         actions = torch.from_numpy(batch.pop(self.action_key))
-        seeds = None
-        if self.has_random_augmentation:
-            # Worker assignment and batch size must not affect a window's augmentation.
-            seeds = [None] * len(indices) if epoch_key is None else (indices.astype(np.uint64) ^ epoch_key).tolist()
-            if self.augmentations:
-                augment_windows(batch, self.augmentations, seeds)
+        if seeds is not None and self.augmentations:
+            augment_windows(batch, self.augmentations, seeds)
         obs = observation_tensors(batch, self.rgb_config, color_aug=self.rgb_color_aug, seeds=seeds)
         result = {"obs": obs, "action": actions}
-        if valid is not None:
-            result["action_valid"] = torch.from_numpy(valid)
+        if self.return_action_mask:
+            result["action_valid"] = torch.from_numpy(frames.valid)
         return result

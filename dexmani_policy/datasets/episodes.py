@@ -47,7 +47,7 @@ class EpisodeStore:
 
         self.episode_ids = source_episode_ids(self.attrs, self.meta, len(ends))
 
-        fields = group["data"]
+        self.arrays = group["data"]
         self.data = {}
         self.frame_shapes = {}
         for key in keys:
@@ -55,7 +55,7 @@ class EpisodeStore:
             if source != key:
                 processing = self.attrs["data_processing"]
                 processing[key] = processing[source]
-            array = self.data[key] = fields[source]
+            array = self.data[key] = self.arrays[source]
             width = pc_dim if key in POINT_CLOUD_FIELDS else None
             validate_frame_array(key, array, width=width)
             if array.shape[0] != ends[-1]:

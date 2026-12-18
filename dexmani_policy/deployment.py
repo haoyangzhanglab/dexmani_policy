@@ -45,7 +45,7 @@ class PolicyInfo:
 @torch.inference_mode(False)  # RTC needs ordinary weights even when the caller is in inference mode.
 def load_policy(
     path, *, weights=None, inference_steps=None, sampler=None, timestep_spacing=None, inference_init=None,
-    device="cuda:0", seed=0, compile_mode=None,
+    action_steps=None, device="cuda:0", seed=0, compile_mode=None,
 ):
     """Restore the policy and its effective settings for inference or evaluation."""
     path = Path(path).expanduser().resolve()
@@ -84,12 +84,14 @@ def load_policy(
     model.requires_grad_(False)
     if compile_mode is not None:
         model.compile_backbone(mode=compile_mode)
-    info = build_policy_info(inference_cfg, model, path, weights)
+    info = build_policy_info(inference_cfg, model, path, weights, action_steps=action_steps)
     return PolicyRuntime(model, info, config=cfg, global_step=step, seed=seed)
 
 
-def build_policy_info(cfg, model, path, weights) -> PolicyInfo:
+def build_policy_info(cfg, model, path, weights, *, action_steps=None) -> PolicyInfo:
     decoder = cfg["policy"]["decoder"]
+    if action_steps is None:
+        action_steps = cfg.get("action_steps_by_task", {}).get(cfg["task_name"], cfg["n_action_steps"])
     return PolicyInfo(
         checkpoint_path=str(path),
         weights=weights,
@@ -102,7 +104,7 @@ def build_policy_info(cfg, model, path, weights) -> PolicyInfo:
         task_name=cfg["task_name"],
         observation_fields=tuple(cfg["dataset"]["sensor_modalities"]),
         n_obs_steps=cfg["n_obs_steps"],
-        n_action_steps=validate_action_steps(cfg["n_action_steps"], model.future_steps),
+        n_action_steps=validate_action_steps(action_steps, model.future_steps),
         future_steps=model.future_steps,
         control_action_dim=cfg["shape_meta"]["action"][-1],
         action_mode={"action": "joint", "action_ee": "eef", "action_rotvec": "eef_rotvec"}[cfg["action_key"]],
@@ -123,9 +125,11 @@ class PolicyRuntime:
             tuple(config["shape_meta"]["rgb"][:2]) if "camera_intrinsic" in info.observation_fields else None
         )
         self.generator = torch.Generator(device=next(model.parameters()).device).manual_seed(seed)
+        self.episode_context = None
 
     def reset_episode(self, *, seed=None):
         self.generator.manual_seed(self.generator.initial_seed() if seed is None else seed)
+        self.episode_context = None
 
     def prepare_observations(self, observation):
         n_obs_steps = self.info.n_obs_steps
@@ -148,7 +152,7 @@ class PolicyRuntime:
         self, observations: dict[str, torch.Tensor], *, generator: torch.Generator | None = None,
         output_device: str | torch.device | None = None, **kwargs,
     ) -> torch.Tensor:
-        """Check external camera calibration. Use output_device="cpu" for control actions."""
+        """Predict independent windows with their episode inputs, including 3D FDP query_points."""
         if self.calibrated_rgb_hw is not None:
             # Transfer both matrices together so an external CUDA batch synchronizes only once.
             camera = torch.cat((observations["camera_intrinsic"], observations["camera_extrinsic"]), dim=-1)
@@ -183,18 +187,24 @@ class PolicyRuntime:
             noise = torch.as_tensor(noise).unsqueeze(0)
         if rtc_prefix is not None:
             rtc_prefix = torch.from_numpy(np.ascontiguousarray(rtc_prefix)).unsqueeze(0)
+        observations = self.prepare_observations(observation)
+        if self.episode_context is None:
+            self.episode_context = self.model.episode_context(observations)
+        observations.update(self.episode_context)
         prediction = self.predict_prepared(
-            self.prepare_observations(observation), noise=noise, rtc_prefix=rtc_prefix,
+            observations, noise=noise, rtc_prefix=rtc_prefix,
             delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap, output_device="cpu",
         )
         return prediction[0].contiguous().numpy()
 
     def warmup(self, observation, *, rtc_delay=0, rtc_guidance_cap=None):
         generator_state = self.generator.get_state()
+        context = self.episode_context
         try:
             prefix = self.predict(observation)
             if rtc_guidance_cap is not None:
                 self.predict(observation, rtc_prefix=prefix, delay_steps=rtc_delay,
                              rtc_guidance_cap=rtc_guidance_cap)
         finally:
+            self.episode_context = context
             self.generator.set_state(generator_state)

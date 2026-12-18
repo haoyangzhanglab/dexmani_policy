@@ -25,6 +25,8 @@ def build_dataset(cfg, *, validation=False):
             raise ValueError(f"{component.__name__} does not support {action_key=}")
     encoder = policy_cfg["encoder"]
     modalities = policy_class.observation_fields(options.pop("sensor_modalities"), encoder)
+    if "num_queries" in policy_cfg:
+        options["num_queries"] = policy_cfg["num_queries"]
     dataset = dataset_class(
         zarr_path=cfg["zarr_path"], action_key=action_key, horizon=cfg["horizon"],
         n_obs_steps=cfg["n_obs_steps"], n_action_steps=cfg["n_action_steps"],
@@ -32,18 +34,18 @@ def build_dataset(cfg, *, validation=False):
         pc_dim=encoder.get("pc_dim"), rgb_config=encoder.get("rgb"), **options,
     )
     if validation:
-        bind_training_data(cfg, dataset, verify=True)
+        bind_training_data(cfg, dataset, verify=True, validation=True)
         return dataset.get_validation_dataset()
     return dataset
 
 
-def bind_training_data(cfg, dataset, *, verify):
+def bind_training_data(cfg, dataset, *, verify, validation=False):
     """Record a new split or verify it before resuming or reading held-out windows."""
     from dexmani_policy.datasets.loader import WINDOW_SHUFFLE
 
     store = dataset.episode_store
     store.validate_task(cfg["task_name"])
-    metadata = dataset.training_metadata()
+    metadata = dataset.training_metadata(validation=validation)
     if cfg["dataloader"]["shuffle"]:
         metadata["window_shuffle"] = WINDOW_SHUFFLE
     if verify:

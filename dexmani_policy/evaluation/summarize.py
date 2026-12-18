@@ -30,11 +30,8 @@ def summarize(root, *, by, evaluation):
 
         cfg = result["config"]
         cfg.update(protocol=result["protocol"], global_step=result["global_step"], weights=result["weights"])
-        training = cfg["training"]
-        # Expose omitted options to explicit --by queries before comparing effective settings.
-        if not training.setdefault("use_compile", False):
-            training.setdefault("compile_mode", None)
         group = (cfg["task_name"], cfg["policy_name"], *variant_values(cfg, by))
+        training = cfg["training"]
         seed = training.pop("seed")
         # Storage choices and disabled compiler options do not change the training recipe.
         cfg["dataset"].pop("stream_fields")

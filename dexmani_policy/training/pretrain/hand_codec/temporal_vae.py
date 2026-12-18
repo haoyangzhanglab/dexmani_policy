@@ -88,7 +88,7 @@ def iter_posterior_means(model, dataset, obs_keys):
     keys = [dataset.action_key, *obs_keys]
     for start in range(0, len(dataset), batch_size):
         indices = np.arange(start, min(start + batch_size, len(dataset)))
-        batch, _, _ = dataset.read_windows(indices, keys)
+        batch, _ = dataset.read_windows(indices, keys)
         actions = torch.as_tensor(batch[dataset.action_key], device=device)
         obs = {key: torch.as_tensor(batch[key], device=device) for key in obs_keys}
         frames = model.preprocess_obs(obs) if obs else None

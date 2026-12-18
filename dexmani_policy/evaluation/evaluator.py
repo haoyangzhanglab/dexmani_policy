@@ -56,7 +56,8 @@ def create_eval_directory(root: Path, directory: str | Path | None = None) -> Pa
 
 def experiment_config(cfg):
     """Keep the training settings used by --by and cross-seed comparisons, independent of the run directory."""
-    saved = {k: v for k, v in cfg.items() if k not in {"workspace", "zarr_path", "env_runner"}}
+    # The actual execution length, including CLI overrides, is recorded in protocol.action_steps.
+    saved = {k: v for k, v in cfg.items() if k not in {"workspace", "zarr_path", "env_runner", "action_steps_by_task"}}
     runtime = {"device", "log_interval_steps", "save_interval_steps"}
     saved["training"] = {k: v for k, v in cfg["training"].items() if k not in runtime}
     saved["dataloader"] = {k: cfg["dataloader"][k] for k in ("batch_size", "shuffle", "drop_last")}
@@ -117,13 +118,13 @@ def evaluate_policy(
     policy = load_policy(
         run_dir / Path(checkpoint).expanduser(), weights=weights, inference_steps=inference_steps,
         sampler=sampler, timestep_spacing=timestep_spacing, inference_init=inference_init,
-        compile_mode=compile_mode, device=device,
+        action_steps=action_steps, compile_mode=compile_mode, device=device,
     )
     checkpoint = Path(policy.info.checkpoint_path)
     env = policy.config["env_runner"].copy()
     runner_class = get_class(env.pop("_target_"))
     runner = runner_class(
-        policy, **env, action_steps=action_steps, blend_actions=blend_actions,
+        policy, **env, blend_actions=blend_actions,
         skip_intermediate_observations=skip_intermediate_observations,
     )
     groups = runner.episode_plan(eval_seeds, episodes_per_seed)

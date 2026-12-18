@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from dexmani_policy.common.actions import validate_action_steps
 from dexmani_policy.common.runtime import set_seed
 from dexmani_policy.evaluation import recording
 
@@ -21,15 +20,13 @@ class EpisodeRunner:
     action_blender: Callable[[np.ndarray, np.ndarray], None] | None = None
 
     def __init__(
-        self, policy: "PolicyRuntime", *, action_steps: int | None,
-        env_kwargs: dict[str, Any] | None = None, skip_intermediate_observations: bool = False,
+        self, policy: "PolicyRuntime", *, env_kwargs: dict[str, Any] | None = None,
+        skip_intermediate_observations: bool = False,
     ):
         self.policy = policy
         self.env_kwargs = env_kwargs or {}
         info = policy.info
         self.action_steps = info.n_action_steps
-        if action_steps is not None:
-            self.action_steps = validate_action_steps(action_steps, info.future_steps)
         self.skip_intermediate_observations = skip_intermediate_observations
         self.history_start = max(0, self.action_steps - info.n_obs_steps)
         self.physics_kwargs: dict[str, bool] = {}

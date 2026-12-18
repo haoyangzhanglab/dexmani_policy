@@ -1,6 +1,7 @@
 """Fixed-length windows with episode-local padding and aligned observation prefixes."""
 
 from copy import copy
+from typing import NamedTuple
 
 import numpy as np
 import torch
@@ -13,6 +14,13 @@ from dexmani_policy.common.rotation import rebase_eef_rotvec
 from dexmani_policy.common.runtime import map_dict
 from dexmani_policy.common.validation import positive_float
 from dexmani_policy.datasets.episodes import EpisodeStore
+
+
+class WindowFrames(NamedTuple):
+    episode: np.ndarray
+    local: np.ndarray
+    packed: np.ndarray
+    valid: np.ndarray
 
 
 class EpisodeWindowDataset(Dataset):
@@ -83,14 +91,21 @@ class EpisodeWindowDataset(Dataset):
 
     def __getitem__(self, index):
         """The sampler supplies a batch. A scalar fetches one example for inspection."""
-        if np.isscalar(index):
-            return map_dict(self.get_batch([index]), lambda x: x[0])
-        return self.get_batch(index)
+        indices, epoch_key = index if isinstance(index, tuple) else (index, None)
+        single = np.isscalar(indices)
+        indices = np.asarray([indices] if single else indices, dtype=np.int64)
+        batch, frames = self.read_windows(indices)
+        seeds = None
+        if self.has_random_augmentation:
+            # Augmentation follows the window, independent of batch size and worker assignment.
+            seeds = [None] * len(indices) if epoch_key is None else (indices.astype(np.uint64) ^ epoch_key).tolist()
+        result = self.window_batch(batch, frames, seeds)
+        return map_dict(result, lambda x: x[0]) if single else result
 
-    def get_batch(self, index):
+    def window_batch(self, batch, frames: WindowFrames, seeds):
         raise NotImplementedError
 
-    def training_metadata(self):
+    def training_metadata(self, *, validation=False):
         """Bind both splits to the actual source demonstrations and frame boundaries."""
         store = self.episode_store
         attrs = store.attrs
@@ -140,15 +155,15 @@ class EpisodeWindowDataset(Dataset):
                 field.offset[3:9] = 0
         normalizer.validate()
 
-    def read_windows(self, indices, keys=None):
-        """Return raw windows, optional action validity and episode-local observation indices."""
-        indices = np.asarray(indices, dtype=np.int64)[:, None]
+    def read_windows(self, indices: np.ndarray, keys=None) -> tuple[dict, WindowFrames]:
+        """Gather observations and targets once with shared, episode-local padding."""
+        indices = indices[:, None]
         if (indices < 0).any():
             raise IndexError("Negative window indices would silently pad the first episode")
         episode = np.searchsorted(self.window_offsets[1:], indices, side="right")
-        lengths = self.lengths[episode]
         local = indices - self.window_offsets[episode] + self.frame_offsets
-        valid = (local >= 0) & (local < lengths) if self.return_action_mask else None
+        lengths = self.lengths[episode]
+        valid = (local >= 0) & (local < lengths)
         np.clip(local, 0, lengths - 1, out=local)
         packed = self.packed_starts[episode] + local
         batch = {}
@@ -161,4 +176,4 @@ class EpisodeWindowDataset(Dataset):
             else:
                 rows = self.starts[episode] + local[:, :length]
                 batch[key] = self.episode_store.read_rows(key, rows)
-        return batch, valid, local[:, :self.n_obs_steps]
+        return batch, WindowFrames(episode[:, 0], local, packed, valid)

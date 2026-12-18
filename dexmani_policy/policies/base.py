@@ -36,6 +36,10 @@ class BasePolicy(nn.Module):
         """Select the fields to read before opening the demonstration store."""
         return fields
 
+    def episode_context(self, obs: dict) -> dict:
+        """Derive fixed inputs once from the initial observation of a rollout."""
+        return {}
+
     def preprocess_obs(self, obs_dict: dict) -> dict:
         # Flattening without checking the history can mix frames from different samples.
         frames = self.normalizer.normalize(obs_dict)
@@ -46,7 +50,7 @@ class BasePolicy(nn.Module):
             frames[key] = value.flatten(0, 1)
         return frames
 
-    def encode_obs(self, obs_dict: dict) -> torch.Tensor:
+    def encode_obs(self, obs_dict: dict) -> torch.Tensor | tuple[torch.Tensor, ...]:
         return self.obs_encoder(self.preprocess_obs(obs_dict))
 
     def normalize_actions(self, actions: torch.Tensor) -> torch.Tensor:
