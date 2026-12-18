@@ -16,14 +16,14 @@
 
 同一配方和任务下，每次新训练使用不同的 `NAME`，省略时自动命名。将启动输出的 `RUN=...` 复制到本地终端，后续命令用它定位实验。
 
-### Hand Query
+### DP3
 
-在 DexManiSim 的 Pour 任务上训练 Hand Query，只需上传原始示教。
+在 DexManiSim 的 Pour 任务上训练 DP3，只需上传原始示教。
 
 ```bash
 ./scripts/remote.sh data robot_data/dexmani_sim/pour.zarr
-NAME=remote01 ./scripts/remote.sh train hand_query pour dataset.max_train_episodes=100
-RUN=experiments/hand_query/pour/remote01
+NAME=remote01 ./scripts/remote.sh train dp3 pour dataset.max_train_episodes=100
+RUN=experiments/dp3/pour/remote01
 ```
 
 ### 语义点云策略

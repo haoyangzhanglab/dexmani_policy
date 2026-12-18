@@ -141,7 +141,6 @@ class EpisodeWindowDataset(Dataset):
                 chunks = (self.cache[source],)
             else:
                 chunks = self.episode_store.iter_chunks(source, self.episode_mask)
-            # Preserve structured fields (e.g. five fingertips), pool cloud points across frames.
             values = (torch.as_tensor(chunk).reshape(-1, *field.scale.shape) for chunk in chunks)
             fit = normalizer.fitters[key]
             scale, offset = fit(map(rebase_eef_rotvec, values) if key == "action" and center_rotvec else values)

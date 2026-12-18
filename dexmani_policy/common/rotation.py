@@ -1,17 +1,6 @@
-"""Wrist orientations in DexManiSim (6D columns) and DexJoCo (wxyz or rotation vectors)."""
+"""DexJoCo wrist orientations in wxyz quaternions and rotation vectors."""
 
 import torch
-from torch.nn import functional as F
-
-
-def rotation_6d_to_matrix(rotation_6d: torch.Tensor) -> torch.Tensor:
-    """Recover a rotation matrix from its first two columns."""
-    first = F.normalize(rotation_6d[..., :3], dim=-1, eps=1e-6)
-    second_raw = rotation_6d[..., 3:6]
-    second_raw = second_raw - (first * second_raw).sum(dim=-1, keepdim=True) * first
-    second = F.normalize(second_raw, dim=-1, eps=1e-6)
-    third = torch.cross(first, second, dim=-1)
-    return torch.stack((first, second, third), dim=-1)
 
 
 def quaternion_to_rotvec(quaternion):

@@ -83,7 +83,7 @@ class LinearNormalizer(nn.ModuleDict):
             if key == "rgb" or key in required_identity_fields:
                 raise ValueError(f"{key} must use identity")
             self.fitters[key] = {"limits": fit_limits, "mean_std": fit_mean_std}[mode]
-            # Pool across cloud points, retain individual joints and fingertips.
+            # Pool across cloud points while keeping separate statistics per channel.
             if key in POINT_CLOUD_FIELDS:
                 shape = shape[-1:]
             self[key] = FieldNormalizer(torch.ones(shape), torch.zeros(shape))

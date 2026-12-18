@@ -28,17 +28,6 @@ class ActionTransformer(nn.Module):
         return predict
 
 
-def grouped_cross_attention(query, context_kv, q_norm):
-    """Attend all R action sequences of an observation to one set of keys and values."""
-    k, v = context_kv
-    batch, heads, _, head_dim = k.shape
-    # Split the batch before joining repeats and tokens so windows never cross samples.
-    q = query.unflatten(0, (batch, -1)).flatten(1, 2)
-    q = q.unflatten(-1, (heads, head_dim)).transpose(1, 2)
-    update = F.scaled_dot_product_attention(q_norm(q), k, v)
-    return update.transpose(1, 2).reshape_as(query)
-
-
 class CrossAttention(nn.Module):
     def __init__(self, dim, num_heads, qkv_bias, qk_norm):
         super().__init__()
@@ -56,4 +45,9 @@ class CrossAttention(nn.Module):
         return self.k_norm(k), v
 
     def forward(self, x, context_kv):
-        return self.proj(grouped_cross_attention(self.q(x), context_kv, self.q_norm))
+        k, v = context_kv
+        # Group repeated action sequences so each observation shares one set of keys and values.
+        q = self.q(x).unflatten(0, (k.shape[0], -1)).flatten(1, 2)
+        q = q.unflatten(-1, (self.num_heads, self.head_dim)).transpose(1, 2)
+        update = F.scaled_dot_product_attention(self.q_norm(q), k, v)
+        return self.proj(update.transpose(1, 2).reshape_as(x))

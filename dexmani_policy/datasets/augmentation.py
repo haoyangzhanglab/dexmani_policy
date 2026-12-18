@@ -30,30 +30,17 @@ def jitter_point_colors(points, rng, *, brightness, contrast, saturation):
     np.clip(rgb, 0, 1, out=points[..., -3:])
 
 
-def drop_points(points, rng, *, max_dropout_ratio=0.8):
-    """Replace dropped rows with the first point, sampling a ratio per frame."""
-    if max_dropout_ratio == 0:
-        return
-    for frame in points:
-        ratio = max_dropout_ratio * rng.random()
-        drop = rng.random(len(frame)) <= ratio
-        # Keep at least one nonzero XYZ when the replacement point is the origin.
-        if not frame[0, :3].any() and not frame[~drop, :3].any():
-            drop[frame[:, :3].any(axis=1).argmax()] = False
-        frame[drop] = frame[0]
-
-
-def add_noise(values, rng, *, noise_std, clip_range=None):
-    """Add clipped Gaussian noise in raw observation units."""
-    limit = 2 * noise_std if clip_range is None else clip_range
+def add_noise(values, rng, *, noise_std):
+    """Add Gaussian noise clipped at two standard deviations in raw observation units."""
+    limit = 2 * noise_std
     noise = rng.normal(0, noise_std, values.shape)
     np.clip(noise, -limit, limit, out=noise)
     values += noise.astype(values.dtype, copy=False)
 
 
-def jitter_xyz(points, rng, *, noise_std, clip_range=None):
+def jitter_xyz(points, rng, *, noise_std):
     if noise_std:
-        add_noise(points[..., :3], rng, noise_std=noise_std, clip_range=clip_range)
+        add_noise(points[..., :3], rng, noise_std=noise_std)
 
 
 def build_rgb_augmentation(brightness, contrast, saturation, hue, grayscale_prob, prob) -> Callable | None:
@@ -92,7 +79,6 @@ def build_augmentations(frame_shapes, *, pc=None, state=None):
     operations: list[tuple[str, Callable, dict | None]] = [
         ("point_cloud", jitter_xyz, pc.get("coord_noise")),
         ("point_cloud", jitter_point_colors, pc.get("color")),
-        ("point_cloud", drop_points, pc.get("dropout")),
         ("joint_state", add_noise, state.get("noise")),
     ]
     augmentations = []
@@ -108,8 +94,6 @@ def build_augmentations(frame_shapes, *, pc=None, state=None):
         shape = frame_shapes[field]
         if any(v is not None and not 0 <= v < np.inf for v in kwargs.values()):
             raise ValueError(f"Invalid augmentation strength for {field}: {kwargs}")
-        if kwargs.get("max_dropout_ratio", 0) > 1:
-            raise ValueError("max_dropout_ratio must be in [0,1]")
         if transform is jitter_point_colors and shape[-1] < 6:
             raise ValueError("Point color augmentation requires XYZRGB channels")
         if transform is jitter_xyz and kwargs["noise_std"] and CALIBRATED_POINT_CLOUD_FIELDS.issubset(frame_shapes):

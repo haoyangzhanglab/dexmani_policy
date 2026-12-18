@@ -24,7 +24,7 @@ flowchart LR
 - [策略](dexmani_policy/policies)组合[观测编码器](dexmani_policy/models/obs)与[动作模型](dexmani_policy/models/action)，定义训练目标和动作解码方式。[配置](dexmani_policy/configs)决定每次实验使用的输入、模型和训练参数。
 - [训练模块](dexmani_policy/training)保存模型、归一化参数和实验配置。[闭环评测](dexmani_policy/evaluation)与自定义控制循环通过同一[部署接口](dexmani_policy/deployment.py)加载策略。
 
-**时间对齐**　`obs[t]` 是执行 `action[t]` 前的观测。以 Hand Query 为例，策略看到 `t−1` 和 `t` 两帧，训练标签覆盖 `t−1` 至 `t+14`。推理从 `t` 开始返回 15 步动作，默认执行 8 步，在 `t+8` 重新规划。各配方的执行步数以 `policy.info.n_action_steps` 为准。
+**时间对齐**　`obs[t]` 是执行 `action[t]` 前的观测。以 DP3 为例，策略看到 `t−1` 和 `t` 两帧，训练标签覆盖 `t−1` 至 `t+14`。推理从 `t` 开始返回 15 步动作，默认执行 8 步，在 `t+8` 重新规划。各配方的执行步数以 `policy.info.n_action_steps` 为准。
 
 ## 策略配方
 
@@ -34,8 +34,6 @@ flowchart LR
 
 | 配方 | 环境 | 观测与核心方法 |
 | --- | --- | --- |
-| [`hand_query`](dexmani_policy/configs/hand_query.yaml) | DexManiSim | [Hand Query](dexmani_policy/models/obs/fusion/hand_query.py) 用腕部和五个指尖查询局部点云，触觉力调制指尖特征，通过流匹配生成关节动作 |
-| [`sar_hq`](dexmani_policy/configs/sar_hq.yaml) | DexManiSim | 在 Hand Query 基础上，让动作 token 在指定层再次查询场景 |
 | [`cordvip`](dexmani_policy/configs/cordvip.yaml) | DexManiSim | [CordViP](https://github.com/xuanxuanzzzii/cordvip) 用手部点云、物体点云和关节状态编码交互，引导动作扩散 |
 | [`dp`](dexmani_policy/configs/dp.yaml) | 两者 | [Diffusion Policy](https://github.com/real-stanford/diffusion_policy) 用 RGB 和本体状态引导动作扩散，默认从头训练 ResNet18 |
 | [`dp3`](dexmani_policy/configs/dp3.yaml) | 两者 | [DP3](https://github.com/YanjieZe/3D-Diffusion-Policy) 用 XYZ 点云的全局特征和本体状态引导动作扩散 |
@@ -74,7 +72,6 @@ python -m pip install -r requirements.txt -e .
 | [DexManiSim · xArm7 + XHand](https://github.com/haoyangzhanglab/dexmani_sim/blob/main/dexmani_sim/data_process/hdf5_to_zarr.py) | `robot_data/dexmani_sim/pour.zarr` | `joint_state`，19 维 | `action`，19 维关节目标 |
 | [DexJoCo · Panda + Allegro](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md#1-在-dexjoco-导出示教) | `robot_data/dexjoco/water_plant.zarr` | `proprio`，23 维 | `action_rotvec`，22 维末端位姿与手指目标 |
 
-- Hand Query 和 SAR-HQ 使用 `point_cloud`、`eef_pose`、`fingertip_xyz` 和 `finger_tactile_force`。点云与手部位置使用同一基座坐标系。关闭触觉用 `policy.encoder.use_tactile=false`。
 - 语义点云策略需要同步的 `point_cloud`、`rgb` 和相机标定。`camera_intrinsic` 对应 RGB 原图，`camera_extrinsic` 将点云坐标变换到 OpenCV 相机坐标系。
 - DexManiSim 的 `dp`、`dp3` 和 `maniflow` 也支持 `action_key=action_ee`，使用末端位置、6D 旋转和手指关节目标。
 
@@ -82,11 +79,11 @@ python -m pip install -r requirements.txt -e .
 
 每次实验使用独立的 `RUN` 目录，续训、评测和部署沿用该目录。主策略默认训练 50,000 步。只查看配置时，在单次训练命令末尾加 `--cfg job --resolve`。使用服务器时见 [SSH 远程训练](SSH服务器训练部署.md)。
 
-**DexManiSim · Hand Query**　使用 Pour 任务的最多 100 条示教。
+**DexManiSim · DP3**　使用 Pour 任务的最多 100 条示教。
 
 ```bash
-RUN=experiments/hand_query/pour/run01
-python -m dexmani_policy.train --config-name=hand_query task_name=pour \
+RUN=experiments/dp3/pour/run01
+python -m dexmani_policy.train --config-name=dp3 task_name=pour \
   dataset.max_train_episodes=100 hydra.run.dir="$RUN"
 ```
 
@@ -159,21 +156,21 @@ python -m dexmani_policy.replay_eval --eval-dir "$EVAL" --eval-seed 0 --episode-
 
 ## 批量消融与结果汇总
 
-固定 `dataset.seed`、训练示教数与留出数量，改变 `training.seed` 做独立重复。各组使用相同的评测种子、回合数和重规划间隔。以下比较 Hand Query 开启与关闭触觉的表现，每组训练三个模型。
+固定 `dataset.seed`、训练示教数与留出数量，改变 `training.seed` 做独立重复。各组使用相同的评测种子、回合数和重规划间隔。以下在 DP3 配方中比较 `dp3` 和 `idp3` 两种点云编码器，每组训练三个模型。
 
 ```bash
-ROOT=experiments/pour_tactile/run01
-python -m dexmani_policy.train -m --config-name=hand_query task_name=pour \
+ROOT=experiments/pour_encoder/run01
+python -m dexmani_policy.train -m --config-name=dp3 task_name=pour \
   dataset.max_train_episodes=100 dataset.seed=42 training.seed=0,1,2 \
-  policy.encoder.use_tactile=true,false hydra.sweep.dir="$ROOT"
+  policy.encoder.encoder_type=dp3,idp3 hydra.sweep.dir="$ROOT"
 
 for run in "$ROOT"/[0-9]*; do
     python -m dexmani_policy.evaluate "$run" --output-dir "$run/eval/paper"
 done
-./scripts/summarize.sh "$ROOT" --eval paper --by policy.encoder.use_tactile > "$ROOT/results.csv"
+./scripts/summarize.sh "$ROOT" --eval paper --by policy.encoder.encoder_type > "$ROOT/results.csv"
 ```
 
-[汇总程序](dexmani_policy/evaluation/summarize.py)先计算每个模型的成功率，再按触觉开关分组。`success_pct` 是跨训练种子的平均成功率（%），`train_std_pp` 是跨训练种子的样本标准差（百分点）。
+[汇总程序](dexmani_policy/evaluation/summarize.py)先计算每个模型的成功率，再按点云编码器类型分组。`success_pct` 是跨训练种子的平均成功率（%），`train_std_pp` 是跨训练种子的样本标准差（百分点）。
 
 ## 部署与扩展
 
@@ -185,4 +182,4 @@ done
 
 **真机执行前须核对动作模式、坐标系、单位、关节顺序和控制周期。** 使用语义点云时还须确认原图分辨率与训练一致，标定与当前相机匹配。
 
-新增方法可参考 [SAR-HQ 配方](dexmani_policy/configs/sar_hq.yaml)与[策略实现](dexmani_policy/policies/sar_hq.py)，复用已有的数据加载、模型构建和训练流程。
+新增方法可参考 [FlowMatch 配方](dexmani_policy/configs/flowmatch.yaml)与[策略实现](dexmani_policy/policies/flowmatch.py)，复用已有的数据加载、模型构建和训练流程。

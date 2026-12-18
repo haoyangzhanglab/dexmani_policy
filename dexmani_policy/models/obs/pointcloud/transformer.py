@@ -133,12 +133,8 @@ class SpatialTransformer(nn.Module):
         ])
         self.norm = nn.LayerNorm(channels)
 
-    def forward(self, tokens: torch.Tensor, xyz: torch.Tensor, *, include_intermediate: bool = False):
+    def forward(self, tokens: torch.Tensor, xyz: torch.Tensor) -> torch.Tensor:
         cos, sin = self.rope(xyz)
-        features = []
         for block in self.blocks:
-            if include_intermediate:
-                features.append(self.norm(tokens))
             tokens = block(tokens, cos, sin)
-        final = self.norm(tokens)
-        return (*features, final) if include_intermediate else final
+        return self.norm(tokens)

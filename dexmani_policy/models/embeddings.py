@@ -5,8 +5,6 @@ import math
 import torch
 from torch import nn
 
-from dexmani_policy.common.validation import positive_float
-
 POS_ENCODING_BASE = 10000.0
 
 
@@ -14,29 +12,6 @@ def add_frame_pos_emb(tokens, frame_embedding):
     """Frame-major observation tokens share one temporal embedding per frame."""
     tokens = tokens.unflatten(1, (frame_embedding.shape[1], -1))
     return (tokens + frame_embedding.to(tokens.dtype).unsqueeze(2)).flatten(1, 2)
-
-
-class FourierPosEmb3D(nn.Module):
-    """Concatenate XYZ, Fourier features and optionally the scaled distance to the origin."""
-
-    def __init__(self, num_bands: int, scale: float, *, include_distance: bool = False) -> None:
-        super().__init__()
-        self.scale = positive_float(scale, "scale")
-        self.register_buffer(
-            "frequencies",
-            (math.pi / self.scale) * 2.0 ** torch.arange(num_bands, dtype=torch.float32),
-            persistent=False,
-        )
-        self.include_distance = include_distance
-        self.out_dim = 3 + 6 * num_bands + int(include_distance)
-
-    def forward(self, xyz: torch.Tensor) -> torch.Tensor:
-        coords = xyz.float()
-        angles = coords.unsqueeze(-1) * self.frequencies
-        features = [coords, angles.sin().flatten(-2), angles.cos().flatten(-2)]
-        if self.include_distance:
-            features.append(xyz.norm(dim=-1, keepdim=True) / self.scale)
-        return torch.cat(features, dim=-1)
 
 
 class RotaryPosEmb3D(nn.Module):

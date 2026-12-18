@@ -80,7 +80,7 @@ def main():
     parser.add_argument("root", type=Path)
     parser.add_argument(
         "--by", nargs="+", default=[],
-        help="Group by training or evaluation keys, e.g. policy.encoder.use_tactile protocol.action_steps",
+        help="Group by training or evaluation keys, e.g. policy.encoder.encoder_type protocol.action_steps",
     )
     parser.add_argument("--eval", default="*", help="Name of one evaluation directory per run")
     args = parser.parse_args()

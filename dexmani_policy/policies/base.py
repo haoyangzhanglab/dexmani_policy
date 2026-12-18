@@ -31,11 +31,6 @@ class BasePolicy(nn.Module):
         self.action_start_index, self.future_steps = action_window(horizon, n_obs_steps)
         self.center_rotvec = center_rotvec
 
-    @staticmethod
-    def observation_fields(fields, encoder):
-        """Select the fields to read before opening the demonstration store."""
-        return fields
-
     def preprocess_obs(self, obs_dict: dict) -> dict:
         # Flattening without checking the history can mix frames from different samples.
         frames = self.normalizer.normalize(obs_dict)

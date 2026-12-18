@@ -7,7 +7,6 @@ policy_name: maniflow
 
 dataset:
   sensor_modalities: ["${policy.encoder.state_key}", point_cloud]
-  # 保留逐点 token，避免 dropout 复制点后改变交叉注意力权重。
   augmentation_cfg:
     pc:
       coord_noise: {noise_std: 0.002, prob: 1.0}

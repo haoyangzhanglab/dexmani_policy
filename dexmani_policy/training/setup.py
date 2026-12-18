@@ -24,11 +24,10 @@ def build_dataset(cfg, *, validation=False):
         if action_key not in component.supported_action_keys:
             raise ValueError(f"{component.__name__} does not support {action_key=}")
     encoder = policy_cfg["encoder"]
-    modalities = policy_class.observation_fields(options.pop("sensor_modalities"), encoder)
     dataset = dataset_class(
         zarr_path=cfg["zarr_path"], action_key=action_key, horizon=cfg["horizon"],
         n_obs_steps=cfg["n_obs_steps"], n_action_steps=cfg["n_action_steps"],
-        sensor_modalities=modalities, mask_action_padding=policy_class.mask_action_padding,
+        mask_action_padding=policy_class.mask_action_padding,
         pc_dim=encoder.get("pc_dim"), rgb_config=encoder.get("rgb"), **options,
     )
     if validation:
@@ -56,7 +55,6 @@ def bind_training_data(cfg, dataset, *, verify):
     else:
         cfg.update(metadata)
         if dataset.action_key is not None:
-            cfg["dataset"]["sensor_modalities"] = dataset.sensor_modalities
             cfg["normalization"] = {key: cfg["normalization"][key] for key in dataset.shape_meta}
 
 

@@ -125,18 +125,14 @@ class DiTXBackbone(ActionTransformer):
         for block in self.ditx_blocks:
             yield block.cross_attn.prepare_kv(obs_tokens)
 
-    def forward_blocks(self, x, modulations, context_kv):
-        for block, modulation, kv in zip(self.ditx_blocks, modulations.unbind(1), context_kv):
-            x = block(x, modulation, kv)
-        return x
-
     def forward_conditioned(self, x, modulations, context_kv):
         if self.action_io is None:
             x = self.input_embedder(x)
             x = x + self.input_pos_embed[:, :x.shape[1]].to(x.dtype)
         else:
             x = self.action_io.embed_actions(x)
-        x = self.forward_blocks(x, modulations, context_kv)
+        for block, modulation, kv in zip(self.ditx_blocks, modulations.unbind(1), context_kv):
+            x = block(x, modulation, kv)
         return self.final_layer(x) if self.action_io is None else self.action_io.decode_tokens(x)
 
 

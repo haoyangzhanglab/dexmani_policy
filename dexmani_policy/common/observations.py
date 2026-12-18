@@ -5,14 +5,8 @@ import torch
 
 from dexmani_policy.common.camera import prepare_rgb
 
-NUM_FINGERTIPS = 5
-NUM_HAND_KEYPOINTS = 1 + NUM_FINGERTIPS  # wrist and fingertips
-
 FIXED_OBSERVATION_SHAPES: dict[str, tuple[int, ...]] = {
-    "finger_tactile_force": (NUM_FINGERTIPS, 3),
     "joint_state": (19,),
-    "eef_pose": (9,),
-    "fingertip_xyz": (NUM_FINGERTIPS, 3),
     "camera_intrinsic": (9,),
     "camera_extrinsic": (12,),
 }
