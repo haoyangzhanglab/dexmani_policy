@@ -39,7 +39,6 @@ flowchart LR
 | [`cordvip`](dexmani_policy/configs/cordvip.yaml) | DexManiSim | [CordViP](https://github.com/xuanxuanzzzii/cordvip) 用手部点云、物体点云和关节状态编码交互，引导动作扩散 |
 | [`dp`](dexmani_policy/configs/dp.yaml) | 两者 | [Diffusion Policy](https://github.com/real-stanford/diffusion_policy) 用 RGB 和本体状态引导动作扩散，默认从头训练 ResNet18 |
 | [`dp3`](dexmani_policy/configs/dp3.yaml) | 两者 | [DP3](https://github.com/YanjieZe/3D-Diffusion-Policy) 用 XYZ 点云的全局特征和本体状态引导动作扩散 |
-| [`fdp3`](dexmani_policy/configs/fdp3.yaml) | 两者 | [3D FDP](https://arxiv.org/abs/2509.18676) 根据 XYZ 点云和本体状态预测场景运动，再用预测流引导动作扩散。训练前需[生成场景流标签](#3d-fdp-场景流标签) |
 | [`maniflow`](dexmani_policy/configs/maniflow.yaml) | 两者 | [ManiFlow](https://github.com/geyan21/ManiFlow_Policy) 保留 XYZRGB 逐点特征，结合本体状态联合学习流匹配与一致性目标 |
 
 ### 语义点云与动作表示
@@ -77,7 +76,7 @@ python -m pip install -r requirements.txt -e .
 
 - Hand Query 和 SAR-HQ 使用 `point_cloud`、`eef_pose`、`fingertip_xyz` 和 `finger_tactile_force`。点云与手部位置使用同一基座坐标系。关闭触觉用 `policy.encoder.use_tactile=false`。
 - 语义点云策略需要同步的 `point_cloud`、`rgb` 和相机标定。`camera_intrinsic` 对应 RGB 原图，`camera_extrinsic` 将点云坐标变换到 OpenCV 相机坐标系。
-- DexManiSim 的 `dp`、`dp3`、`fdp3` 和 `maniflow` 也支持 `action_key=action_ee`，使用末端位置、6D 旋转和手指关节目标。
+- DexManiSim 的 `dp`、`dp3` 和 `maniflow` 也支持 `action_key=action_ee`，使用末端位置、6D 旋转和手指关节目标。
 
 ## 本地训练
 
@@ -99,29 +98,6 @@ RUN=experiments/flowmatch/water_plant/run01
 python -m dexmani_policy.train --config-name=flowmatch eval=dexjoco \
   task_name=water_plant hydra.run.dir="$RUN"
 ```
-
-### 3D FDP 场景流标签
-
-[离线标注](dexmani_policy/datasets/preprocess/scene_flow.py)用 [CoTracker3](https://github.com/facebookresearch/co-tracker) 跟踪首帧查询点，结合对齐的 RGB、深度图（`uint16`，毫米）和相机标定计算相邻帧的 3D 位移。首次标注时通过 Torch Hub 获取跟踪器。[策略](dexmani_policy/policies/fdp3.py)在推理时自行预测场景流，只需 XYZ 点云和本体状态。
-
-以下示例先标注全部回合，再打包为独立的训练 Zarr。已有对应训练包时，设置 `DATA` 后直接训练。标注、打包和训练应使用相同的点云字段与 `policy.num_queries`（默认 100）。
-
-```bash
-DATA=robot_data/dexmani_sim/fdp3/pour_consistent.zarr
-python -m dexmani_policy.datasets.preprocess.scene_flow task_name=pour
-python -m dexmani_policy.datasets.preprocess.scene_flow task_name=pour --pack --output "$DATA"
-```
-
-Pour 示例使用 100 条示教训练，另留出 50 条做离线验证。默认每 12 步重新规划，训练窗口沿用 DP3 的设置。
-
-```bash
-RUN=experiments/fdp3/pour/run01
-python -m dexmani_policy.train --config-name=fdp3 task_name=pour zarr_path="$DATA" \
-  dataset.seed=42 dataset.max_train_episodes=100 dataset.val_episodes=50 \
-  training.seed=42 training.total_steps=50000 hydra.run.dir="$RUN"
-```
-
-本地也可省略打包步骤和训练命令中的 `zarr_path`，直接读取原始示教旁的标签。修改 RGB-D 或标定后，用 `--force` 重新标注，若需打包请另存到新目录。
 
 ### 两阶段训练
 
@@ -145,7 +121,7 @@ python -m dexmani_policy.datasets.preprocess.contact_map --zarr-path robot_data/
 
 ### 断点续训
 
-训练中断后，使用原来的 `RUN` 和示教，从 `checkpoints/latest.pt` 恢复模型、优化器与训练进度。数据迁移后可加 `--zarr-path` 指定新位置。3D FDP 续训还需保持训练回合的场景流标签一致。
+训练中断后，使用原来的 `RUN` 和示教，从 `checkpoints/latest.pt` 恢复模型、优化器与训练进度。数据迁移后可加 `--zarr-path` 指定新位置。
 
 ```bash
 python -m dexmani_policy.resume --run "$RUN"
@@ -206,8 +182,6 @@ done
 1. 按 `policy.info.observation_fields` 收集观测，按时间顺序堆叠最近 `policy.info.n_obs_steps` 帧。历史不足时复制首帧。
 2. 调用 `policy.predict(history)`，得到形状为 `[future_steps, control_action_dim]` 的物理动作序列。
 3. 执行前 `policy.info.n_action_steps` 步，更新观测并重新规划。
-
-3D FDP 在每回合首次预测时选取锚点并持续复用。离线用 `policy.predict_batch(batch["obs"])` 预测独立窗口时，每条样本需提供该回合的首帧 `query_points`。
 
 **真机执行前须核对动作模式、坐标系、单位、关节顺序和控制周期。** 使用语义点云时还须确认原图分辨率与训练一致，标定与当前相机匹配。
 

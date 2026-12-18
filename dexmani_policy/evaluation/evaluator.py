@@ -56,8 +56,7 @@ def create_eval_directory(root: Path, directory: str | Path | None = None) -> Pa
 
 def experiment_config(cfg):
     """Keep the training settings used by --by and cross-seed comparisons, independent of the run directory."""
-    # The actual execution length, including CLI overrides, is recorded in protocol.action_steps.
-    saved = {k: v for k, v in cfg.items() if k not in {"workspace", "zarr_path", "env_runner", "action_steps_by_task"}}
+    saved = {k: v for k, v in cfg.items() if k not in {"workspace", "zarr_path", "env_runner"}}
     runtime = {"device", "log_interval_steps", "save_interval_steps"}
     saved["training"] = {k: v for k, v in cfg["training"].items() if k not in runtime}
     saved["dataloader"] = {k: cfg["dataloader"][k] for k in ("batch_size", "shuffle", "drop_last")}

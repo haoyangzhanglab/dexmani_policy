@@ -91,7 +91,7 @@ def load_policy(
 def build_policy_info(cfg, model, path, weights, *, action_steps=None) -> PolicyInfo:
     decoder = cfg["policy"]["decoder"]
     if action_steps is None:
-        action_steps = cfg.get("action_steps_by_task", {}).get(cfg["task_name"], cfg["n_action_steps"])
+        action_steps = cfg["n_action_steps"]
     return PolicyInfo(
         checkpoint_path=str(path),
         weights=weights,
@@ -125,11 +125,9 @@ class PolicyRuntime:
             tuple(config["shape_meta"]["rgb"][:2]) if "camera_intrinsic" in info.observation_fields else None
         )
         self.generator = torch.Generator(device=next(model.parameters()).device).manual_seed(seed)
-        self.episode_context = None
 
     def reset_episode(self, *, seed=None):
         self.generator.manual_seed(self.generator.initial_seed() if seed is None else seed)
-        self.episode_context = None
 
     def prepare_observations(self, observation):
         n_obs_steps = self.info.n_obs_steps
@@ -152,7 +150,7 @@ class PolicyRuntime:
         self, observations: dict[str, torch.Tensor], *, generator: torch.Generator | None = None,
         output_device: str | torch.device | None = None, **kwargs,
     ) -> torch.Tensor:
-        """Predict independent windows with their episode inputs, including 3D FDP query_points."""
+        """Predict independent observation windows. Use output_device="cpu" for control actions."""
         if self.calibrated_rgb_hw is not None:
             # Transfer both matrices together so an external CUDA batch synchronizes only once.
             camera = torch.cat((observations["camera_intrinsic"], observations["camera_extrinsic"]), dim=-1)
@@ -187,24 +185,18 @@ class PolicyRuntime:
             noise = torch.as_tensor(noise).unsqueeze(0)
         if rtc_prefix is not None:
             rtc_prefix = torch.from_numpy(np.ascontiguousarray(rtc_prefix)).unsqueeze(0)
-        observations = self.prepare_observations(observation)
-        if self.episode_context is None:
-            self.episode_context = self.model.episode_context(observations)
-        observations.update(self.episode_context)
         prediction = self.predict_prepared(
-            observations, noise=noise, rtc_prefix=rtc_prefix,
+            self.prepare_observations(observation), noise=noise, rtc_prefix=rtc_prefix,
             delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap, output_device="cpu",
         )
         return prediction[0].contiguous().numpy()
 
     def warmup(self, observation, *, rtc_delay=0, rtc_guidance_cap=None):
         generator_state = self.generator.get_state()
-        context = self.episode_context
         try:
             prefix = self.predict(observation)
             if rtc_guidance_cap is not None:
                 self.predict(observation, rtc_prefix=prefix, delay_steps=rtc_delay,
                              rtc_guidance_cap=rtc_guidance_cap)
         finally:
-            self.episode_context = context
             self.generator.set_state(generator_state)

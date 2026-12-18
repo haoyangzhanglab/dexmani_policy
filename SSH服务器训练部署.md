@@ -26,18 +26,6 @@ NAME=remote01 ./scripts/remote.sh train hand_query pour dataset.max_train_episod
 RUN=experiments/hand_query/pour/remote01
 ```
 
-### 3D FDP
-
-先在本地[生成场景流标签并打包](README.md#3d-fdp-场景流标签)。训练包已包含点云、本体状态、动作和场景流，服务器只需这一份 Zarr。
-
-```bash
-DATA=robot_data/dexmani_sim/fdp3/pour_consistent.zarr
-./scripts/remote.sh data "$DATA"
-NAME=remote01 ./scripts/remote.sh train fdp3 pour zarr_path="$DATA" \
-  dataset.max_train_episodes=100 dataset.val_episodes=50
-RUN=experiments/fdp3/pour/remote01
-```
-
 ### 语义点云策略
 
 以 DexJoCo 的 Water Plant 任务为例。先准备[第三方权重](data/README.md)，上传示教和模型目录后，选择单阶段或两阶段训练。

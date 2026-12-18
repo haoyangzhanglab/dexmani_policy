@@ -1,4 +1,4 @@
-"""Global point cloud and robot state features for DP3 and 3D FDP."""
+"""Global point cloud and robot state features for DP3."""
 
 import torch
 from torch import nn

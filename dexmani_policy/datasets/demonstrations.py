@@ -45,6 +45,6 @@ class DemonstrationDataset(EpisodeWindowDataset):
             augment_windows(batch, self.augmentations, seeds)
         obs = observation_tensors(batch, self.rgb_config, color_aug=self.rgb_color_aug, seeds=seeds)
         result = {"obs": obs, "action": actions}
-        if self.return_action_mask:
+        if frames.valid is not None:
             result["action_valid"] = torch.from_numpy(frames.valid)
         return result

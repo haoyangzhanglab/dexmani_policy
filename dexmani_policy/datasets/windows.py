@@ -17,10 +17,8 @@ from dexmani_policy.datasets.episodes import EpisodeStore
 
 
 class WindowFrames(NamedTuple):
-    episode: np.ndarray
     local: np.ndarray
-    packed: np.ndarray
-    valid: np.ndarray
+    valid: np.ndarray | None
 
 
 class EpisodeWindowDataset(Dataset):
@@ -105,7 +103,7 @@ class EpisodeWindowDataset(Dataset):
     def window_batch(self, batch, frames: WindowFrames, seeds):
         raise NotImplementedError
 
-    def training_metadata(self, *, validation=False):
+    def training_metadata(self):
         """Bind both splits to the actual source demonstrations and frame boundaries."""
         store = self.episode_store
         attrs = store.attrs
@@ -163,7 +161,7 @@ class EpisodeWindowDataset(Dataset):
         episode = np.searchsorted(self.window_offsets[1:], indices, side="right")
         local = indices - self.window_offsets[episode] + self.frame_offsets
         lengths = self.lengths[episode]
-        valid = (local >= 0) & (local < lengths)
+        valid = (local >= 0) & (local < lengths) if self.return_action_mask else None
         np.clip(local, 0, lengths - 1, out=local)
         packed = self.packed_starts[episode] + local
         batch = {}
@@ -176,4 +174,4 @@ class EpisodeWindowDataset(Dataset):
             else:
                 rows = self.starts[episode] + local[:, :length]
                 batch[key] = self.episode_store.read_rows(key, rows)
-        return batch, WindowFrames(episode[:, 0], local, packed, valid)
+        return batch, WindowFrames(local, valid)
