@@ -1,4 +1,4 @@
-"""Global point cloud and robot state features for DP3 and the conditional action VAE."""
+"""Global point cloud and robot state features for DP3 and 3D FDP."""
 
 import torch
 from torch import nn

@@ -53,7 +53,6 @@ flowchart LR
 | [`hantoken`](dexmani_policy/configs/hantoken.yaml) | DexJoCo | [HanToken](https://aus.bot/research/hantoken/) 分别编码腕部和手指状态，一次前向预测整段动作 |
 | [`dqrise`](dexmani_policy/configs/dqrise.yaml) | 两者 | [DQ-RISE](https://github.com/rise-policy/DQ-RISE) 联合生成手臂轨迹和手姿在有序码本中的位置 |
 | [`cola_flow`](dexmani_policy/configs/cola_flow.yaml) | DexJoCo | [CoLA-Flow](https://arxiv.org/abs/2601.23087) 用时序 VAE 压缩动作片段，在潜空间做流匹配 |
-| [`ldp_flow`](dexmani_policy/configs/ldp_flow.yaml) | DexJoCo | [LDP](https://arxiv.org/abs/2606.08657) 用点云与本体状态作为时序 VAE 的条件，在潜空间做流匹配 |
 
 ## 安装与数据准备
 
@@ -126,14 +125,13 @@ python -m dexmani_policy.train --config-name=fdp3 task_name=pour zarr_path="$DAT
 
 ### 两阶段训练
 
-`dqrise`、`cola_flow` 和 `ldp_flow` 先学习动作表示，`cordvip` 可选用预训练观测编码器。两个阶段都使用 [`dexmani_policy.train`](dexmani_policy/train.py)，各自指定输出目录。下表用 `PRE` 表示第一阶段目录。
+`dqrise` 和 `cola_flow` 先学习动作表示，`cordvip` 可选用预训练观测编码器。两个阶段都使用 [`dexmani_policy.train`](dexmani_policy/train.py)，各自指定输出目录。下表用 `PRE` 表示第一阶段目录。
 
 | 主策略 | 第一阶段 `--config-name` | 主策略加载参数 |
 | --- | --- | --- |
 | `dqrise` · XHand | `pretrain/vqvae` 或 `pretrain/vqvae_xhand` | `initialization.codebook="$PRE/codebook.npz"` |
 | `dqrise` · Allegro | `pretrain/vqvae_allegro` | `eval=dexjoco initialization.codebook="$PRE/codebook.npz"` |
 | `cola_flow` | `pretrain/temporal_vae` | `initialization.action_vae="$PRE/checkpoints/latest.pt"` |
-| `ldp_flow` | `pretrain/conditional_temporal_vae` | `initialization.action_vae="$PRE/checkpoints/latest.pt"` |
 | `cordvip` | `pretrain/cordvip` | `initialization.encoder="$PRE/encoder.pt"` |
 
 第一阶段拟合与选模用到的示教都计入实验预算，默认须来自主策略的训练集。时序 VAE 与主策略还需使用相同的训练窗口。完整示例见 [CoLA-Flow 远程训练](SSH服务器训练部署.md#两阶段训练)。

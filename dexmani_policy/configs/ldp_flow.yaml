@@ -1,8 +1,0 @@
-defaults:
-  - cola_flow
-  - _self_
-
-policy_name: ldp_flow
-
-policy:
-  _target_: dexmani_policy.policies.ldp_flow.LDPFlowPolicy

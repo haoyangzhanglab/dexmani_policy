@@ -9,7 +9,7 @@ from dexmani_policy.models.layers import build_mlp
 class TemporalActionVAE(nn.Module):
     def __init__(
         self, action_dim: int, segment_length: int, latent_dim: int, hidden_dim: int,
-        *, horizon: int, condition_dim: int = 0,
+        *, horizon: int,
     ):
         super().__init__()
         self.segment_length = segment_length
@@ -22,24 +22,14 @@ class TemporalActionVAE(nn.Module):
             nn.ReLU(),
         )
         self.gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
-        self.posterior: nn.Module
-        if condition_dim:
-            self.posterior = build_mlp([hidden_dim + condition_dim, hidden_dim, 2 * latent_dim])
-            self.prior = build_mlp([condition_dim, hidden_dim, self.num_segments * 2 * latent_dim])
-        else:
-            self.posterior = nn.Linear(hidden_dim, 2 * latent_dim)
+        self.posterior = nn.Linear(hidden_dim, 2 * latent_dim)
         self.decoder = build_mlp(
             [latent_dim, hidden_dim, hidden_dim, segment_length * action_dim], activation=nn.ReLU,
         )
 
-    def encode(
-        self, actions: torch.Tensor, condition: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    def encode(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         segments = self.embedding(actions.transpose(1, 2)).transpose(1, 2)
         history, _ = self.gru(segments)
-        if condition is not None:
-            context = condition[:, None].expand(-1, self.num_segments, -1)
-            history = torch.cat((history, context), dim=-1)
         return self.posterior(history).chunk(2, dim=-1)
 
     def decode(self, latent: torch.Tensor) -> torch.Tensor:

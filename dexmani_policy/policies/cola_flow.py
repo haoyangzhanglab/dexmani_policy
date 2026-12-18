@@ -31,27 +31,22 @@ class CoLAFlowPolicy(DenoisingPolicy):
         )
         self.action_decoder = RectifiedFlow(action_backbone, **decoder)
         self.action_vae = action_vae.requires_grad_(False).eval()
-        self.vae_encoder: torch.nn.Module | None = None  # LDP supplies a frozen point and state encoder.
         self.latent_normalizer = FieldNormalizer(torch.ones(action_vae.latent_dim), torch.zeros(action_vae.latent_dim))
 
     def train(self, mode: bool = True):
         super().train(mode)
         self.action_vae.eval()
-        if self.vae_encoder is not None:
-            # Reuse the same FPS centers as when fitting the latent normalizer.
-            self.vae_encoder.eval()
         return self
 
     @torch.no_grad()
-    def posterior_mean(self, actions: torch.Tensor, frames: dict | None = None) -> torch.Tensor:
+    def posterior_mean(self, actions: torch.Tensor) -> torch.Tensor:
         # Fit the latent normalizer and form training targets with the same FP32 posterior.
         with torch.autocast(device_type=actions.device.type, enabled=False):
-            cond = self.vae_encoder(frames) if self.vae_encoder is not None else None
-            mu, _ = self.action_vae.encode(self.normalize_actions(actions), cond)
+            mu, _ = self.action_vae.encode(self.normalize_actions(actions))
         return mu
 
-    def encode_actions(self, actions: torch.Tensor, frames: dict | None = None) -> torch.Tensor:
-        return self.latent_normalizer.normalize(self.posterior_mean(actions, frames))
+    def encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
+        return self.latent_normalizer.normalize(self.posterior_mean(actions))
 
     def decode_actions(self, latents: torch.Tensor) -> torch.Tensor:
         latents = self.latent_normalizer.unnormalize(latents)
