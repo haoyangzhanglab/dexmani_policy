@@ -12,6 +12,7 @@ from dexmani_policy.common.io import save_checkpoint
 from dexmani_policy.common.normalizer import FieldNormalizer, fit_limits
 from dexmani_policy.common.validation import nonnegative_float, positive_int
 from dexmani_policy.datasets.episodes import EpisodeStore
+from dexmani_policy.datasets.windows import minimum_frames
 from dexmani_policy.models.action.hand_codec.codebook import LEARNED_RVQ_WEIGHTS, codebook_distances
 from dexmani_policy.models.action.hand_codec.reindex import ordered_hand_poses
 from dexmani_policy.models.action.hand_codec.vqvae import HandVQVAE
@@ -29,7 +30,12 @@ def prepare_hand_data(cfg, *, selecting):
     store = EpisodeStore(cfg["zarr_path"], keys=[key])
     store.validate_task(cfg["task_name"])
     cfg["zarr_path"] = store.path
-    train, val, cfg["training_data"] = store.split(val_after_train=True, **cfg["dataset"])
+    split = cfg["dataset"].copy()
+    policy_window = split.pop("policy_window")
+    min_frames = minimum_frames(**policy_window) if store.source_ranges is not None else 1
+    train, val, cfg["training_data"] = store.split(val_after_train=selecting, min_frames=min_frames, **split)
+    if store.source_ranges is not None:
+        cfg["training_data"]["episodes"] = store.episode_ranges(train | val if selecting else train)
 
     arm_dim, _ = arm_hand_dims(store.frame_shapes[key][-1])
 

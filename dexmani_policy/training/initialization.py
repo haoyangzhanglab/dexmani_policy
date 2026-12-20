@@ -7,17 +7,24 @@ import torch
 from dexmani_policy.models.build import build_policy
 
 
-def bind_pretraining(cfg, dataset, method, task_name, fit_ids, state, *, selection_ids=()):
+def bind_pretraining(cfg, dataset, method, task_name, fit_ids, state, *, selection_ids=(), episodes=None):
     """Validate the actual demonstration budget, then bind the shared first-stage artifact once."""
     fit, selection = set(fit_ids), set(selection_ids)
     used = fit | selection
-    if task_name == cfg["task_name"]:
-        held_out = used.intersection(dataset.sources["val_episode_ids"])
-        if held_out:
-            raise ValueError(f"{method} used {len(held_out)} held-out policy demonstrations")
-        extra = used.difference(dataset.sources["train_episode_ids"])
-    else:
-        extra = used
+    same_task = task_name == cfg["task_name"]
+    store = dataset.episode_store
+    reserved = set(store.attrs.get("holdout_ids", ()))
+    if same_task or store.source_ranges is not None:  # Real UUIDs also identify renamed tasks.
+        reserved.update(dataset.sources["val_episode_ids"])
+    if held_out := used & reserved:
+        raise ValueError(f"{method} used {len(held_out)} held-out policy demonstrations")
+    train = set(dataset.sources["train_episode_ids"])
+    if store.source_ranges is not None and episodes is not None:
+        spans = {(uid, int(start), int(stop)) for uid, start, stop in episodes if uid in train}
+        expected = {tuple(row) for row in cfg["training_windows"]["episodes"] if row[0] in used}
+        if spans != expected:
+            raise ValueError(f"{method} used different Raw rows. Use the same policy Zarr for both stages.")
+    extra = used - train if same_task else used
     if extra and cfg["initialization"].get("allow_extra_demos") is not True:
         raise ValueError(
             f"{method} from {task_name} uses {len(extra)} demonstrations outside the policy split. "
@@ -33,7 +40,7 @@ def bind_pretraining(cfg, dataset, method, task_name, fit_ids, state, *, selecti
         "method": method, "task_name": task_name, "fit_demos": len(fit), "selection_demos": len(selection),
         "extra_demos": len(extra), "artifact": digest.hexdigest(),
     }
-    if extra and task_name == cfg["task_name"]:
+    if extra and same_task:
         # The simulator must also exclude scenes used only to fit or select the prior.
         cfg["pretraining"]["extra_episode_ids"] = sorted(extra)
 

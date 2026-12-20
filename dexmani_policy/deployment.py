@@ -115,11 +115,38 @@ class PolicyRuntime:
         self.info = info
         self.config = config
         self.global_step = global_step
-        self.observation_dims = {key: config["shape_meta"][key][-1] for key in info.observation_fields}
+        self.policy_name = config["policy_name"]
+        self.action_key = config["action_key"]
+        self.training_action_steps = config["n_action_steps"]
+        self.observation_shapes = {key: tuple(config["shape_meta"][key]) for key in info.observation_fields}
         self.calibrated_rgb_hw = (
-            tuple(config["shape_meta"]["rgb"][:2]) if "camera_intrinsic" in info.observation_fields else None
+            self.observation_shapes["rgb"][:2] if "camera_intrinsic" in self.observation_shapes else None
         )
         self.generator = torch.Generator(device=next(model.parameters()).device).manual_seed(seed)
+
+    def check_point_count(self, available):
+        patch = self.config["policy"]["encoder"].get("patch")
+        if patch is not None:
+            required = max(patch["num_patches"], patch["group_size"])
+            if min(available, patch["num_points"]) < required:
+                raise ValueError(f"point_cloud: encoder requires at least {required} points")
+
+    def evaluation_dataset(self, path):
+        """Read unaugmented windows with training-time alignment, regardless of execution overrides."""
+        from dexmani_policy.datasets.demonstrations import DemonstrationDataset
+
+        info = self.info
+        dataset = DemonstrationDataset(
+            path, sensor_modalities=list(info.observation_fields), action_key=self.action_key,
+            pc_dim=self.config["policy"]["encoder"].get("pc_dim"),
+            point_cloud_key=self.config["dataset"].get("point_cloud_key", "point_cloud"),
+            horizon=self.config["horizon"], n_obs_steps=info.n_obs_steps,
+            n_action_steps=self.training_action_steps, mask_action_padding=self.model.mask_action_padding,
+            stream_fields=(*info.observation_fields, self.action_key),
+            seed=0, val_episodes=0, max_train_episodes=None,
+        )
+        dataset.episode_store.validate_task(info.task_name)
+        return dataset
 
     def reset_episode(self, *, seed=None):
         self.generator.manual_seed(self.generator.initial_seed() if seed is None else seed)
@@ -127,7 +154,8 @@ class PolicyRuntime:
     def prepare_observations(self, observation):
         n_obs_steps = self.info.n_obs_steps
         batch = {}
-        for name, width in self.observation_dims.items():
+        for name, shape in self.observation_shapes.items():
+            width = shape[-1]
             value = np.asarray(observation[name])
             validate_frame_array(name, value, width=width)
             if len(value) < n_obs_steps:
@@ -146,9 +174,9 @@ class PolicyRuntime:
         output_device: str | torch.device | None = None, **kwargs,
     ) -> torch.Tensor:
         """Predict independent observation windows. Use output_device="cpu" for control actions."""
-        for name, width in self.observation_dims.items():
-            if name in POINT_CLOUD_FIELDS and observations[name].shape[-1] > width:
-                observations = {**observations, name: observations[name][..., :width]}
+        for name, shape in self.observation_shapes.items():
+            if name in POINT_CLOUD_FIELDS and observations[name].shape[-1] > shape[-1]:
+                observations = {**observations, name: observations[name][..., :shape[-1]]}
         if self.calibrated_rgb_hw is not None:
             # Transfer both matrices together so an external CUDA batch synchronizes only once.
             camera = torch.cat((observations["camera_intrinsic"], observations["camera_extrinsic"]), dim=-1)

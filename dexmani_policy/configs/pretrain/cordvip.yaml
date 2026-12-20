@@ -1,6 +1,7 @@
 # @package _global_
 defaults:
   - /common/run
+  - /common/window@dataset.policy_window
   - _self_
 
 _target_: dexmani_policy.training.pretrain.obs.cordvip.train_cordvip
@@ -20,6 +21,8 @@ model:
   hand_loss_weight: 1.0
 
 dataset:
+  policy_window:
+    n_obs_steps: 3  # 主策略的观测长度。编码器自身使用 4 帧。
   _target_: dexmani_policy.datasets.variant.cordvip.CordViPPretrainDataset
   n_obs_steps: ${n_obs_steps}
   contact_loss_weight: ${model.contact_loss_weight}

@@ -17,13 +17,16 @@ from dexmani_policy.training.trainer import Trainer, training_precision
 def export_encoder(checkpoint: dict, output_path: str | Path) -> None:
     cfg = checkpoint["effective_config"]
     state = checkpoint["model_state"]
+    windows = cfg["training_windows"]
+    fit = {row[0] for row in windows["episodes"]}
     save_checkpoint(output_path, {
         "encoder_state": {key: value.cpu() for key, value in module_state(state, "encoder").items()},
         "normalizer_state": {key: value.cpu() for key, value in module_state(state, "normalizer").items()},
         "normalization": cfg["normalization"],
         "data_processing": cfg["data_processing"] or {},
         "task_name": cfg["task_name"],
-        "train_episode_ids": sorted({episode[0] for episode in cfg["training_windows"]["episodes"]}),
+        "episodes": windows["episodes"],
+        "annotations": {uid: data for uid, data in windows.get("annotations", {}).items() if uid in fit},
     })
 
 
@@ -71,8 +74,14 @@ def initialize_cordvip(cfg, dataset):
     if source is None:
         return initialize_policy(cfg, dataset)
     prior = load_checkpoint(source)
-    bind_pretraining(cfg, dataset, "cordvip", prior["task_name"], prior["train_episode_ids"],
-                     prior["encoder_state"] | prior["normalizer_state"])
+    episodes = prior["episodes"]
+    fit = {row[0] for row in episodes}
+    bind_pretraining(cfg, dataset, "cordvip", prior["task_name"], fit,
+                     prior["encoder_state"] | prior["normalizer_state"], episodes=episodes)
+    annotations = cfg["training_windows"].get("annotations", {})
+    for uid in fit.intersection(dataset.sources["train_episode_ids"]):
+        if prior["annotations"].get(uid) != annotations.get(uid):
+            raise ValueError(f"CordViP object annotations changed for {uid}. Use the same Zarr for both stages.")
     processing = cfg["data_processing"] or {}
     inherited = {}
     for key in dataset.sensor_modalities:

@@ -67,7 +67,8 @@ class DexJoCoRunner(EpisodeRunner):
         env_kwargs = {
             **self.env_kwargs, "sensor_modalities": info.observation_fields,
             "action_format": "rotvec", "seed": eval_seed, "record_video": video,
-            "pc_dim": self.policy.observation_dims.get("point_cloud", 6), "device": self.policy.generator.device,
+            "pc_dim": self.policy.observation_shapes.get("point_cloud", (6,))[-1],
+            "device": self.policy.generator.device,
         }
         with closing(DexJoCoEnv(info.task_name, **env_kwargs)) as env:
             validate_control_dt(env.dt, info.control_dt_s)

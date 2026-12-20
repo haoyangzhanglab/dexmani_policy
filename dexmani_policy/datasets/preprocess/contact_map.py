@@ -69,7 +69,7 @@ def generate_contact_labels(zarr_path, output=None, num_workers=1, *, device="cp
     with tempfile.TemporaryDirectory(prefix=".contact-", dir=output.parent) as directory:
         temporary = Path(directory) / "data.zarr"
         group = zarr.open_group(temporary, mode="w")
-        group.attrs.update(buffer.attrs)
+        group.attrs.update(buffer.attrs, fields=list(shapes))
         zarr.copy(buffer.meta, group)
         data = group.create_group("data")
         outputs = {

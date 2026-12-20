@@ -15,6 +15,13 @@ from dexmani_policy.common.validation import positive_float
 from dexmani_policy.datasets.episodes import EpisodeStore
 
 
+def minimum_frames(horizon, n_obs_steps, n_action_steps, mask_action_padding=False):
+    """A masked loss only needs the current target. Otherwise allow at most n_action_steps - 1 padded steps."""
+    _, future = action_window(horizon, n_obs_steps)
+    validate_action_steps(n_action_steps, future)
+    return 1 if mask_action_padding else future - n_action_steps + 1
+
+
 class EpisodeWindowDataset(Dataset):
     """Split by source and align each window at the last observation, time t.
 
@@ -27,7 +34,7 @@ class EpisodeWindowDataset(Dataset):
     def __init__(
         self, store: EpisodeStore, *, horizon: int, n_obs_steps: int, stream_fields,
         seed: int, val_episodes: int, max_train_episodes: int | None,
-        action_key: str | None = None, n_action_steps: int = 1, mask_action_padding: bool = False,
+        action_key: str | None = None, n_action_steps: int = 1, mask_action_padding: bool = False, policy_window=None,
     ):
         self.episode_store = store
         self.n_obs_steps = n_obs_steps
@@ -37,14 +44,16 @@ class EpisodeWindowDataset(Dataset):
         if action_key is not None:
             self.fields["action"] = action_key
         self.shape_meta = {key: list(store.frame_shapes[source]) for key, source in self.fields.items()}
-        current, future_steps = action_window(horizon, n_obs_steps)
-        validate_action_steps(n_action_steps, future_steps)
-        # With a per-step loss mask, the current action alone is a valid target.
-        self.min_frames = 1 if mask_action_padding else future_steps - (n_action_steps - 1)
-        self.frame_offsets = np.arange(horizon) - current
+        self.min_frames = minimum_frames(horizon, n_obs_steps, n_action_steps, mask_action_padding)
+        self.frame_offsets = np.arange(horizon) - (n_obs_steps - 1)
         self.cache_keys = [key for key in store.data if key not in stream_fields]
+        # CordViP filters real segments by the policy window but pretrains on every frame in them.
+        split_min_frames = 1
+        if store.source_ranges is not None:
+            split_min_frames = minimum_frames(**policy_window) if policy_window else self.min_frames
         train_mask, self.val_mask, self.sources = store.split(
             seed=seed, val_episodes=val_episodes, max_train_episodes=max_train_episodes,
+            min_frames=split_min_frames,
         )
         self.select_episodes(train_mask)
 
@@ -96,10 +105,17 @@ class EpisodeWindowDataset(Dataset):
         """Bind both splits to the actual source demonstrations and frame boundaries."""
         store = self.episode_store
         attrs = store.attrs
-        metadata: dict = {
-            "training_windows": {"episodes": store.episode_ranges(self.episode_mask), "num_windows": len(self)},
-            "shape_meta": self.shape_meta,
-        }
+        windows: dict = {"episodes": store.episode_ranges(self.episode_mask), "num_windows": len(self)}
+        if store.source_ranges is not None:
+            windows.update(supervision=attrs["supervision"], holdout_ids=sorted(attrs.get("holdout_ids", ())))
+            selected = np.flatnonzero(self.episode_mask | self.val_mask)
+            for name in {attrs["source_episodes"][i] for i in selected}:
+                source = attrs["source_metadata"][name]
+                used = {k: v for k, v in source.get("annotations", {}).items() if k in store.data}
+                if used:
+                    windows.setdefault("annotations", {})[source["episode_id"]] = used
+
+        metadata: dict = {"training_windows": windows, "shape_meta": self.shape_meta}
         if self.val_mask.any():
             metadata["validation_episodes"] = store.episode_ranges(self.val_mask)
         if self.action_key is not None:

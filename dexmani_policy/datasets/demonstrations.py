@@ -39,6 +39,20 @@ class DemonstrationDataset(EpisodeWindowDataset):
         self.augment = bool(self.augmentations) or self.rgb_color_aug is not None
         super().__init__(store, action_key=action_key, **window)
 
+    def evaluation_windows(self, segments, batch_size=8):
+        """Yield raw observation histories and real future targets, without training transforms or tail padding."""
+        past = self.n_obs_steps - 1
+        for packed, segment in enumerate(np.flatnonzero(self.episode_mask).tolist()):
+            if segment not in segments:
+                continue
+            first, stop = self.window_offsets[packed:packed + 2]
+            for start in range(first, stop, batch_size):
+                batch, local, _ = self.read_windows(np.arange(start, min(start + batch_size, stop)))
+                targets = batch.pop(self.action_key)
+                for i, row in enumerate(local[:, past].tolist()):
+                    obs = {key: values[i] for key, values in batch.items()}
+                    yield segment, row, obs, targets[i, past:past + self.lengths[packed] - row]
+
     def window_batch(self, indices, epoch_key):
         batch, _, valid = self.read_windows(indices)
         actions = torch.from_numpy(batch.pop(self.action_key))

@@ -1,4 +1,3 @@
-from collections.abc import Sequence
 from itertools import groupby
 from math import prod
 from pathlib import Path
@@ -7,24 +6,6 @@ import numpy as np
 import zarr
 
 from dexmani_policy.common.observations import POINT_CLOUD_FIELDS, frame_dtype, validate_frame_array, validate_frames
-
-
-def source_episode_ids(attrs, meta, count: int) -> Sequence[int | str]:
-    """Identify the original demonstration for each stored episode or real-world segment."""
-    if attrs.get("format") == "dexmani.real.canonical":
-        sources = attrs["source_episodes"]
-        if len(sources) != count or not all(isinstance(source, str) and source for source in sources):
-            raise ValueError("source_episodes must identify every real demonstration segment")
-        return sources
-    if "episode_seeds" in meta:
-        seeds = meta["episode_seeds"][:]
-        if seeds.shape != (count,) or seeds.dtype.kind not in "iu":
-            raise ValueError("episode_seeds must contain one integer per episode")
-        return seeds.tolist()
-    if attrs.get("action_space") == "joint":
-        raise ValueError("DexManiSim requires meta/episode_seeds to identify training scenes")
-    # DexJoCo preserves the original episode_index order.
-    return range(count)
 
 
 class EpisodeStore:
@@ -46,7 +27,29 @@ class EpisodeStore:
         if np.any(self.episode_lengths <= 0):
             raise ValueError("Episode boundaries must be positive and strictly increasing")
 
-        self.episode_ids = source_episode_ids(self.attrs, self.meta, len(ends))
+        self.source_ranges = None
+        if self.attrs.get("format") == "dexmani.real.canonical":
+            sources = self.attrs["source_metadata"]
+            self.episode_ids = [sources[name]["episode_id"] for name in self.attrs["source_episodes"]]
+            if len(self.episode_ids) != len(ends) or not all(isinstance(uid, str) and uid for uid in self.episode_ids):
+                raise ValueError("Every real segment requires a Raw episode ID")
+            ranges = np.asarray(self.attrs["source_row_ranges"])
+            if (ranges.shape != (len(ends), 2) or ranges.dtype.kind not in "iu"
+                    or (ranges[:, 0] < 0).any() or (ranges[:, 1] <= ranges[:, 0]).any()
+                    or not np.array_equal(ranges[:, 1] - ranges[:, 0], self.episode_lengths)):
+                raise ValueError("Raw row ranges disagree with episode lengths")
+            self.source_ranges = ranges.tolist()
+            if set(self.episode_ids).intersection(self.attrs.get("holdout_ids", ())):
+                raise ValueError("Training store contains a fixed holdout source")
+        elif "episode_seeds" in self.meta:
+            seeds = self.meta["episode_seeds"][:]
+            if seeds.shape != ends.shape or seeds.dtype.kind not in "iu":
+                raise ValueError("episode_seeds must contain one integer per episode")
+            self.episode_ids = seeds.tolist()
+        elif self.attrs.get("action_space") == "joint":
+            raise ValueError("DexManiSim requires meta/episode_seeds to identify training scenes")
+        else:
+            self.episode_ids = range(len(ends))  # DexJoCo preserves the original episode_index order.
 
         fields = group["data"]
         self.data = {}
@@ -64,8 +67,13 @@ class EpisodeStore:
             self.frame_shapes[key] = array.shape[1:] if width is None else (array.shape[1], width)
 
         if "rgb" in self.data:
-            processing = self.attrs.get("data_processing") or {}
-            size = processing.get("rgb", {}).get("size")
+            rgb = (self.attrs.get("data_processing") or {}).get("rgb", {})
+            if self.source_ranges is not None:
+                held = "object_pointcloud" in self.data and "point_cloud" not in self.data
+                expected = "hoi_camera_sequence" if held else "camera_sequence"
+                if rgb.get("source") != expected:
+                    raise ValueError(f"RGB source must be {expected}. Export the model's input fields together.")
+            size = rgb.get("size")
             if size is not None and tuple(size) != self.frame_shapes["rgb"][:2]:
                 raise ValueError(f"RGB shape {self.frame_shapes['rgb']} disagrees with camera size {size}")
 
@@ -75,6 +83,8 @@ class EpisodeStore:
 
     def episode_ranges(self, mask):
         """Keep each selected segment in storage order, including repeated source IDs."""
+        if self.source_ranges is not None:
+            return [[self.episode_ids[i], *self.source_ranges[i]] for i in np.flatnonzero(mask)]
         return [
             [self.episode_ids[i], int(self.episode_starts[i]), int(self.episode_ends[i])]
             for i in np.flatnonzero(mask).tolist()
@@ -82,21 +92,40 @@ class EpisodeStore:
 
     def split(
         self, *, seed: int, max_train_episodes: int | None, val_episodes: int, val_after_train: bool = False,
+        min_frames: int = 1,
     ) -> tuple[np.ndarray, np.ndarray, dict]:
         """Split source demonstrations once and keep every segment of a source together."""
-        sources = list(dict.fromkeys(self.episode_ids))
-        available = len(sources) - val_episodes
-        train_count = available if max_train_episodes is None else min(available, max_train_episodes)
-        if val_episodes < 0 or train_count < 1:
-            raise ValueError("The split needs at least one training source and nonnegative val_episodes")
+        order = list(dict.fromkeys(self.episode_ids))
+        if self.source_ranges is not None:
+            order.sort()  # Real UUIDs do not depend on export order or directory names.
+            if "supervision" not in self.attrs:
+                raise ValueError("Real pretraining requires the policy's action-supervised Zarr")
+        np.random.default_rng(seed).shuffle(order)
+        usable = self.episode_lengths >= min_frames
+        eligible = {uid for uid, ok in zip(self.episode_ids, usable) if ok}
+        count = len(eligible) if val_after_train else len(order)
+        limit = count if max_train_episodes is None else max_train_episodes
+        if not 0 <= val_episodes < count or limit < 1:
+            raise ValueError(f"Need a training source after reserving {val_episodes} of {count} sources")
 
-        order = np.random.default_rng(seed).permutation(len(sources))
-        # VQ selection follows the fitting subset. Policy validation stays at the end.
-        val_start = train_count if val_after_train else available
-        train = {sources[i] for i in order[:train_count]}
-        val = {sources[i] for i in order[val_start:val_start + val_episodes]}
-        train_mask = np.array([source in train for source in self.episode_ids])
-        val_mask = np.array([source in val for source in self.episode_ids])
+        if val_after_train:
+            # XHand selects its codebook on the next usable sources after fitting.
+            pool = [uid for uid in order if uid in eligible]
+            fit = min(count - val_episodes, limit)
+            train = set(pool[:fit])
+            val = set(pool[fit:fit + val_episodes])
+        else:
+            # Reserve policy validation before filtering short segments.
+            split = count - val_episodes
+            val = set(order[split:])
+            pool = [uid for uid in order[:split] if uid in eligible]
+            train = set(pool[:limit])
+        if not train:
+            raise ValueError(f"No usable training source (min_frames={min_frames})")
+        if val and val.isdisjoint(eligible):
+            raise ValueError(f"No usable validation source (min_frames={min_frames})")
+        train_mask = usable & np.array([source in train for source in self.episode_ids])
+        val_mask = usable & np.array([source in val for source in self.episode_ids])
         return train_mask, val_mask, {"train_episode_ids": sorted(train), "val_episode_ids": sorted(val)}
 
     def read_episodes(self, key, episode_mask):

@@ -105,12 +105,14 @@ DQ-RISE 和 CoLA-Flow 先学习动作表示，CordViP 可选用预训练的观�
 
 第一阶段拟合和选模用到的示教都计入实验预算，默认须来自主策略训练集。CoLA-Flow 两个阶段还须使用相同的动作窗口，见[完整训练示例](SSH服务器训练部署.md#语义点云与两阶段训练)。
 
-预训练 CordViP 编码器时，先从原始示教[生成接触标签](dexmani_policy/datasets/preprocess/contact_map.py)。以下命令生成 `robot_data/dexmani_sim/cordvip/pour.zarr`，仅供第一阶段使用。主策略仍读取原始示教。
+CordViP 使用接触损失时，先从原始示教[生成接触标签](dexmani_policy/datasets/preprocess/contact_map.py)。以下命令生成 `robot_data/dexmani_sim/cordvip/pour.zarr`，仅供第一阶段使用。主策略仍读取原始示教。
 
 ```bash
 python -m pip install -e '.[preprocess]'
 python -m dexmani_policy.datasets.preprocess.contact_map --zarr-path robot_data/dexmani_sim/pour.zarr
 ```
+
+**真机示教**请从同一份含动作监督的 Zarr 生成接触标签，或用 `model.contact_loss_weight=0` 直接预训练。两阶段按主策略窗口过滤短段，修改主策略窗口时同步调整预训练的 `dataset.policy_window`。加载编码器时会核对共用录制的 Raw 行区间和物体位姿标注。更改标注后须重新生成相关标签并预训练。
 
 ## 闭环评测与回放
 

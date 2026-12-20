@@ -58,7 +58,7 @@ def initialize_dqrise(cfg, dataset):
         selection = data["val_episode_ids"].tolist() if LEARNED_RVQ_WEIGHTS[export] else ()
         state = {"poses": poses, "scale": scale, "offset": offset}
         bind_pretraining(cfg, dataset, export, data["task_name"].item(), data["train_episode_ids"].tolist(),
-                         state, selection_ids=selection)
+                         state, selection_ids=selection, episodes=data.get("episodes", ()))
     if not len(poses) or not torch.isfinite(poses).all():
         raise ValueError("Hand prototypes must be nonempty and finite")
     hand = FieldNormalizer(scale, offset)
