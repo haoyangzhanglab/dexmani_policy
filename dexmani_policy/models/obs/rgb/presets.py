@@ -1,6 +1,5 @@
 """RGB presets shared by Hydra and the weight downloader."""
 
-DEFAULT_NUM_KEYPOINTS = 32
 IMAGE_INPUT = {
     "image_size": [224, 224],
     "image_mean": [0.485, 0.456, 0.406],
@@ -13,7 +12,7 @@ RESNET18 = {
     "model_name": "resnet18",
     "tune_mode": "full",
     "norm_mode": "group_norm",
-    "num_keypoints": DEFAULT_NUM_KEYPOINTS,
+    "num_keypoints": 32,  # Used only by spatial_softmax.
 }
 DINO = {**IMAGE_INPUT, "tune_mode": "freeze"}
 DINOV2 = {**DINO, "name": "dinov2"}

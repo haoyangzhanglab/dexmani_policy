@@ -9,7 +9,7 @@ from dexmani_policy.common.io import load_checkpoint, module_state
 from dexmani_policy.common.normalizer import FieldNormalizer, fit_mean_std
 from dexmani_policy.models.action.hand_codec.temporal_vae import TemporalActionVAE
 from dexmani_policy.policies.base import BasePolicy
-from dexmani_policy.training.initialization import bind_pretraining, initialize_policy
+from dexmani_policy.training.initialization import initialize_policy, weights_sha256
 
 
 class CoLAVAEPretraining(BasePolicy):
@@ -66,6 +66,8 @@ def iter_posterior_means(model, dataset):
 def initialize_latent_flow(cfg, dataset):
     checkpoint = load_checkpoint(cfg["initialization"]["action_vae"])
     saved = checkpoint["effective_config"]
+    if checkpoint["global_step"] != saved["training"]["total_steps"]:
+        raise ValueError("CoLA-Flow requires a completed action VAE checkpoint")
     for key in (
         "task_name", "train_group", "training_windows", "action_key",
         "control_dt_s", "horizon", "n_obs_steps", "n_action_steps",
@@ -73,11 +75,10 @@ def initialize_latent_flow(cfg, dataset):
         if cfg[key] != saved[key]:
             raise ValueError(f"Action VAE and policy differ in {key}")
     state = checkpoint["model_state"]
-    bind_pretraining(cfg, dataset, saved["policy_name"], saved["task_name"],
-                     dataset.sources["train_episode_ids"], state)
     policy_cfg = cfg["policy"]
     if policy_cfg["center_rotvec"] != saved["policy"]["center_rotvec"]:
         raise ValueError("Action VAE and policy use different rotation references")
+    cfg["pretraining_sha256"] = weights_sha256(state)
     policy_cfg["vae"] = saved["policy"]["vae"]
     cfg["normalization"]["action"] = saved["normalization"]["action"]
 

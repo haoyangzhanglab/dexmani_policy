@@ -2,7 +2,6 @@
 # XHand 基线使用最后一轮等权 RVQ 码本。
 defaults:
   - /common/run
-  - /common/window@dataset.policy_window
   - _self_
 
 _target_: dexmani_policy.training.pretrain.hand_codec.vqvae.train_vqvae
@@ -11,9 +10,6 @@ task_name: pick_apple_messy
 zarr_path: robot_data/dexmani_sim/${task_name}.zarr
 action_key: action
 codebook_export: equal_weight_pc1_radians
-
-dataloader:
-  batch_size: 256
 
 model:
   latent_dim: 256
@@ -36,7 +32,6 @@ training:
   seed: 233
   device: cuda
   num_epochs: 1500
-  save_every_epochs: 100
   lr_warmup_steps: 150
   max_grad_norm: 0.0
   enc_loss_weight: 3.0  # L1 重建损失权重。

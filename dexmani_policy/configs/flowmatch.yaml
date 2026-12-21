@@ -5,14 +5,7 @@ defaults:
 
 policy_name: flowmatch
 
-dataset:
-  augmentation_cfg:
-    state:
-      noise: {noise_std: 0.0002, prob: 1.0}
-
 policy:
   _target_: dexmani_policy.policies.flowmatch.FlowMatchPolicy
-  encoder:
-    state_key: joint_state
   backbone:
     factorized: false  # 开启后分别编码手臂和手部动作。

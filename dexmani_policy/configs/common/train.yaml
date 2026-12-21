@@ -1,9 +1,6 @@
 # @package _global_
-# 主策略共用的窗口与训练参数。时序 VAE 在自己的配方中覆盖优化器和训练步数。
-
 defaults:
   - run
-  - window@_global_
   - _self_
 
 _target_: dexmani_policy.training.setup.train_policy
@@ -11,20 +8,14 @@ initialization:
   _target_: dexmani_policy.training.initialization.initialize_policy
 
 dataset:
-  _target_: dexmani_policy.datasets.demonstrations.DemonstrationDataset
   stream_fields: [rgb]  # 按需解压。其余字段仅读取选中示教，训练期间驻留内存。
 
 normalization:
   action: limits
 
 dataloader:
-  batch_size: 128
-  drop_last: true
-  shuffle: true
   num_workers: 8
   pin_memory: true
-  persistent_workers: true
-  prefetch_factor: 2
 
 optimizer:
   lr: 1.0e-4
@@ -41,25 +32,11 @@ ema:
   max_value: 0.9999
 
 training:
-  lr_scheduler: cosine
-  seed: 42
-  device: cuda:0
   cudnn_benchmark: true
   cudnn_deterministic: false
-  use_ema: true
-  use_compile: false
-  compile_mode: reduce-overhead
+  compile_mode: null
   use_bfloat16: false
-  lr_warmup_steps: 500
   max_grad_norm: 1.0
   save_interval_steps: 20000
   total_steps: 50000
   log_interval_steps: 100
-  gradient_accumulation_steps: 1
-
-workspace:
-  wandb_cfg:
-    project: dexmani_policy
-    group: ${policy_name}
-    name: ${task_name}_${now:%Y-%m-%d_%H-%M-%S}_seed${training.seed}
-    mode: offline

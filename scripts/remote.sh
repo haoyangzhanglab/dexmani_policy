@@ -91,7 +91,7 @@ case "$cmd" in
         ;;
     pull)
         if (( $# == 0 )); then
-            filters=(-L --include='/config.yaml' --include='/metrics.jsonl' --include='/train.log'
+            filters=(--include='/config.yaml' --include='/metrics.jsonl' --include='/train.log'
                 --include='/codebook.npz' --include='/encoder.pt'
                 --include='/checkpoints/' --include='/checkpoints/latest.pt' --exclude='*')
         elif [[ $# == 1 && $1 == --all ]]; then

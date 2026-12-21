@@ -7,7 +7,6 @@ from torchvision.models import get_model
 from torchvision.ops import FrozenBatchNorm2d
 
 from .base import RGBEncoder
-from .presets import DEFAULT_NUM_KEYPOINTS
 
 
 class SpatialSoftmax(nn.Module):
@@ -53,8 +52,6 @@ class ResNetEncoder(RGBEncoder):
         hidden_dim = backbone.fc.in_features
         self.out_dim = out_dim
         if readout == "avg":
-            if num_keypoints != DEFAULT_NUM_KEYPOINTS:
-                raise ValueError("Changing num_keypoints requires readout=spatial_softmax")
             self.pool = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten(1))
             self.proj = nn.Identity() if out_dim == hidden_dim else nn.Linear(hidden_dim, out_dim)
         elif readout == "spatial_softmax":

@@ -55,7 +55,7 @@ def load_policy(
     cfg = checkpoint["effective_config"]
     step = checkpoint["global_step"]
     if weights is None:
-        weights = "ema" if cfg["training"]["use_ema"] else "raw"
+        weights = "ema" if cfg["ema"] is not None else "raw"
     state_key = {"ema": "ema_model_state", "raw": "model_state"}[weights]
     state = checkpoint[state_key]
     if state is None:
@@ -135,18 +135,9 @@ class PolicyRuntime:
         """Read unaugmented windows with training-time alignment, regardless of execution overrides."""
         from dexmani_policy.datasets.demonstrations import DemonstrationDataset
 
-        info = self.info
-        dataset = DemonstrationDataset(
-            path, sensor_modalities=list(info.observation_fields), action_key=self.action_key,
-            pc_dim=self.config["policy"]["encoder"].get("pc_dim"),
-            point_cloud_key=self.config["dataset"].get("point_cloud_key", "point_cloud"),
-            horizon=self.config["horizon"], n_obs_steps=info.n_obs_steps,
-            n_action_steps=self.training_action_steps, mask_action_padding=self.model.mask_action_padding,
-            stream_fields=(*info.observation_fields, self.action_key),
-            seed=0, val_episodes=0, max_train_episodes=None,
+        return DemonstrationDataset(
+            self.config, mask_action_padding=self.model.mask_action_padding, evaluation_path=path,
         )
-        dataset.episode_store.validate_task(info.task_name)
-        return dataset
 
     def reset_episode(self, *, seed=None):
         self.generator.manual_seed(self.generator.initial_seed() if seed is None else seed)
@@ -166,44 +157,10 @@ class PolicyRuntime:
             value = np.ascontiguousarray(value, dtype=frame_dtype(name))
             validate_frames(name, value)
             batch[name] = value[None]
+        if self.calibrated_rgb_hw is not None and batch["rgb"].shape[2:4] != self.calibrated_rgb_hw:
+            raise ValueError(f"Calibrated RGB requires resolution {self.calibrated_rgb_hw}")
         tensors = observation_tensors(batch, self.config["policy"]["encoder"].get("rgb"))
         return {name: tensor.to(self.generator.device, non_blocking=True) for name, tensor in tensors.items()}
-
-    def predict_batch(
-        self, observations: dict[str, torch.Tensor], *, generator: torch.Generator | None = None,
-        output_device: str | torch.device | None = None, **kwargs,
-    ) -> torch.Tensor:
-        """Predict independent observation windows. Use output_device="cpu" for control actions."""
-        for name, shape in self.observation_shapes.items():
-            if name in POINT_CLOUD_FIELDS and observations[name].shape[-1] > shape[-1]:
-                observations = {**observations, name: observations[name][..., :shape[-1]]}
-        if self.calibrated_rgb_hw is not None:
-            # Transfer both matrices together so an external CUDA batch synchronizes only once.
-            camera = torch.cat((observations["camera_intrinsic"], observations["camera_extrinsic"]), dim=-1)
-            matrices = camera.detach().to(device="cpu", dtype=torch.float32).numpy()
-            validate_frames("camera_intrinsic", matrices[..., :9])
-            validate_frames("camera_extrinsic", matrices[..., 9:])
-        return self.predict_prepared(observations, generator=generator, output_device=output_device, **kwargs)
-
-    def predict_prepared(self, observations, *, generator=None, output_device=None, **kwargs) -> torch.Tensor:
-        """Run already validated windows without reading camera tensors back from the device."""
-        if self.calibrated_rgb_hw is not None:
-            hw = observations["rgb"].shape[-2:]
-            if hw != self.calibrated_rgb_hw:
-                raise ValueError(f"Expected RGB at {self.calibrated_rgb_hw} with matching camera_intrinsic, got {hw}")
-        if generator is None:
-            generator = self.generator
-        with torch.inference_mode(), torch.autocast(device_type=self.generator.device.type, enabled=False):
-            prediction = self.model.predict_action(observations, generator=generator, **kwargs)
-        batch_size = len(next(iter(observations.values())))
-        expected = (batch_size, self.info.future_steps, self.info.control_action_dim)
-        if prediction.shape != expected:
-            raise ValueError(f"Physical policy prediction requires shape {expected}, got {tuple(prediction.shape)}")
-        # Check physical actions at the control boundary.
-        prediction = prediction.to(device=output_device, dtype=torch.float32)
-        if prediction.device.type == "cpu" and not torch.isfinite(prediction).all():
-            raise ValueError("Nonfinite physical policy prediction")
-        return prediction
 
     def predict(self, observation, *, noise=None, rtc_prefix=None, delay_steps=0, rtc_guidance_cap=0.0):
         """返回完整物理动作窗口。可传入形状为 info.noise_shape 的初值做配对实验。"""
@@ -211,21 +168,25 @@ class PolicyRuntime:
             noise = torch.as_tensor(noise).unsqueeze(0)
         if rtc_prefix is not None:
             rtc_prefix = torch.from_numpy(np.ascontiguousarray(rtc_prefix)).unsqueeze(0)
-        prediction = self.predict_prepared(
-            self.prepare_observations(observation), noise=noise, rtc_prefix=rtc_prefix,
-            delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap, output_device="cpu",
-        )
-        return prediction[0].contiguous().numpy()
+        observations = self.prepare_observations(observation)
+        with torch.inference_mode(), torch.autocast(device_type=self.generator.device.type, enabled=False):
+            prediction = self.model.predict_action(
+                observations, generator=self.generator, noise=noise, rtc_prefix=rtc_prefix,
+                delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap,
+            )
+        expected = (1, self.info.future_steps, self.info.control_action_dim)
+        if prediction.shape != expected:
+            raise ValueError(f"Physical policy prediction requires shape {expected}, got {tuple(prediction.shape)}")
+        actions = prediction[0].to(device="cpu", dtype=torch.float32).contiguous().numpy()
+        if not np.isfinite(actions).all():
+            raise ValueError("Nonfinite physical policy prediction")
+        return actions
 
     def warmup(self, observation, *, rtc_delay=0, rtc_guidance_cap=None):
-        observations = self.prepare_observations(observation)
         generator_state = self.generator.get_state()
         try:
-            prefix = self.predict_prepared(observations, output_device="cpu")
+            prefix = self.predict(observation)
             if rtc_guidance_cap is not None:
-                self.predict_prepared(
-                    observations, rtc_prefix=prefix, delay_steps=rtc_delay,
-                    rtc_guidance_cap=rtc_guidance_cap, output_device="cpu",
-                )
+                self.predict(observation, rtc_prefix=prefix, delay_steps=rtc_delay, rtc_guidance_cap=rtc_guidance_cap)
         finally:
             self.generator.set_state(generator_state)

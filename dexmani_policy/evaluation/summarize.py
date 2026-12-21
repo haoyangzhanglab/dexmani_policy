@@ -31,23 +31,10 @@ def summarize(root, *, by, evaluation):
         cfg = result["config"]
         cfg.update(protocol=result["protocol"], global_step=result["global_step"], weights=result["weights"])
         group = (cfg["task_name"], cfg["policy_name"], *variant_values(cfg, by))
-        training = cfg["training"]
-        seed = training.pop("seed")
-        # Storage choices and disabled compiler options do not change the training recipe.
-        cfg["dataset"].pop("stream_fields")
-        if not training["use_compile"]:
-            del training["compile_mode"]
+        seed = cfg["training"].pop("seed")
         reference, runs = groups.setdefault(group, (cfg, {}))
         if seed in runs:
             raise ValueError(f"{group} repeats training seed {seed}. Select one --eval or split variants with --by.")
-
-        # A prior is identified by its actual artifact. Paths are still available for explicit --by queries.
-        init = cfg["initialization"]
-        for key in ("codebook", "encoder", "action_vae"):
-            if init.get(key) is not None:
-                if "pretraining" not in cfg:
-                    raise ValueError(f"Unverified pretraining budget in {path}")
-                del init[key]
 
         # Every policy and ablation for a task in one table must face the same ordered trials.
         task = (result["protocol"]["simulator"], cfg["task_name"])
@@ -70,9 +57,8 @@ def summarize(root, *, by, evaluation):
         seeds = " ".join(map(str, sorted(runs)))
         std = round(stdev(rates), 2) if len(rates) > 1 else ""
         demos = len({episode[0] for episode in cfg["training_windows"]["episodes"]})
-        extra = cfg["pretraining"]["extra_demos"] if "pretraining" in cfg else 0
         count = next(iter(runs.values()))["n_episodes"]
-        yield (*group, seeds, demos, extra, count, round(mean(rates), 2), std, round(mean(steps), 2) if steps else "")
+        yield (*group, seeds, demos, count, round(mean(rates), 2), std, round(mean(steps), 2) if steps else "")
 
 
 def main():
@@ -86,7 +72,7 @@ def main():
     args = parser.parse_args()
     rows = list(summarize(args.root, by=args.by, evaluation=args.eval))
     writer = csv.writer(sys.stdout)
-    writer.writerow(["task", "policy", *args.by, "train_seeds", "train_demos", "extra_demos", "eval_episodes",
+    writer.writerow(["task", "policy", *args.by, "train_seeds", "train_demos", "eval_episodes",
                      "success_pct", "train_std_pp", "avg_steps"])
     writer.writerows(rows)
 

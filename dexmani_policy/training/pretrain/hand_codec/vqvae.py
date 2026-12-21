@@ -1,41 +1,42 @@
 """Train single-step hand-state quantization on selected episodes."""
 
 import json
-import logging
 
+import numpy as np
 import torch
 from torch import Tensor
-from torch.utils.data import BatchSampler, DataLoader, RandomSampler
+from tqdm import trange
 
 from dexmani_policy.common.actions import arm_hand_dims
 from dexmani_policy.common.io import save_checkpoint
 from dexmani_policy.common.normalizer import FieldNormalizer, fit_limits
 from dexmani_policy.common.validation import nonnegative_float, positive_int
 from dexmani_policy.datasets.episodes import EpisodeStore
+from dexmani_policy.datasets.loader import full_batches
 from dexmani_policy.datasets.windows import minimum_frames
 from dexmani_policy.models.action.hand_codec.codebook import LEARNED_RVQ_WEIGHTS, codebook_distances
 from dexmani_policy.models.action.hand_codec.reindex import ordered_hand_poses
 from dexmani_policy.models.action.hand_codec.vqvae import HandVQVAE
 from dexmani_policy.training.optimization import build_lr_scheduler, optimizer_step
+from dexmani_policy.training.pretrain.hand_codec.codebook import export_codebook
 from dexmani_policy.training.run import init_run_output
 
-from .codebook import export_codebook
 
-logger = logging.getLogger(__name__)
-
-
-def prepare_hand_data(cfg, *, selecting):
+def prepare_hand_data(cfg, selection_count):
     """Fit on training frames only. XHand selection compares physical joint angles."""
     key = cfg["action_key"]
     store = EpisodeStore(cfg["zarr_path"], keys=[key])
     store.validate_task(cfg["task_name"])
     cfg["zarr_path"] = store.path
-    split = cfg["dataset"].copy()
-    policy_window = split.pop("policy_window")
-    min_frames = minimum_frames(**policy_window) if store.source_ranges is not None else 1
-    train, val, cfg["training_data"] = store.split(val_after_train=selecting, min_frames=min_frames, **split)
+    train, ids, _ = store.split(cfg["dataset"], minimum_frames(cfg))
+    cut = len(ids) - selection_count
+    if cut <= 0:
+        raise ValueError("XHand selection must leave at least one fitting demonstration")
+    data = cfg["training_data"] = {"train_episode_ids": ids[:cut], "selection_ids": ids[cut:]}
     if store.source_ranges is not None:
-        cfg["training_data"]["episodes"] = store.episode_ranges(train | val if selecting else train)
+        data["episodes"] = store.episode_ranges(train)
+    if key == "action_rotvec":
+        data["train_group"] = store.dexjoco_group
 
     arm_dim, _ = arm_hand_dims(store.frame_shapes[key][-1])
 
@@ -43,36 +44,34 @@ def prepare_hand_data(cfg, *, selecting):
         actions = store.read_episodes(key, mask)
         return torch.from_numpy(actions[:, arm_dim:].copy())
 
+    targets = None
+    if selection_count:
+        val = train & np.isin(store.episode_ids, data["selection_ids"])
+        targets = read_hand(val)
+        train &= ~val
     train_hand = read_hand(train)
     bounds = torch.stack(torch.aminmax(train_hand, dim=0))
     affine = FieldNormalizer(*fit_limits((bounds,)))
     affine.validate("hand")
-    targets = read_hand(val) if selecting else None
     return affine.normalize(train_hand), targets, affine, affine.normalize(bounds)
 
 
-def train_epoch(model: HandVQVAE, loader: DataLoader, optimizer, scheduler, training) -> dict[str, float]:
+def train_epoch(model, train_hand, indices, optimizer, scheduler, training):
     model.train()
-    device = model.loss_weight.device
     recon_weight, vq_weight = training["enc_loss_weight"], training["vq_loss_weight"]
-    group = optimizer.param_groups[0]
-    sums = torch.zeros(2, device=device, dtype=torch.float32)
-    count = 0
-    for batch in loader:
-        batch = batch.to(device, non_blocking=True)
-        recon, commitment = model(batch)
+    sums = torch.zeros(2, device=train_hand.device)
+    for ids in indices:
+        recon, commitment = model(train_hand[ids])
         loss = recon_weight * recon + vq_weight * commitment
         loss.backward()
-        lr = group["lr"]
-        optimizer_step(optimizer, scheduler, loss.detach().isfinite(), training["max_grad_norm"])
-
-        sums.add_(torch.stack((recon.detach(), commitment.detach())), alpha=len(batch))
-        count += len(batch)
+        lr = optimizer.param_groups[0]["lr"]
+        optimizer_step(optimizer, scheduler, loss, training["max_grad_norm"])
+        sums += torch.stack((recon.detach(), commitment.detach()))
 
     # EMA buffers are updated outside autograd, so gradient checks cannot catch a corrupt codebook.
     if not torch.stack([buf.isfinite().all() for buf in model.quantizer.buffers()]).all():
         raise FloatingPointError("Non-finite VQ codebook or EMA state")
-    recon, commitment = (sums / count).tolist()
+    recon, commitment = (sums / len(indices)).tolist()
     return {
         "train_enc": recon, "train_vq": commitment,
         "train_total": recon_weight * recon + vq_weight * commitment, "lr": lr,
@@ -92,26 +91,23 @@ def train_vqvae(config):
         raise ValueError("VQ-VAE exports by epoch. Set training.num_epochs instead of +max_updates.")
     export = config["codebook_export"]
     selecting = LEARNED_RVQ_WEIGHTS[export]
-    if selecting and not config["dataset"]["val_episodes"]:
-        raise ValueError("XHand table selection requires held-out source demonstrations")
-    train_hand, val_targets, hand_affine, hand_bounds = prepare_hand_data(config, selecting=selecting)
     training = config["training"]
     device = torch.device(training["device"])
     num_epochs = positive_int(training["num_epochs"], "num_epochs")
-    save_epochs = positive_int(training["save_every_epochs"], "save_every_epochs")
+    selection_count = 0
+    if selecting:
+        selection_count = positive_int(training["selection_episodes"], "selection_episodes")
+        interval = positive_int(training["selection_every_epochs"], "selection_every_epochs")
     nonnegative_float(training["max_grad_norm"], "training.max_grad_norm")
 
-    # Index whole batches in the tensor. Drop the partial batch unless it is the only one.
+    train_hand, val_targets, hand_affine, hand_bounds = prepare_hand_data(config, selection_count)
     batch_size = config["dataloader"]["batch_size"]
-    batches = BatchSampler(RandomSampler(train_hand), batch_size, drop_last=len(train_hand) >= batch_size)
-    train_loader = DataLoader(train_hand, batch_size=None, sampler=batches)
-
+    steps = full_batches(len(train_hand), batch_size)
+    train_hand = train_hand.to(device)
     model_config = dict(config["model"], hand_dim=train_hand.shape[1])
     vqvae = HandVQVAE(**model_config).to(device)
     optimizer = torch.optim.AdamW(vqvae.parameters(), **config["optimizer"], fused=device.type == "cuda")
-    scheduler = build_lr_scheduler(
-        optimizer, "cosine", training["lr_warmup_steps"], len(train_loader) * num_epochs,
-    )
+    scheduler = build_lr_scheduler(optimizer, training, steps * num_epochs)
 
     output_dir = init_run_output(config)
     checkpoint_dir = output_dir / "checkpoints"
@@ -126,30 +122,27 @@ def train_vqvae(config):
     last_path = checkpoint_dir / "last.pt"
     source = checkpoint_dir / "best_export.pt" if selecting else last_path
     best_mae = float("inf")
-    with (output_dir / "metrics.jsonl").open("a", encoding="utf-8", buffering=1) as log:
-        for epoch in range(1, num_epochs + 1):
-            metrics = train_epoch(vqvae, train_loader, optimizer, scheduler, training)
-            snapshot = epoch % save_epochs == 0 or epoch == num_epochs
-            if selecting and snapshot:
+    with (
+        (output_dir / "metrics.jsonl").open("w", buffering=1) as log,
+        trange(1, num_epochs + 1, desc="Epochs", mininterval=5) as epochs,
+    ):
+        for epoch in epochs:
+            order = torch.randperm(len(train_hand), device=device)
+            indices = order[:steps * batch_size].view(steps, batch_size)
+            metrics = train_epoch(vqvae, train_hand, indices, optimizer, scheduler, training)
+            if selecting and (epoch % interval == 0 or epoch == num_epochs):
                 vqvae.eval()
                 poses = ordered_hand_poses(
                     vqvae, hand_bounds, hand_affine.scale, hand_affine.offset, use_learned_weights=True,
                 )
-                metrics["val_mae_rad"] = xhand_mae_rad(poses, val_targets)
-
-            logger.info("epoch %4d | %s", epoch, " | ".join(f"{k} {v:.6g}" for k, v in metrics.items()))
+                mae = metrics["val_mae_rad"] = xhand_mae_rad(poses, val_targets)
+                if mae < best_mae:
+                    best_mae = mae
+                    save_checkpoint(source, dict(checkpoint, epoch=epoch, model_state=vqvae.state_dict()))
+            epochs.set_postfix(loss=metrics["train_total"], refresh=False)
             print(json.dumps({"epoch": epoch, **metrics}, allow_nan=False), file=log)
 
-            if not snapshot:
-                continue
-            path = last_path if epoch == num_epochs else checkpoint_dir / f"epoch_{epoch:04d}.pt"
-            checkpoint.update(epoch=epoch, model_state=vqvae.state_dict())
-            best = selecting and metrics["val_mae_rad"] < best_mae
-            save_checkpoint(path, checkpoint, alias=source.name if best else None)
-            if best:
-                best_mae = metrics["val_mae_rad"]
-                logger.info("best XHand table: epoch %d, validation MAE %.5f rad", epoch, best_mae)
-
+    save_checkpoint(last_path, dict(checkpoint, epoch=num_epochs, model_state=vqvae.state_dict()))
     codebook_path = output_dir / "codebook.npz"
     export_codebook(source, codebook_path)
     print(f"Saved {codebook_path} from {source.name}")

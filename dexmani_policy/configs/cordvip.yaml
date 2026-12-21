@@ -17,9 +17,6 @@ normalization:
   hand_pointcloud: limits
   object_pointcloud: limits
 
-dataloader:
-  drop_last: false
-
 policy:
   _target_: dexmani_policy.policies.cordvip.CordViPPolicy
   encoder:

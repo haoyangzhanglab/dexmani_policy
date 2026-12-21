@@ -1,6 +1,5 @@
 """Export PC1-ordered hand poses and load them into a DQ-RISE policy."""
 
-import argparse
 from pathlib import Path
 
 import numpy as np
@@ -11,14 +10,14 @@ from dexmani_policy.common.normalizer import FieldNormalizer
 from dexmani_policy.models.action.hand_codec.codebook import LEARNED_RVQ_WEIGHTS
 from dexmani_policy.models.action.hand_codec.reindex import ordered_hand_poses
 from dexmani_policy.models.action.hand_codec.vqvae import HandVQVAE
-from dexmani_policy.training.initialization import bind_pretraining, initialize_policy
+from dexmani_policy.training.initialization import initialize_policy, weights_sha256
 
 
 @torch.no_grad()
 def export_codebook(checkpoint_path: str | Path, output_path: str | Path, *, overwrite: bool = False) -> int:
     output = Path(output_path)
     if output.exists() and not overwrite:
-        raise FileExistsError(f"Codebook already exists at {output}. Use --overwrite to replace it.")
+        raise FileExistsError(f"Codebook already exists at {output}. Pass overwrite=True to replace it.")
 
     checkpoint = load_checkpoint(checkpoint_path)
     export = checkpoint["codebook_export"]
@@ -49,21 +48,22 @@ def initialize_dqrise(cfg, dataset):
     """Fit arm coordinates on demonstrations and keep the exported hand coordinates."""
     if cfg["normalization"]["action"] != "limits":
         raise ValueError("DQ-RISE requires the codebook's limits normalization")
-    with np.load(Path(cfg["initialization"]["codebook"]).expanduser(), allow_pickle=False) as data:
-        export = data["codebook_export"].item()
+    with np.load(Path(cfg["initialization"]["codebook"]).expanduser()) as data:
+        if cfg["action_key"] == "action_rotvec" and data["train_group"].item() != cfg["train_group"]:
+            raise ValueError("Codebook and policy use different DexJoCo randomization groups")
+        dataset.check_sources(
+            data["task_name"].item(), data["train_episode_ids"].tolist(),
+            selection_ids=data["selection_ids"].tolist(), episodes=data.get("episodes", ()),
+        )
         poses = torch.from_numpy(data["hand_prototypes"])
         scale = torch.from_numpy(data["hand_normalizer_scale"])
         offset = torch.from_numpy(data["hand_normalizer_offset"])
-        # Only XHand selects the exported table by held-out MAE.
-        selection = data["val_episode_ids"].tolist() if LEARNED_RVQ_WEIGHTS[export] else ()
-        state = {"poses": poses, "scale": scale, "offset": offset}
-        bind_pretraining(cfg, dataset, export, data["task_name"].item(), data["train_episode_ids"].tolist(),
-                         state, selection_ids=selection, episodes=data.get("episodes", ()))
     if not len(poses) or not torch.isfinite(poses).all():
         raise ValueError("Hand prototypes must be nonempty and finite")
     hand = FieldNormalizer(scale, offset)
     hand.validate("hand")
 
+    cfg["pretraining_sha256"] = weights_sha256({"poses": poses, "scale": scale, "offset": offset})
     cfg["policy"]["num_codes"] = len(poses)
     model = initialize_policy(cfg, dataset)
     model.hand_codebook.load_state_dict({"hand_prototypes": poses})
@@ -74,17 +74,3 @@ def initialize_dqrise(cfg, dataset):
     action.scale[model.arm_dim:].copy_(hand.scale)
     action.offset[model.arm_dim:].copy_(hand.offset)
     return model
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", required=True)
-    parser.add_argument("--output", required=True)
-    parser.add_argument("--overwrite", action="store_true")
-    args = parser.parse_args()
-    count = export_codebook(args.checkpoint, args.output, overwrite=args.overwrite)
-    print(f"Exported {count} hand states to {args.output}")
-
-
-if __name__ == "__main__":
-    main()

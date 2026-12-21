@@ -16,7 +16,6 @@ if TYPE_CHECKING:
 
 class EpisodeRunner:
     simulator: str
-    supported_action_keys: tuple[str, ...]
     action_blender: Callable[[np.ndarray, np.ndarray], None] | None = None
 
     def __init__(

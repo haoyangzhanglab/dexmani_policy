@@ -10,9 +10,7 @@ dataset:
   sensor_modalities: []
 
 dataloader:
-  batch_size: 256
   num_workers: 0
-  drop_last: false
 
 policy:
   _target_: dexmani_policy.training.pretrain.hand_codec.temporal_vae.CoLAVAEPretraining
@@ -30,8 +28,9 @@ optimizer:
   obs_weight_decay: ${optimizer.weight_decay}
   betas: [0.9, 0.95]
 
+ema: null
+
 training:
   num_epochs: 150
   total_steps: null
   lr_warmup_steps: 150
-  use_ema: false

@@ -11,7 +11,6 @@ def main(argv=None):
     parser.add_argument("--device")
     parser.add_argument("--zarr-path", help="New location of the same dataset")
     parser.add_argument("--num-workers", type=int)
-    parser.add_argument("--wandb", action="store_true")
     args = parser.parse_args(argv)
 
     from hydra.utils import get_method
@@ -21,8 +20,7 @@ def main(argv=None):
     directory = args.run.expanduser().resolve()
     checkpoint = load_checkpoint(directory / "checkpoints/latest.pt")
     cfg = checkpoint["effective_config"]
-    cfg["workspace"]["output_dir"] = str(directory)
-    cfg["workspace"]["wandb_enabled"] = args.wandb
+    cfg["output_dir"] = str(directory)
     if args.device is not None:
         cfg["training"]["device"] = args.device
     if args.zarr_path is not None:

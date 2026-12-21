@@ -21,7 +21,6 @@ dependencies = [
     "safetensors",
     "huggingface-hub",
     "peft",
-    "wandb",
     "imageio[pyav]>=2.37",
 ]
 

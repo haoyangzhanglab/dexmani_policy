@@ -22,9 +22,6 @@ dataset:
 normalization:
   rgb: identity
 
-dataloader:
-  batch_size: 64
-
 policy:
   _target_: dexmani_policy.policies.dp.DiffusionPolicy
   encoder:
@@ -36,4 +33,4 @@ policy:
       out_dim: 512
 
 training:
-  use_compile: true
+  compile_mode: reduce-overhead

@@ -56,12 +56,11 @@ def create_eval_directory(root: Path, directory: str | Path | None = None) -> Pa
 
 def experiment_config(cfg):
     """Keep the training settings used by --by and cross-seed comparisons, independent of the run directory."""
-    saved = {k: v for k, v in cfg.items() if k not in {"workspace", "zarr_path", "env_runner"}}
+    saved = {k: v for k, v in cfg.items() if k not in {"output_dir", "zarr_path", "env_runner"}}
     runtime = {"device", "log_interval_steps", "save_interval_steps"}
     saved["training"] = {k: v for k, v in cfg["training"].items() if k not in runtime}
-    saved["dataloader"] = {k: cfg["dataloader"][k] for k in ("batch_size", "shuffle", "drop_last")}
-    if not cfg["training"]["use_ema"]:
-        saved.pop("ema", None)
+    saved["dataset"] = {k: v for k, v in cfg["dataset"].items() if k != "stream_fields"}
+    saved["dataloader"] = {"batch_size": cfg["dataloader"]["batch_size"]}
     return saved
 
 

@@ -54,10 +54,6 @@ class BasePolicy(nn.Module):
         actions = self.normalizer["action"].unnormalize(actions)
         return rebase_eef_rotvec(actions) if self.center_rotvec else actions
 
-    def loss_weight(self, batch: dict) -> int:
-        """Denominator for combining microbatch means into one optimizer update."""
-        return batch["action"].shape[0]
-
     @property
     def action_backbone(self):
         return self.action_decoder

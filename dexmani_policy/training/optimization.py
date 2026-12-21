@@ -1,4 +1,4 @@
-"""AdamW parameter groups, learning-rate schedules and the EMA teacher."""
+"""AdamW parameter groups, cosine decay and the EMA teacher."""
 
 from collections.abc import Sequence
 from copy import deepcopy
@@ -48,30 +48,21 @@ def build_optimizer(
         group["param_names"] = [names.pop(p) for p in group["params"]]
     if names:
         raise ValueError(f"Trainable parameters missing from optimizer: {list(names.values())}")
-    return torch.optim.AdamW(groups, lr=lr, betas=tuple(betas), eps=eps, fused=next(model.parameters()).is_cuda)
+    beta1, beta2 = betas
+    return torch.optim.AdamW(groups, lr=lr, betas=(beta1, beta2), eps=eps, fused=next(model.parameters()).is_cuda)
 
 
-def build_lr_scheduler(optimizer, name, num_warmup_steps, num_training_steps, *, global_step=0, lr_min_ratio=None):
-    # LambdaLR advances once at construction. The optimizer restores each group's initial_lr.
-    last_epoch = global_step - 1
-    if num_warmup_steps < 0:
-        raise ValueError("Warmup steps must be nonnegative")
-    if name == "cosine_with_min_lr":
-        from transformers.optimization import get_cosine_with_min_lr_schedule_with_warmup
+def build_lr_scheduler(optimizer, training, total_steps, global_step=0):
+    from transformers.optimization import get_cosine_with_min_lr_schedule_with_warmup
 
-        if lr_min_ratio is None or not 0 <= lr_min_ratio < 1 or num_warmup_steps >= num_training_steps:
-            raise ValueError("Cosine decay requires 0 <= lr_min_ratio < 1 and warmup shorter than training")
-        return get_cosine_with_min_lr_schedule_with_warmup(
-            optimizer, num_warmup_steps, num_training_steps, last_epoch=last_epoch, min_lr_rate=lr_min_ratio,
-        )
-
-    from diffusers.optimization import get_scheduler
-
-    if lr_min_ratio is not None:
-        raise ValueError("training.lr_min_ratio requires cosine_with_min_lr")
-    return get_scheduler(
-        name, optimizer=optimizer, num_warmup_steps=num_warmup_steps,
-        num_training_steps=num_training_steps, last_epoch=last_epoch,
+    warmup, floor = training["lr_warmup_steps"], training["lr_min_ratio"]
+    if not 0 <= warmup < total_steps:
+        raise ValueError(f"Expected 0 <= training.lr_warmup_steps < {total_steps} total steps, got {warmup}")
+    if not 0 <= floor <= 1:
+        raise ValueError("training.lr_min_ratio must be in [0, 1]")
+    # LambdaLR advances once at construction. AdamW restores each group's initial_lr.
+    return get_cosine_with_min_lr_schedule_with_warmup(
+        optimizer, warmup, total_steps, last_epoch=global_step - 1, min_lr_rate=floor,
     )
 
 
@@ -116,21 +107,18 @@ class EMA:
 
 
 @torch.no_grad()
-def optimizer_step(optimizer, scheduler, finite_loss, max_grad_norm, *, divisor=1, ema=None):
-    """Normalize and clip once, then advance AdamW, the LR schedule and EMA together."""
+def optimizer_step(optimizer, scheduler, loss, max_grad_norm, *, ema=None):
+    """Check and optionally clip gradients, then advance AdamW, the LR schedule and EMA together."""
     groups = optimizer.param_groups
-    if divisor != 1 or not max_grad_norm:
-        grads = [p.grad for group in groups for p in group["params"] if p.grad is not None]
-        if divisor != 1:
-            torch._foreach_div_(grads, divisor)
     if max_grad_norm:
         parameters = chain.from_iterable(group["params"] for group in groups)
         norm = torch.nn.utils.clip_grad_norm_(parameters, max_grad_norm)
     else:
         # Clipping at infinity still writes every gradient in PyTorch 2.4.
+        grads = [p.grad for group in groups for p in group["params"] if p.grad is not None]
         norm = torch.linalg.vector_norm(torch.stack(torch._foreach_norm(grads)))
     step = scheduler.last_epoch  # EMA decay uses the zero-based index of this update.
-    if not (finite_loss & torch.isfinite(norm)):
+    if not (torch.isfinite(loss) & torch.isfinite(norm)):
         raise FloatingPointError(f"Non-finite loss or gradient norm at step {step + 1}")
     optimizer.step()
     scheduler.step()

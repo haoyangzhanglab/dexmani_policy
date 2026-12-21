@@ -1,14 +1,13 @@
 # @package _global_
 defaults:
   - /common/run
-  - /common/window@dataset.policy_window
   - _self_
 
 _target_: dexmani_policy.training.pretrain.obs.cordvip.train_cordvip
 policy_name: pretrain/cordvip
 task_name: pick_apple_messy
 zarr_path: robot_data/dexmani_sim/cordvip/${task_name}.zarr
-n_obs_steps: 4
+n_obs_steps: 3
 
 normalization:
   hand_pointcloud: limits
@@ -21,16 +20,10 @@ model:
   hand_loss_weight: 1.0
 
 dataset:
-  policy_window:
-    n_obs_steps: 3  # 主策略的观测长度。编码器自身使用 4 帧。
-  _target_: dexmani_policy.datasets.variant.cordvip.CordViPPretrainDataset
-  n_obs_steps: ${n_obs_steps}
-  contact_loss_weight: ${model.contact_loss_weight}
+  history_steps: 4  # 编码器预训练的历史长度，独立于策略窗口。
   stream_fields: []
 
 dataloader:
-  batch_size: 256
-  shuffle: true
   num_workers: 8
   pin_memory: true
 
@@ -40,16 +33,7 @@ optimizer:
   weight_decay: 1.0e-6
 
 training:
-  seed: 42
-  device: cuda:0
-  lr_scheduler: cosine
-  lr_warmup_steps: 500
   num_epochs: 1000
-  val_every_epochs: 50
   save_every_epochs: 100
   total_steps: null
-  gradient_accumulation_steps: 1
   log_interval_steps: 100
-
-workspace:
-  wandb_cfg: null

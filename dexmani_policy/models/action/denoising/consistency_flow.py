@@ -70,7 +70,7 @@ class ConsistencyFlow(FlowDecoder):
         batch_size = actions.shape[0]
 
         if batch_size < 2:
-            raise ValueError("ConsistencyFlow needs at least two samples per microbatch to form both training groups")
+            raise ValueError("ConsistencyFlow needs at least two samples per batch to form both training groups")
 
         # Split before repetition so all copies of a trajectory use the same objective.
         flow_count = max(1, min(batch_size - 1, int(batch_size * self.flow_batch_ratio)))

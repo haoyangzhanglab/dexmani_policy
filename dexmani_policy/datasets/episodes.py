@@ -49,7 +49,7 @@ class EpisodeStore:
         elif self.attrs.get("action_space") == "joint":
             raise ValueError("DexManiSim requires meta/episode_seeds to identify training scenes")
         else:
-            self.episode_ids = range(len(ends))  # DexJoCo preserves the original episode_index order.
+            self.episode_ids = list(range(len(ends)))  # DexJoCo preserves the original episode_index order.
 
         fields = group["data"]
         self.data = {}
@@ -81,6 +81,10 @@ class EpisodeStore:
         if self.attrs["task_name"] != task_name:
             raise ValueError(f"Dataset task mismatch: dataset={self.attrs['task_name']}, config={task_name}")
 
+    @property
+    def dexjoco_group(self):
+        return "rand_full" if self.attrs["randomize"] else "rand_obj"
+
     def episode_ranges(self, mask):
         """Keep each selected segment in storage order, including repeated source IDs."""
         if self.source_ranges is not None:
@@ -90,43 +94,26 @@ class EpisodeStore:
             for i in np.flatnonzero(mask).tolist()
         ]
 
-    def split(
-        self, *, seed: int, max_train_episodes: int | None, val_episodes: int, val_after_train: bool = False,
-        min_frames: int = 1,
-    ) -> tuple[np.ndarray, np.ndarray, dict]:
+    def split(self, data: dict, min_frames: int) -> tuple[np.ndarray, list, list]:
         """Split source demonstrations once and keep every segment of a source together."""
         order = list(dict.fromkeys(self.episode_ids))
         if self.source_ranges is not None:
             order.sort()  # Real UUIDs do not depend on export order or directory names.
             if "supervision" not in self.attrs:
                 raise ValueError("Real pretraining requires the policy's action-supervised Zarr")
-        np.random.default_rng(seed).shuffle(order)
+        np.random.default_rng(data["seed"]).shuffle(order)
         usable = self.episode_lengths >= min_frames
         eligible = {uid for uid, ok in zip(self.episode_ids, usable) if ok}
-        count = len(eligible) if val_after_train else len(order)
-        limit = count if max_train_episodes is None else max_train_episodes
-        if not 0 <= val_episodes < count or limit < 1:
-            raise ValueError(f"Need a training source after reserving {val_episodes} of {count} sources")
-
-        if val_after_train:
-            # XHand selects its codebook on the next usable sources after fitting.
-            pool = [uid for uid in order if uid in eligible]
-            fit = min(count - val_episodes, limit)
-            train = set(pool[:fit])
-            val = set(pool[fit:fit + val_episodes])
-        else:
-            # Reserve policy validation before filtering short segments.
-            split = count - val_episodes
-            val = set(order[split:])
-            pool = [uid for uid in order[:split] if uid in eligible]
-            train = set(pool[:limit])
-        if not train:
+        # Reserve whole sources before filtering so holdouts are independent of the policy window.
+        split = len(order) - data["val_episodes"]
+        budget = data["max_train_episodes"]
+        if not 0 < split <= len(order) or (budget is not None and budget < 1):
+            raise ValueError("Need at least one training source after reserving holdouts")
+        train_ids = [uid for uid in order[:split] if uid in eligible][:budget]
+        if not train_ids:
             raise ValueError(f"No usable training source (min_frames={min_frames})")
-        if val and val.isdisjoint(eligible):
-            raise ValueError(f"No usable validation source (min_frames={min_frames})")
-        train_mask = usable & np.array([source in train for source in self.episode_ids])
-        val_mask = usable & np.array([source in val for source in self.episode_ids])
-        return train_mask, val_mask, {"train_episode_ids": sorted(train), "val_episode_ids": sorted(val)}
+        train_mask = usable & np.isin(self.episode_ids, train_ids)
+        return train_mask, train_ids, order[split:]
 
     def read_episodes(self, key, episode_mask):
         """Pack a split once, before DataLoader workers fork. Windows use independent gathers."""

@@ -7,7 +7,6 @@ from dexmani_policy.evaluation.runners.base import EpisodeRunner
 
 class DexManiSimRunner(EpisodeRunner):
     simulator = "dexmani_sim"
-    supported_action_keys = ("action", "action_ee")
 
     def __init__(self, policy, *, blend_actions=False, **kwargs):
         super().__init__(policy, **kwargs)
@@ -38,21 +37,16 @@ class DexManiSimRunner(EpisodeRunner):
         if count > len(self.episode_pool):
             raise ValueError(f"Requested {count} distinct scenes from a pool of {len(self.episode_pool)}")
         cfg = self.policy.config
-        training = {episode[0] for episode in cfg["training_windows"]["episodes"]}
-        validation = {episode[0] for episode in cfg.get("validation_episodes", ())}
-        prior = cfg.get("pretraining")
-        if prior and prior["task_name"] == cfg["task_name"] and prior["extra_demos"]:
-            training.update(prior["extra_episode_ids"])
+        excluded = {episode[0] for episode in cfg["training_windows"]["episodes"]}
+        excluded.update(cfg["validation_ids"])
         pool = self.episode_pool.copy()
         groups = {}
         for seed in eval_seeds:
             random.Random(seed).shuffle(pool)
             groups[seed] = pool[:episodes_per_seed]
             # Filtering the pool per policy would silently break paired comparisons.
-            if overlap := training.intersection(groups[seed]):
-                raise ValueError(f"DexManiSim evaluation includes training scenes: {sorted(overlap)}")
-            if overlap := validation.intersection(groups[seed]):
-                raise ValueError(f"DexManiSim evaluation includes validation scenes: {sorted(overlap)}")
+            if overlap := excluded.intersection(groups[seed]):
+                raise ValueError(f"DexManiSim evaluation includes training or held-out scenes: {sorted(overlap)}")
             del pool[:episodes_per_seed]
         return groups
 

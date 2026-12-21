@@ -5,15 +5,9 @@ defaults:
 
 policy_name: sat
 
-dataset:
-  augmentation_cfg:
-    state:
-      noise: {noise_std: 0.0002, prob: 1.0}
-
 policy:
   _target_: dexmani_policy.policies.sat.SATPolicy
   encoder:
-    state_key: joint_state
     global_scene_token: false
 
   backbone:
@@ -29,6 +23,3 @@ policy:
     time_sample_mode: uniform
     action_repeat: 1
     inference_init: zeros
-
-training:
-  use_compile: true

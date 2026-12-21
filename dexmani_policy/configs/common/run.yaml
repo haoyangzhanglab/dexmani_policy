@@ -3,13 +3,25 @@ defaults:
   - _self_
   - override /hydra/job_logging: stdout
 
+horizon: 16
+n_obs_steps: 2
+n_action_steps: 8
+
 dataset:
   seed: 42  # 固定示教划分，独立改变 training.seed。
   val_episodes: 0
   max_train_episodes: null
 
-workspace:
-  output_dir: ${hydra:runtime.output_dir}
+dataloader:
+  batch_size: 128
+
+training:
+  seed: 42
+  device: cuda:0
+  lr_warmup_steps: 500
+  lr_min_ratio: 0.0
+
+output_dir: ${hydra:runtime.output_dir}
 
 hydra:
   output_subdir: null

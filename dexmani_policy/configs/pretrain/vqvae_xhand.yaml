@@ -6,9 +6,6 @@ defaults:
 policy_name: pretrain/vqvae_xhand
 codebook_export: xhand_learned_rvq_pc1
 
-dataset:
-  val_episodes: 10  # 按验证集表现选择码本。
-
 model:
   latent_dim: 32
   hidden_dim: 256
@@ -17,4 +14,5 @@ model:
 training:
   seed: 42
   num_epochs: 600
-  save_every_epochs: 50
+  selection_episodes: 10  # 从策略示教预算内留出，用于选择码本。
+  selection_every_epochs: 50

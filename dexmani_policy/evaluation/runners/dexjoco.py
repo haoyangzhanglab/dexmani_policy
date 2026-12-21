@@ -28,7 +28,6 @@ def blend_action_overlap(previous: np.ndarray, current: np.ndarray) -> None:
 
 class DexJoCoRunner(EpisodeRunner):
     simulator = "dexjoco"
-    supported_action_keys = ("action_rotvec",)
 
     def __init__(self, policy, *, blend_actions=False, **kwargs):
         super().__init__(policy, **kwargs)

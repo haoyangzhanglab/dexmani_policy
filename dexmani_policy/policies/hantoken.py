@@ -67,9 +67,6 @@ class HanTokenPolicy(BasePolicy):
         normalized_current = self.encode_actions(torch.cat((proprio[:, :3], rotvec, proprio[:, 7:]), dim=-1))
         return self.action_decoder(self.encode_obs(obs_dict), normalized_current)
 
-    def loss_weight(self, batch: dict) -> int:
-        return int(batch["action_valid"][:, self.action_start_index:].sum())
-
     def forward(self, batch: dict) -> tuple[torch.Tensor, dict]:
         action_pred = self.predict_normalized(batch["obs"])
         normalized_actions = self.encode_actions(batch["action"][:, self.action_start_index:])

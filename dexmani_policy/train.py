@@ -19,11 +19,11 @@ def main(cfg):
 
     train = get_method(cfg._target_)
     cfg = OmegaConf.to_container(cfg, resolve=True, throw_on_missing=True)
-    directory = Path(cfg["workspace"]["output_dir"]).expanduser().resolve()
+    directory = Path(cfg["output_dir"]).expanduser().resolve()
     for name in ("config.yaml", "metrics.jsonl", "encoder.pt", "codebook.npz"):
         if (directory / name).exists():
             raise FileExistsError(f"Training output already exists: {directory / name}")
-    cfg["workspace"]["output_dir"] = str(directory)
+    cfg["output_dir"] = str(directory)
     set_seed(cfg["training"]["seed"])
     train(cfg)
 

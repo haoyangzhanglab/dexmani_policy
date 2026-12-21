@@ -158,9 +158,6 @@ class CordViPPretrainModel(nn.Module):
         self.arm_loss_weight = arm_loss_weight
         self.hand_loss_weight = hand_loss_weight
 
-    def loss_weight(self, batch):
-        return len(batch["obs"]["joint_state"])
-
     def forward(self, batch):
         obs = self.normalizer.normalize(batch["obs"])
         robot_pc, object_pc = self.encoder.encode_points(obs)
@@ -169,7 +166,6 @@ class CordViPPretrainModel(nn.Module):
         if self.arm_loss_weight or self.hand_loss_weight:
             joints = obs["joint_state"]
             hand, arm = self.encoder.encode_joints(joints, joint_history_mask=batch["joint_history_mask"])
-            # Keep separate flatten views to preserve the order of gradient accumulation.
             if self.arm_loss_weight:
                 context = torch.cat((robot_pc.flatten(1), object_pc.flatten(1), hand.flatten(1)), dim=1)
                 pred = self.arm_head(context)

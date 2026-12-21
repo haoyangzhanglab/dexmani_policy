@@ -6,6 +6,9 @@ defaults:
 
 dataset:
   sensor_modalities: ["${policy.encoder.state_key}", point_cloud, rgb, camera_intrinsic, camera_extrinsic]
+  augmentation_cfg:
+    state:
+      noise: {noise_std: 0.0002, prob: 1.0}
   rgb_color_aug:
     brightness: 0.15
     contrast: 0.0
@@ -22,6 +25,7 @@ normalization:
 
 policy:
   encoder:
+    state_key: joint_state
     rgb: {antialias: false}
     pc_dim: 3
     patch:
@@ -38,3 +42,6 @@ policy:
       mlp_ratio: 2.0
       rope_scale: 0.05
       rope_base: 100.0
+
+training:
+  compile_mode: reduce-overhead

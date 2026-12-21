@@ -54,4 +54,4 @@ optimizer:
   betas: [0.9, 0.95]
 
 training:
-  use_compile: true
+  compile_mode: reduce-overhead
