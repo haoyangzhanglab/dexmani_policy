@@ -12,42 +12,26 @@ from .sampling import gather_points, sample_knn_patches, subsample_points
 
 
 class LocalGeometryEmbedding(nn.Module):
-    """Fuse point-wise features with max-pooled context within each patch."""
+    """Encode relative XYZ with a shared point MLP and patch-wise mean and max pooling."""
 
-    def __init__(
-        self, input_channels: int, channels: int, geometry_scale: float,
-        local_hidden_dim: int,
-    ) -> None:
+    def __init__(self, channels: int, geometry_scale: float, local_hidden_dim: int) -> None:
         super().__init__()
         self.geometry_scale = positive_float(geometry_scale, "geometry_scale")
-        self.point_mlp = build_mlp(
-            [input_channels, local_hidden_dim, local_hidden_dim], activate_last=True,
-        )
-        self.point_projection = nn.Linear(local_hidden_dim, local_hidden_dim, bias=False)
-        self.context_projection = nn.Linear(local_hidden_dim, local_hidden_dim)
-        # The two projections form a single affine map with fan-in 2C.
-        bound = (2 * local_hidden_dim) ** -0.5
-        for parameter in (self.point_projection.weight, self.context_projection.weight, self.context_projection.bias):
-            nn.init.uniform_(parameter, -bound, bound)
-        self.context_mlp = nn.Sequential(
-            nn.LayerNorm(local_hidden_dim), nn.GELU(), nn.Linear(local_hidden_dim, local_hidden_dim),
-        )
-        self.projection = nn.Linear(local_hidden_dim, channels)
+        self.point_mlp = build_mlp([3, local_hidden_dim, local_hidden_dim], activate_last=True)
+        self.projection = nn.Linear(2 * local_hidden_dim, channels)
 
     def forward(
         self, points: torch.Tensor, centers: torch.Tensor, neighbors: torch.Tensor,
     ) -> torch.Tensor:
         grouped_points = gather_points(points, neighbors)
-        grouped_points[..., :3].sub_(centers.unsqueeze(2)).div_(self.geometry_scale)
-        features = self.point_mlp(grouped_points)
-        context = features.amax(dim=2, keepdim=True)
-        features = self.point_projection(features) + self.context_projection(context)
-        features = self.context_mlp(features)
-        return self.projection(features.amax(dim=2))
+        relative_xyz = (grouped_points - centers.unsqueeze(2)) / self.geometry_scale
+        features = self.point_mlp(relative_xyz)
+        pooled = torch.cat((features.mean(dim=2), features.amax(dim=2)), dim=-1)
+        return self.projection(pooled)
 
 
 class PointPatchTokenizer(nn.Module):
-    """Downsample the cloud and encode local geometry and position at FPS patch centers."""
+    """Add absolute FPS center embeddings to local geometry tokens from XYZ patches."""
 
     def __init__(
         self, input_channels: int, channels: int, num_patches: int, group_size: int,
@@ -55,30 +39,27 @@ class PointPatchTokenizer(nn.Module):
         *, num_points: int,
     ) -> None:
         super().__init__()
+        if input_channels != 3:
+            raise ValueError("PointPatchTokenizer requires input_channels=3 (XYZ)")
         self.out_dim = channels
         self.num_patches = num_patches
         self.group_size = group_size
         self.num_points = num_points
         self.fps_random_start = fps_random_start
 
-        self.geometry_embedding = LocalGeometryEmbedding(
-            input_channels, channels, geometry_scale, local_hidden_dim,
-        )
+        self.geometry_embedding = LocalGeometryEmbedding(channels, geometry_scale, local_hidden_dim)
         self.position_embedding = build_mlp([3, 128, channels], normalize=False)
 
     def forward(self, pointcloud: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         random_start = self.training and self.fps_random_start
-        points = subsample_points(pointcloud, self.num_points, random_start=random_start)
-        xyz = points[..., :3].contiguous()
         with torch.autocast(device_type=pointcloud.device.type, enabled=False):
+            points = subsample_points(pointcloud, self.num_points, random_start=random_start)
             centers, neighbors = sample_knn_patches(
-                xyz, self.num_patches, self.group_size, random_start=random_start,
+                points, self.num_patches, self.group_size, random_start=random_start,
             )
 
-        tokens = self.geometry_embedding(points, centers, neighbors)
-        # Preserve absolute metric position alongside relative geometry.
-        position = self.position_embedding(centers)
-        tokens = tokens + position.to(tokens.dtype)
+        local = self.geometry_embedding(points, centers, neighbors)
+        tokens = local + self.position_embedding(centers)
         return tokens, centers
 
 
@@ -95,8 +76,8 @@ class SpatialTransformerBlock(nn.Module):
         self.k_norm = nn.LayerNorm(head_dim)
         self.projection = nn.Linear(channels, channels)
         self.norm2 = nn.LayerNorm(channels)
-        hidden = int(channels * mlp_ratio)
-        self.ffn = build_mlp([channels, hidden, channels], normalize=False)
+        hidden_dim = int(channels * mlp_ratio)
+        self.ffn = build_mlp([channels, hidden_dim, channels], normalize=False)
         self.attention_gain = nn.Parameter(torch.full((channels,), 0.1))
         self.ffn_gain = nn.Parameter(torch.full((channels,), 0.1))
 
@@ -113,7 +94,7 @@ class SpatialTransformerBlock(nn.Module):
 
 
 class SpatialTransformer(nn.Module):
-    """Contextualize spatial tokens using metric 3D RoPE."""
+    """Apply dense self-attention with shared metric 3D RoPE, preserving every patch token."""
 
     def __init__(
         self, channels: int, depth: int, num_heads: int,
@@ -122,6 +103,8 @@ class SpatialTransformer(nn.Module):
         super().__init__()
         self.out_dim = channels
         positive_int(depth, "depth")
+        if num_heads <= 0 or channels % num_heads:
+            raise ValueError("channels must be divisible by a positive num_heads")
         if int(channels * mlp_ratio) < 1:
             raise ValueError("mlp_ratio must produce a positive hidden dimension")
         self.rope = RotaryPosEmb3D(channels // num_heads, rope_scale, rope_base)
