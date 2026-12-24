@@ -1,0 +1,10 @@
+defaults:
+  - maniflow_v4
+  - _self_
+
+policy_name: maniflow_v9
+
+policy:
+  _target_: dexmani_policy.policies.maniflow_v9.ManiFlowV9Policy
+  encoder:
+    final_pooling: mean_max

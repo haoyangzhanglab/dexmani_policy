@@ -1,0 +1,14 @@
+defaults:
+  - common/maniflow_patch
+  - _self_
+  - eval: dexmani_sim
+
+policy_name: maniflow_v10
+
+policy:
+  _target_: dexmani_policy.policies.maniflow_v10.ManiFlowV10Policy
+  backbone:
+    state_input_dim: null  # 从所选状态字段的 shape_meta 推导
+    state_hidden_dim: ${policy.backbone.hidden_dim}
+    state_output_dim: ${policy.backbone.hidden_dim}
+    state_condition_scale: 1.0

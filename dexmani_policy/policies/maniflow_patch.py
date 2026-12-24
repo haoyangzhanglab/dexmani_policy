@@ -17,11 +17,12 @@ class ConcatPointPatchObsEncoder(nn.Module):
     def __init__(
         self, pc_dim: int, state_dim: int, n_obs_steps: int, *,
         patch: dict, spatial: dict, state_key: str, state_out_dim: int,
+        patch_encoder_class: type[ContextPointPatchTokenizer] = ContextPointPatchTokenizer,
     ) -> None:
         super().__init__()
         self.n_obs_steps = n_obs_steps
         self.state_key = state_key
-        self.patch_encoder = ContextPointPatchTokenizer(input_channels=pc_dim, **patch)
+        self.patch_encoder = patch_encoder_class(input_channels=pc_dim, **patch)
         self.spatial_encoder = SpatialTransformer(channels=self.patch_encoder.out_dim, **spatial)
         self.out_dim = self.spatial_encoder.out_dim
         if not 0 < state_out_dim < self.out_dim:
@@ -38,6 +39,7 @@ class ConcatPointPatchObsEncoder(nn.Module):
 
 
 class ManiFlowPatchPolicy(DenoisingPolicy):
+    concat_encoder_class = ConcatPointPatchObsEncoder
     supported_action_keys = ("action", "action_ee", "action_rotvec")
     supports_rtc = True
     requires_ema_for_loss = True
@@ -47,7 +49,7 @@ class ManiFlowPatchPolicy(DenoisingPolicy):
         encoder: dict, backbone: dict, decoder: dict, center_rotvec: bool = False,
     ) -> None:
         super().__init__(horizon, n_obs_steps, center_rotvec=center_rotvec)
-        encoders = {"concat": ConcatPointPatchObsEncoder, "token": PointPatchObsEncoder}
+        encoders = {"concat": self.concat_encoder_class, "token": PointPatchObsEncoder}
         self.obs_encoder = encoders[state_fusion](n_obs_steps=n_obs_steps, **encoder)
         action_backbone = ConsistencyDiTX(
             horizon=horizon, action_dim=action_dim, n_obs_steps=n_obs_steps,
