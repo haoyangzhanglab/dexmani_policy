@@ -1,0 +1,67 @@
+# @package _global_
+defaults:
+  - train
+  - _self_
+
+dataset:
+  stream_fields: []
+  sensor_modalities: ["${policy.encoder.state_key}", point_cloud]
+  augmentation_cfg:
+    pc:
+      coord_noise: {noise_std: 0.002, prob: 1.0}
+    state:
+      noise: {noise_std: 0.0002, prob: 1.0}
+
+normalization:
+  point_cloud: identity
+
+policy:
+  _target_: dexmani_policy.policies.maniflow_patch.ManiFlowPatchPolicy
+  encoder:
+    state_key: joint_state
+    pc_dim: 3
+    patch:
+      num_points: 1024
+      num_patches: 128
+      group_size: 32
+      context_dim: 128
+      hidden_dim: 384
+      token_dim: 384
+      geometry_scale: 0.10
+      fps_random_start: true
+      point_chunk_size: 8
+      checkpoint_context_mlp: true
+    spatial:
+      depth: 2
+      num_heads: 8
+      mlp_ratio: 2.0
+      rope_scale: 0.05
+      rope_base: 100.0
+
+  backbone:
+    n_layers: 12
+    hidden_dim: 768
+    n_head: 8
+    mlp_ratio: 4.0
+    p_drop_attn: 0.1
+    qkv_bias: false
+    qk_norm: true
+    timestep_embed_dim: 128
+    target_t_embed_dim: 128
+
+  decoder:
+    action_repeat: 1
+    denoise_timesteps: 10
+    num_inference_steps: 10
+    flow_batch_ratio: 0.75
+    t_sample_mode_for_flow: beta
+    t_sample_mode_for_consistency: discrete
+    dt_sample_mode_for_consistency: uniform
+    target_t_sample_mode: relative
+
+optimizer:
+  weight_decay: 1.0e-3
+  betas: [0.9, 0.95]
+
+training:
+  compile_mode: reduce-overhead

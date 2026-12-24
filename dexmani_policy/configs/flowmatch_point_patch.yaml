@@ -1,0 +1,53 @@
+defaults:
+  - common/train
+  - common/dit_flow
+  - _self_
+  - eval: dexmani_sim
+
+policy_name: flowmatch_point_patch
+
+dataset:
+  stream_fields: []
+  sensor_modalities: ["${policy.encoder.state_key}", point_cloud]
+  point_color_prob: {"3": 0.0, "6": 0.1}
+  augmentation_cfg:
+    pc:
+      color:
+        brightness: 0.0625
+        contrast: 0.1
+        saturation: 0.1
+        prob: ${oc.select:dataset.point_color_prob.${policy.encoder.pc_dim}}
+    state:
+      noise: {noise_std: 0.0002, prob: 1.0}
+
+normalization:
+  point_cloud: identity
+
+policy:
+  _target_: dexmani_policy.policies.flowmatch.FlowMatchPolicy
+  encoder:
+    type: point_patch
+    state_key: joint_state
+    pc_dim: 6  # 3 只读取 XYZ，6 同时读取并增强点颜色。
+    patch:
+      num_points: 1024
+      num_patches: 128
+      group_size: 32
+      context_dim: 128
+      hidden_dim: 384
+      token_dim: 384
+      geometry_scale: 0.10
+      fps_random_start: true
+      point_chunk_size: 8  # null 表示一次处理全部邻点。
+      checkpoint_context_mlp: true
+    spatial:
+      depth: 2
+      num_heads: 8
+      mlp_ratio: 2.0
+      rope_scale: 0.05
+      rope_base: 100.0
+  backbone:
+    factorized: false
+
+training:
+  compile_mode: reduce-overhead

@@ -1,0 +1,11 @@
+defaults:
+  - common/maniflow_patch
+  - _self_
+  - eval: dexmani_sim
+
+policy_name: maniflow_v4
+
+policy:
+  state_fusion: concat
+  encoder:
+    state_out_dim: 96

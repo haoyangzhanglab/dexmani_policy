@@ -1,7 +1,4 @@
 # @package _global_
-defaults:
-  - semantic_point
-  - _self_
 
 policy:
   backbone:

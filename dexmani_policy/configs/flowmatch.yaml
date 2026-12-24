@@ -1,4 +1,5 @@
 defaults:
+  - common/semantic_point
   - common/dit_flow
   - _self_
   - eval: dexmani_sim
