@@ -12,6 +12,7 @@ from dexmani_policy import train
 from dexmani_policy.datasets.augmentation import augment_windows, build_augmentations
 from dexmani_policy.models.build import build_policy
 from dexmani_policy.models.obs.fusion.point_patch import PointPatchObsEncoder
+from dexmani_policy.models.obs.pointcloud.transformer import ContextPointPatchTokenizer
 from dexmani_policy.policies.maniflow_patch import ConcatPointPatchObsEncoder
 from dexmani_policy.training.optimization import EMA
 
@@ -60,6 +61,16 @@ def test_point_color(recipe):
 
 
 @torch.no_grad()
+def test_original_max_pooling(policy):
+    tokenizer = policy.eval().obs_encoder.patch_encoder
+    assert type(tokenizer) is ContextPointPatchTokenizer
+    features = tokenizer.point_mlp(torch.rand(2, 3, 32, tokenizer.input_channels))
+    context = features.amax(dim=2, keepdim=True).expand_as(features)
+    expected = tokenizer.context_mlp(torch.cat((features, context), dim=-1)).max(dim=2).values
+    torch.testing.assert_close(tokenizer.pool_patches(features), expected)
+
+
+@torch.no_grad()
 def test_frame_state_fusion(recipe, policy):
     encoder = policy.eval().obs_encoder
     channels = recipe["policy"]["encoder"]["pc_dim"]
@@ -76,12 +87,19 @@ def test_frame_state_fusion(recipe, policy):
         scene = frames[:, :-1]
         expected = encoder.token_norm(state + encoder.token_type_embedding[:, 1])
         torch.testing.assert_close(frames[:, -1], expected)
+        assert not torch.equal(frames[0, -1], frames[1, -1])
     else:
         assert isinstance(encoder, ConcatPointPatchObsEncoder)
         assert encoder.scene_projection.weight.shape == (288, 384)
         assert state.shape == (4, 96) and tokens.shape == (2, 256, 384)
         scene, broadcast = tokens.reshape(4, 128, 384).split((288, 96), dim=-1)
         torch.testing.assert_close(broadcast, state[:, None].expand_as(broadcast))
+        if recipe["policy_name"] == "maniflow_v6":
+            recolored = cloud.clone()
+            recolored[..., 3:] = 1 - recolored[..., 3:]
+            changed = encoder({"point_cloud": recolored, "joint_state": states})
+            assert not torch.allclose(tokens[..., :288], changed[..., :288])
+            assert torch.equal(tokens[..., 288:], changed[..., 288:])
     torch.testing.assert_close(scene, scene[:1].expand_as(scene))
 
 

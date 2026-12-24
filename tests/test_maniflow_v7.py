@@ -148,9 +148,9 @@ def test_dinov3_intermediates():
     rgb = torch.randint(256, (2, 3, 48, 64), dtype=torch.uint8)
     with patch.object(backbone, "forward_intermediates", wraps=backbone.forward_intermediates) as forward:
         features = encoder.forward_intermediates(rgb, cfg["fusion"]["layer_indices"])
-    assert forward.call_args.kwargs == dict(
-        indices=[6, 8, 10], output_fmt="NLC", norm=False, stop_early=True, intermediates_only=True,
-    )
+    assert forward.call_args.kwargs == {
+        "indices": [6, 8, 10], "output_fmt": "NLC", "norm": False, "stop_early": True, "intermediates_only": True,
+    }
     assert len(blocks) == 11 and len(features) == 3
     for feature, index in zip(features, (6, 8, 10), strict=True):
         assert feature.shape == (2, 12, 384)

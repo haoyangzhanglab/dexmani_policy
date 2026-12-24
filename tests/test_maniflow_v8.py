@@ -36,6 +36,8 @@ def test_pour_defaults():
     cfg = recipe()
     assert cfg["task_name"] == "pour" and cfg["zarr_path"] == "robot_data/dexmani_sim/pour.zarr"
     assert cfg["dataset"]["max_train_episodes"] == 80
+    assert cfg["dataset"]["stream_fields"] == []
+    assert cfg["policy"]["encoder"]["pc_dim"] == 6
     assert cfg["dataset"]["augmentation_cfg"]["state"]["noise"]["noise_std"] == 0.0002
     assert cfg["policy"]["encoder"]["state_key"] == "joint_state" and cfg["action_key"] == "action"
     assert recipe("maniflow_v8", "eval=dexmani_sim") == cfg
@@ -46,6 +48,7 @@ def test_dexjoco_override():
     cfg = recipe("maniflow_v8", "eval=dexjoco", "policy.backbone.n_layers=1", "policy.backbone.hidden_dim=96")
     assert cfg["task_name"] == "water_plant" and cfg["zarr_path"] == "robot_data/dexjoco/water_plant.zarr"
     assert cfg["dataset"]["sensor_modalities"] == ["proprio", "point_cloud"]
+    assert cfg["dataset"]["stream_fields"] == []
     assert cfg["dataset"]["augmentation_cfg"]["state"] is None
     assert cfg["normalization"]["proprio"] == "limits"
     assert cfg["action_key"] == "action_rotvec" and cfg["policy"]["center_rotvec"]

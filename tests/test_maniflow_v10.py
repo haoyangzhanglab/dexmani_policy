@@ -19,7 +19,7 @@ from dexmani_policy.models.action.denoising.consistency_flow_state_film import S
 from dexmani_policy.models.action.denoising.rtc import RTCGuidance
 from dexmani_policy.models.build import build_policy
 from dexmani_policy.models.layers import StateEncoder
-from dexmani_policy.policies.maniflow_v9 import MeanMaxPointPatchTokenizer
+from dexmani_policy.models.obs.pointcloud.mean_max_patch import MeanMaxPointPatchTokenizer
 from dexmani_policy.policies.maniflow_v10 import ManiFlowV10ObsEncoder, ManiFlowV10Policy
 from dexmani_policy.training.optimization import EMA, build_optimizer
 
@@ -89,6 +89,7 @@ def test_geometry_frame_order_and_normalized_current_state():
     assert set(dict(encoder.named_children())) == {"patch_encoder", "spatial_encoder"}
     pool = encoder.patch_encoder.pool_projection
     assert pool.weight.shape == (384, 768)
+    assert "obs_encoder.patch_encoder.pool_projection.weight" in policy.state_dict()
     pooled = torch.randn(2, 8, 768)
     assert torch.equal(pool(pooled), pooled[..., 384:])
 
@@ -238,7 +239,7 @@ def test_action_repeat_teacher_and_gradient_alignment():
     (target_model, target, target_grad), (student_model, student, student_grad) = calls
     assert target_model is teacher and not target_grad and student_model is model and student_grad
     assert torch.equal(student["state_condition"], states)
-    assert torch.equal(target["state_condition"], states[12:])
+    assert torch.equal(target["state_condition"], student["state_condition"][12:])
     assert student["context"].shape == (8, 16, 384)
     assert torch.equal(target["context"], student["context"][6:])
     assert len(student["x"]) == 16 and len(target["x"]) == 4

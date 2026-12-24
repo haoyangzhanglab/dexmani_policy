@@ -6,9 +6,9 @@ from torch import nn
 from dexmani_policy.models.action.backbones.ditx_state_film import StateFiLMConsistencyDiTX
 from dexmani_policy.models.action.denoising.consistency_flow_state_film import StateFiLMConsistencyFlow
 from dexmani_policy.models.action.denoising.rtc import RTCGuidance
+from dexmani_policy.models.obs.pointcloud.mean_max_patch import MeanMaxPointPatchTokenizer
 from dexmani_policy.models.obs.pointcloud.transformer import SpatialTransformer
 from dexmani_policy.policies.base import DenoisingPolicy
-from dexmani_policy.policies.maniflow_v9 import MeanMaxPointPatchTokenizer
 
 
 class ManiFlowV10ObsEncoder(nn.Module):

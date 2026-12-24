@@ -1,0 +1,14 @@
+# @package _global_
+defaults:
+  - dexmani_sim
+  - _self_
+
+task_name: pour
+
+dataset:
+  max_train_episodes: 80
+  seed: 42
+
+training:
+  seed: 42
+  total_steps: 50000

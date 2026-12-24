@@ -11,14 +11,10 @@ from torch import nn
 
 from dexmani_policy import train
 from dexmani_policy.models.build import build_policy
+from dexmani_policy.models.obs.pointcloud import mean_max_patch
+from dexmani_policy.models.obs.pointcloud.mean_max_patch import MeanMaxPointPatchTokenizer, MeanMaxProjection
 from dexmani_policy.models.obs.pointcloud.transformer import ContextPointPatchTokenizer
-from dexmani_policy.policies import maniflow_v9
-from dexmani_policy.policies.maniflow_v9 import (
-    ManiFlowV9ObsEncoder,
-    ManiFlowV9Policy,
-    MeanMaxPointPatchTokenizer,
-    MeanMaxProjection,
-)
+from dexmani_policy.policies.maniflow_v9 import ManiFlowV9ObsEncoder, ManiFlowV9Policy
 
 
 def recipe(name="maniflow_v9", *overrides):
@@ -36,6 +32,17 @@ def test_inherits_v4_recipe():
     assert v4["policy"].pop("_target_") == "dexmani_policy.policies.maniflow_patch.ManiFlowPatchPolicy"
     assert v9["policy"]["encoder"].pop("final_pooling") == "mean_max"
     assert v9 == v4
+
+
+@pytest.mark.parametrize("name", ["maniflow_v8", "maniflow_v9", "maniflow_v10"])
+def test_dexmani_sim_pour_recipe(name):
+    cfg = recipe(name, "eval=dexmani_sim_pour")
+    assert cfg["policy_name"] == name
+    assert cfg["task_name"] == "pour" and cfg["zarr_path"] == "robot_data/dexmani_sim/pour.zarr"
+    assert cfg["dataset"]["max_train_episodes"] == 80
+    assert cfg["dataset"]["seed"] == cfg["training"]["seed"] == 42
+    assert cfg["training"]["total_steps"] == 50_000
+    assert cfg["policy"] == recipe(name)["policy"]
 
 
 def test_max_identity_and_mean_gradient():
@@ -100,7 +107,7 @@ def test_chunked_pooling_matches_dense_gradients(chunk_size, masked, recompute):
     mean = h.masked_fill(invalid, 0).sum(dim=-2) / valid.sum(dim=-1, keepdim=True)
     maximum = h.masked_fill(invalid, -torch.inf).max(dim=-2).values
     expected = model.pool_projection(torch.cat((mean, maximum), dim=-1))
-    with patch.object(maniflow_v9, "checkpoint", wraps=maniflow_v9.checkpoint) as checkpoint:
+    with patch.object(mean_max_patch, "checkpoint", wraps=mean_max_patch.checkpoint) as checkpoint:
         actual = model.pool_patches(points, valid if masked else None)
         assert checkpoint.call_count == (3 if recompute else 0)
     torch.testing.assert_close(actual, expected)
@@ -126,6 +133,9 @@ def test_v9_policy_and_v4_initial_equivalence():
     assert type(v4.obs_encoder.patch_encoder) is ContextPointPatchTokenizer
     assert isinstance(v9.obs_encoder.patch_encoder, MeanMaxPointPatchTokenizer)
     assert v9.obs_encoder.patch_encoder.pool_projection.weight.shape == (384, 768)
+    assert v9.state_dict().keys() - v4.state_dict().keys() == {
+        "obs_encoder.patch_encoder.pool_projection.weight", "obs_encoder.patch_encoder.pool_projection.bias",
+    }
     assert v9.obs_encoder.scene_projection.weight.shape == (288, 384)
     obs = {"point_cloud": torch.rand(2, 2, 1024, 3), "joint_state": torch.randn(2, 2, 19)}
     spatial = []

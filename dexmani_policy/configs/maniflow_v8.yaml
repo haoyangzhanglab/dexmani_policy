@@ -8,6 +8,7 @@ policy_name: maniflow_v8
 
 dataset:
   max_train_episodes: 80
+  stream_fields: []
   sensor_modalities: ["${policy.encoder.state_key}", point_cloud]
   color_aug_prob: 0.1
   augmentation_cfg:
