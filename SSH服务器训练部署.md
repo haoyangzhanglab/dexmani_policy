@@ -5,7 +5,8 @@
 ## 首次配置
 
 1. 确认本地能通过 SSH 登录服务器，两端均已安装 `rsync`。在服务器上准备独立的项目目录、Python 环境和 `tmux`。
-2. 在脚本顶部填写 `HOST`（SSH 主机名）、`REPO`（项目目录）、`PYTHON`（Python 解释器）和 `REMOTE_TMPDIR`（可写临时目录）。后三项均使用服务器上的绝对路径。
+2. 在脚本顶部填写 `HOST`（SSH 主机名）、`REPO`（项目目录）、`PYTHON`（Python 解释器）和 `REMOTE_TMPDIR`（临时目录）。后三项均使用服务器上的绝对路径。
+   训练和续训共用的 `REMOTE_TMPDIR` 应指向服务器本机可写目录（默认 `/tmp`），避免数据加载进程退出时因 NFS 占用 `.nfs*` 文件而清理失败。示教和实验目录可以继续放在 NFS 上。
 3. 在本地执行 `./scripts/remote.sh sync`。随后登录服务器，进入 `REPO`，在 `PYTHON` 对应的环境中[安装训练依赖](README.md#安装与数据准备)。
 
 > **请在本地修改代码。** `sync`、`train` 和 `resume` 都会用本地代码和配置覆盖远端版本，包括本地尚未提交的修改。远端 `dexmani_policy/` 和 `scripts/` 中仅在服务器存在的文件会被删除。示教和视觉权重需用 `data` 单独上传。

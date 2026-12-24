@@ -4,7 +4,8 @@ set -eu
 HOST=dexserver
 REPO=/home/zjuri/zhy/dexmani_policy
 PYTHON=/home/zjuri/.conda/envs/dex_policy/bin/python
-REMOTE_TMPDIR=/data_ssd/zhy/dexmani_policy/tmp
+# Keep worker sockets on local storage to avoid busy .nfs files at shutdown.
+REMOTE_TMPDIR=/tmp
 GPU=${GPU:-0}
 
 CDPATH= cd -- "$(dirname -- "$0")/.."
