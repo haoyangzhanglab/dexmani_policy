@@ -40,6 +40,7 @@ class FakeDINO(nn.Module):
     def __init__(self):
         super().__init__()
         self.patch_embed = PatchEmbed(img_size=None, patch_size=16, embed_dim=self.num_features)
+        self.blocks = nn.ModuleList(nn.Identity() for _ in range(12))
 
     def forward_intermediates(self, images, *, indices, **kwargs):
         assert not torch.is_grad_enabled()
@@ -62,6 +63,76 @@ def check_gradients(module):
     for name, param in module.named_parameters():
         if param.requires_grad:
             assert param.grad is not None and torch.isfinite(param.grad).all(), name
+
+
+@pytest.mark.parametrize("field, value", [
+    ("rgb.out_dim", 512),
+    ("rgb.out_dim", -1),
+    ("fusion.feature_dim", 512),
+    ("fusion.output_dim", 256),
+    ("state_out_dim", 256),
+    ("resampler.num_heads", 7),
+    ("resampler.num_heads", 0),
+    ("resampler.num_queries", 0),
+    ("resampler.num_layers", -1),
+    ("resampler.mlp_ratio", 0),
+    ("resampler.dropout", -0.1),
+    ("resampler.dropout", 1.0),
+    ("vision_batch_size", 0),
+    ("vision_batch_size", -1),
+    ("vision_batch_size", 1.5),
+    ("vision_batch_size", True),
+    ("fusion.layer_indices", 3),
+    ("fusion.layer_indices", []),
+    ("fusion.layer_indices", [6, 6, 10]),
+    ("fusion.layer_indices", [8, 6, 10]),
+    ("fusion.layer_indices", [-1, 8, 10]),
+    ("fusion.layer_indices", [6, 8, 12]),
+    ("fusion.layer_indices", [6, 8, 10.0]),
+])
+def test_invalid_encoder_config(small_config, field, value):
+    cfg = small_config["policy"]["encoder"]
+    section, _, key = field.rpartition(".")
+    target = cfg[section] if section else cfg
+    target[key] = value
+    with pytest.raises(ValueError, match=field):
+        ManiFlowV7ObsEncoder(state_dim=19, n_obs_steps=2, **cfg)
+
+
+@pytest.mark.parametrize("native_dim, out_dim", [(384, 512), (512, 384), (512, 512)])
+def test_native_intermediate_width(small_config, monkeypatch, native_dim, out_dim):
+    monkeypatch.setattr(FakeDINO, "num_features", native_dim)
+    cfg = small_config["policy"]["encoder"]
+    # Hydra ties these two widths together even when the backbone width differs.
+    cfg["rgb"]["out_dim"] = cfg["fusion"]["feature_dim"] = out_dim
+    with pytest.raises(ValueError, match="native DINOv3 intermediate features"):
+        ManiFlowV7ObsEncoder(state_dim=19, n_obs_steps=2, **cfg)
+
+
+def test_boundary_layers_without_chunking(small_config):
+    cfg = small_config["policy"]["encoder"]
+    cfg["vision_batch_size"] = None
+    cfg["fusion"]["layer_indices"] = [0, 11]
+    encoder = ManiFlowV7ObsEncoder(state_dim=19, n_obs_steps=2, **cfg)
+    assert len(encoder.fusion.norms) == 2
+    assert encoder.encode_images(torch.zeros(2, 3, 32, 48, dtype=torch.uint8)).shape == (2, 64, 384)
+
+
+@pytest.mark.parametrize("rgb_shape, state_shape, field", [
+    ((2, 32, 48), (2, 19), "rgb"),
+    ((2, 1, 32, 48), (2, 19), "rgb"),
+    ((2, 3, 32, 48), (2, 1, 19), "joint_state"),
+    ((2, 3, 32, 48), (2, 18), "joint_state"),
+    ((2, 3, 32, 48), (4, 19), "same BT"),
+    ((3, 3, 32, 48), (3, 19), "n_obs_steps"),
+    ((2, 3, 48, 32), (2, 19), "image_size"),
+    ((2, 3, 32, 47), (2, 19), "patch size"),
+])
+def test_invalid_observation_shapes(small_config, rgb_shape, state_shape, field):
+    encoder = ManiFlowV7ObsEncoder(state_dim=19, n_obs_steps=2, **small_config["policy"]["encoder"])
+    obs = {"rgb": torch.zeros(rgb_shape, dtype=torch.uint8), "joint_state": torch.zeros(state_shape)}
+    with pytest.raises(ValueError, match=field):
+        encoder(obs)
 
 
 @torch.no_grad()
@@ -90,6 +161,8 @@ def test_multi_layer_fusion():
     fusion = MultiLayerFusion(**recipe()["policy"]["encoder"]["fusion"])
     assert len(set(fusion.norms)) == 3 and fusion.projection.weight.shape == (384, 1152)
     features = [torch.randn(2, 12, 384) for _ in range(3)]
+    with pytest.raises(ValueError):
+        fusion(features[:-1])
     fused = fusion(features)
     assert fused.shape == (2, 12, 384)
     fused.backward(torch.randn_like(fused))
