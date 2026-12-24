@@ -80,6 +80,16 @@ class ViTEncoder(RGBEncoder):
             }
             backbone.load_state_dict(state)
 
+    def forward_intermediates(self, rgb: torch.Tensor, layer_indices: list[int]) -> list[torch.Tensor]:
+        """Return unnormalized DINOv3 patch tokens [BT, P, D] in block order."""
+        if self.kind != "dinov3":
+            raise ValueError("Intermediate patch features require DINOv3")
+        # EVA already strips the CLS and register tokens from each intermediate.
+        return self.backbone.forward_intermediates(
+            self.preprocess(rgb), indices=layer_indices, output_fmt="NLC",
+            norm=False, stop_early=True, intermediates_only=True,
+        )
+
     def forward(self, rgb: torch.Tensor) -> torch.Tensor:
         """Read a global vector or a BCHW feature grid from the final normalized tokens."""
         rgb = self.preprocess(rgb)

@@ -49,6 +49,7 @@ flowchart LR
 | [`dp3`](dexmani_policy/configs/dp3.yaml) | 两者 | XYZ 点云全局特征 | [DP3](https://github.com/YanjieZe/3D-Diffusion-Policy) 用点云和本体状态引导动作扩散 |
 | [`cordvip`](dexmani_policy/configs/cordvip.yaml) | DexManiSim | 手部与物体点云的交互特征 | [CordViP](https://github.com/xuanxuanzzzii/cordvip) 用手物交互和臂手协同特征引导动作扩散 |
 | [`maniflow`](dexmani_policy/configs/maniflow.yaml) | 两者 | XYZRGB 逐点特征 | [ManiFlow](https://github.com/geyan21/ManiFlow_Policy) 联合训练流匹配和一致性目标 |
+| [`maniflow_v7`](dexmani_policy/configs/maniflow_v7.yaml) | 两者 | RGB，融合冻结的 DINOv3 ViT-S/16 第 7、9、11 层，每帧使用 64 个视觉查询和 1 个本体状态 token | 沿用 ManiFlow 的 DiT-X、流匹配和 EMA 一致性目标 |
 | [`flowmatch`](dexmani_policy/configs/flowmatch.yaml) | 两者 | 语义点云 | DiT-X 在连续动作空间做[流匹配](https://arxiv.org/abs/2210.02747) |
 | [`sat`](dexmani_policy/configs/sat.yaml) | 两者 | 语义点云 | [SAT](https://github.com/XiaohanLei/SAT) 将每个动作维度的整段轨迹编码为一个 token |
 | [`dqrise`](dexmani_policy/configs/dqrise.yaml) | 两者 | 语义点云 | [DQ-RISE](https://github.com/rise-policy/DQ-RISE) 联合生成手臂轨迹和手姿在有序码本中的位置 |
@@ -73,7 +74,7 @@ python -m pip install -r requirements.txt -e .
 | [DexManiSim · xArm7 + XHand](https://github.com/haoyangzhanglab/dexmani_sim/blob/main/dexmani_sim/data_process/hdf5_to_zarr.py) | `robot_data/dexmani_sim/pour.zarr` | `joint_state`，19 维 | `action`，19 维关节目标 |
 | [DexJoCo · Panda + Allegro](https://github.com/haoyangzhanglab/dexjoco/blob/main/docs/dexmani_policy.md#1-在-dexjoco-导出示教) | `robot_data/dexjoco/water_plant.zarr` | `proprio`，23 维 | `action_rotvec`，22 维末端位姿与手指目标 |
 
-DexManiSim 上的 `dp`、`dp3` 和 `maniflow` 还支持 `action_key=action_ee`，用末端位置、6D 旋转和手指关节目标表示动作。
+DexManiSim 上的 `dp`、`dp3`、`maniflow` 和 `maniflow_v7` 还支持 `action_key=action_ee`，用末端位置、6D 旋转和手指关节目标表示动作。
 
 **语义点云**将每个局部点云的中心投影到同步的 RGB 图像，融合对应位置的 DINO 特征与局部几何特征。`camera_intrinsic` 对应 RGB 原图，`camera_extrinsic` 将点云坐标变换到 OpenCV 相机坐标系。编码器默认冻结 [DINOv3](data/README.md)，首次训练前运行 `./scripts/download_pretrained.sh dinov3` 下载权重。
 
@@ -89,6 +90,16 @@ DexManiSim 上的 `dp`、`dp3` 和 `maniflow` 还支持 `action_key=action_ee`�
 RUN=experiments/dp3/pour/run01
 python -m dexmani_policy.train --config-name=dp3 task_name=pour \
   dataset.max_train_episodes=100 hydra.run.dir="$RUN"
+```
+
+**DexManiSim · ManiFlow v7**　仅需 RGB 和本体状态。先准备 [DINOv3 权重](data/README.md)。图像默认等比缩放并补边至 224×224，可用 `'policy.encoder.rgb.image_size=[240,320]'` 指定高、宽，两者都须为 16 的倍数。
+
+```bash
+RUN=experiments/maniflow_v7/pick_apple_messy/run01
+python -m dexmani_policy.train \
+  --config-name=maniflow_v7 \
+  task_name=pick_apple_messy \
+  hydra.run.dir="$RUN"
 ```
 
 **DexJoCo · FlowMatch**　使用 Water Plant 任务的语义点云和本体状态。
