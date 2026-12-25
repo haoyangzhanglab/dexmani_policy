@@ -9,9 +9,7 @@ LEARNED_RVQ_WEIGHTS = {"equal_weight_pc1_radians": False, "xhand_learned_rvq_pc1
 def codebook_distances(values: Tensor, prototypes: Tensor) -> Tensor:
     """Direct FP32 distances preserve nearest indices for nearly coincident poses."""
     with torch.autocast(device_type=values.device.type, enabled=False):
-        return torch.cdist(
-            values.float(), prototypes.float(), compute_mode="donot_use_mm_for_euclid_dist",
-        )
+        return torch.cdist(values.float(), prototypes.float(), compute_mode="donot_use_mm_for_euclid_dist")
 
 
 class HandStateCodebook(nn.Module):

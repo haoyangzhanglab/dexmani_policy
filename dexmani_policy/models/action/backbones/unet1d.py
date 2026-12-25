@@ -1,5 +1,6 @@
 """Temporal U-Net with global observation and time conditioning."""
 
+from collections.abc import Sequence
 from itertools import pairwise
 
 import torch
@@ -10,7 +11,7 @@ from dexmani_policy.models.embeddings import TimestepEncoder
 
 
 class Conv1dBlock(nn.Sequential):
-    def __init__(self, in_channels, out_channels, kernel_size, n_groups):
+    def __init__(self, in_channels: int, out_channels: int, kernel_size: int, n_groups: int) -> None:
         super().__init__(
             nn.Conv1d(in_channels, out_channels, kernel_size, padding=kernel_size // 2),
             nn.GroupNorm(n_groups, out_channels),
@@ -19,16 +20,25 @@ class Conv1dBlock(nn.Sequential):
 
 
 class ConditionalResidualBlock1D(nn.Module):
+    """Inject a global observation and time embedding into a temporal residual block."""
+
     def __init__(
-        self, in_channels: int, out_channels: int, cond_dim: int,
-        kernel_size: int, n_groups: int, cond_predict_scale: bool,
-    ):
+        self,
+        in_channels: int,
+        out_channels: int,
+        cond_dim: int,
+        kernel_size: int,
+        n_groups: int,
+        cond_predict_scale: bool,
+    ) -> None:
         super().__init__()
 
-        self.blocks = nn.ModuleList([
-            Conv1dBlock(in_channels, out_channels, kernel_size, n_groups),
-            Conv1dBlock(out_channels, out_channels, kernel_size, n_groups),
-        ])
+        self.blocks = nn.ModuleList(
+            [
+                Conv1dBlock(in_channels, out_channels, kernel_size, n_groups),
+                Conv1dBlock(out_channels, out_channels, kernel_size, n_groups),
+            ]
+        )
 
         self.cond_predict_scale = cond_predict_scale
         self.residual_conv = nn.Conv1d(in_channels, out_channels, 1) if in_channels != out_channels else nn.Identity()
@@ -50,10 +60,20 @@ class ConditionalResidualBlock1D(nn.Module):
 
 
 class ConditionalUnet1D(nn.Module):
+    """Denoise [B, H, A] trajectories using a global history vector at every resolution."""
+
     def __init__(
-        self, input_dim, context_dim, diffusion_step_embed_dim, down_dims,
-        kernel_size, n_groups, cond_predict_scale, *, horizon: int,
-    ):
+        self,
+        input_dim: int,
+        context_dim: int,
+        diffusion_step_embed_dim: int,
+        down_dims: Sequence[int],
+        kernel_size: int,
+        n_groups: int,
+        cond_predict_scale: bool,
+        *,
+        horizon: int,
+    ) -> None:
         super().__init__()
 
         self.action_shape = (horizon, input_dim)
@@ -65,24 +85,27 @@ class ConditionalUnet1D(nn.Module):
             pos_emb_dim=diffusion_step_embed_dim, output_dim=diffusion_step_embed_dim
         )
 
-        def residual_block(src, dst):
+        def residual_block(src: int, dst: int) -> ConditionalResidualBlock1D:
             return ConditionalResidualBlock1D(
-                src, dst, diffusion_step_embed_dim + context_dim, kernel_size, n_groups, cond_predict_scale,
+                src, dst, diffusion_step_embed_dim + context_dim, kernel_size, n_groups, cond_predict_scale
             )
 
         levels = list(pairwise([input_dim, *down_dims]))
         self.mid_modules = nn.ModuleList(residual_block(down_dims[-1], down_dims[-1]) for _ in range(2))
         self.down_modules = nn.ModuleList(
-            nn.ModuleList([
-                residual_block(src, dst), residual_block(dst, dst),
-                nn.Conv1d(dst, dst, 3, 2, 1) if i < len(levels) - 1 else nn.Identity(),
-            ])
+            nn.ModuleList(
+                [
+                    residual_block(src, dst),
+                    residual_block(dst, dst),
+                    nn.Conv1d(dst, dst, 3, 2, 1) if i < len(levels) - 1 else nn.Identity(),
+                ]
+            )
             for i, (src, dst) in enumerate(levels)
         )
         self.up_modules = nn.ModuleList(
-            nn.ModuleList([
-                residual_block(2 * dst, src), residual_block(src, src), nn.ConvTranspose1d(src, src, 4, 2, 1),
-            ])
+            nn.ModuleList(
+                [residual_block(2 * dst, src), residual_block(src, src), nn.ConvTranspose1d(src, src, 4, 2, 1)]
+            )
             for src, dst in reversed(levels[1:])
         )
         start_dim = down_dims[0]

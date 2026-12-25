@@ -1,10 +1,15 @@
-"""仿真与真机共用的策略恢复、观测准备及物理动作输出。"""
+"""Policy restoration and physical action prediction for simulation and real robots."""
 
+from __future__ import annotations
+
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
+from numpy.typing import NDArray
 
 from dexmani_policy.common.actions import validate_action_steps
 from dexmani_policy.common.io import load_checkpoint
@@ -17,11 +22,16 @@ from dexmani_policy.common.observations import (
 )
 from dexmani_policy.models.build import build_policy
 
+if TYPE_CHECKING:
+    from dexmani_policy.policies.base import BasePolicy
+
 __all__ = ["PolicyInfo", "PolicyRuntime", "load_policy"]
 
 
 @dataclass(frozen=True)
 class PolicyInfo:
+    """Effective sampling settings, sensor history and physical control layout."""
+
     checkpoint_path: str
     weights: str
     inference_steps: int
@@ -34,7 +44,7 @@ class PolicyInfo:
     action_mode: str
     supports_rtc: bool
     control_dt_s: float
-    data_processing: dict | None
+    data_processing: dict[str, Any] | None
     sampler: str | None = None
     timestep_spacing: str | None = None
     inference_init: str | None = None
@@ -44,9 +54,18 @@ class PolicyInfo:
 
 @torch.inference_mode(False)  # RTC needs ordinary weights even when the caller is in inference mode.
 def load_policy(
-    path, *, weights=None, inference_steps=None, sampler=None, timestep_spacing=None, inference_init=None,
-    action_steps=None, device="cuda:0", seed=0, compile_mode=None,
-):
+    path: str | Path,
+    *,
+    weights: str | None = None,
+    inference_steps: int | None = None,
+    sampler: str | None = None,
+    timestep_spacing: str | None = None,
+    inference_init: str | None = None,
+    action_steps: int | None = None,
+    device: str | torch.device = "cuda:0",
+    seed: int = 0,
+    compile_mode: str | None = None,
+) -> PolicyRuntime:
     """Restore the policy and its effective settings for inference or evaluation."""
     path = Path(path).expanduser()
     if path.is_dir():
@@ -67,8 +86,10 @@ def load_policy(
     policy_cfg = cfg["policy"].copy()
     decoder = policy_cfg.get("decoder", {}).copy()
     for key, value in (
-        ("num_inference_steps", inference_steps), ("sampler", sampler),
-        ("timestep_spacing", timestep_spacing), ("inference_init", inference_init),
+        ("num_inference_steps", inference_steps),
+        ("sampler", sampler),
+        ("timestep_spacing", timestep_spacing),
+        ("inference_init", inference_init),
     ):
         if value is not None:
             if key not in decoder:
@@ -80,10 +101,9 @@ def load_policy(
     with torch.random.fork_rng(devices=[]):
         model = build_policy(dict(cfg, policy=policy_cfg), state_dict=state)
     model.to(device=device, dtype=torch.float32).eval()
-    if "rgb" in policy_cfg["encoder"]:
+    if policy_cfg["encoder"].get("rgb", {}).get("tune_mode") == "lora":
         rgb_encoder = model.obs_encoder.rgb_encoder
-        if rgb_encoder.tune_mode == "lora":
-            rgb_encoder.backbone = rgb_encoder.backbone.merge_and_unload(safe_merge=True)
+        rgb_encoder.backbone = rgb_encoder.backbone.merge_and_unload(safe_merge=True)
     # RTC only differentiates the noisy action, never the deployed weights.
     model.requires_grad_(False)
     if compile_mode is not None:
@@ -96,7 +116,7 @@ def load_policy(
         sampler=decoder.get("sampler"),
         timestep_spacing=decoder.get("timestep_spacing"),
         inference_init=decoder.get("inference_init"),
-        compile_mode=model.compile_mode,
+        compile_mode=compile_mode,
         noise_shape=model.noise_shape,
         task_name=cfg["task_name"],
         observation_fields=tuple(cfg["dataset"]["sensor_modalities"]),
@@ -113,7 +133,11 @@ def load_policy(
 
 
 class PolicyRuntime:
-    def __init__(self, model, info, *, config, global_step, seed):
+    """Hold one deployed policy and its independent per-episode sampling generator."""
+
+    def __init__(
+        self, model: BasePolicy, info: PolicyInfo, *, config: dict[str, Any], global_step: int, seed: int
+    ) -> None:
         self.model = model
         self.info = info
         self.config = config
@@ -127,17 +151,17 @@ class PolicyRuntime:
         )
         self.generator = torch.Generator(device=next(model.parameters()).device).manual_seed(seed)
 
-    def check_point_count(self, available):
+    def check_point_count(self, available: int) -> None:
         patch = self.config["policy"]["encoder"].get("patch")
         if patch is not None:
             required = max(patch["num_patches"], patch["group_size"])
             if min(available, patch["num_points"]) < required:
                 raise ValueError(f"point_cloud: encoder requires at least {required} points")
 
-    def reset_episode(self, *, seed=None):
+    def reset_episode(self, *, seed: int | None = None) -> None:
         self.generator.manual_seed(self.generator.initial_seed() if seed is None else seed)
 
-    def prepare_observations(self, observation):
+    def prepare_observations(self, observation: Mapping[str, NDArray[Any]]) -> dict[str, torch.Tensor]:
         n_obs_steps = self.info.n_obs_steps
         batch = {}
         for name, shape in self.observation_shapes.items():
@@ -157,17 +181,39 @@ class PolicyRuntime:
         tensors = observation_tensors(batch, self.config["policy"]["encoder"].get("rgb"))
         return {name: tensor.to(self.generator.device, non_blocking=True) for name, tensor in tensors.items()}
 
-    def predict(self, observation, *, noise=None, rtc_prefix=None, delay_steps=0, rtc_guidance_cap=0.0):
-        """返回完整物理动作窗口。可传入形状为 info.noise_shape 的初值做配对实验。"""
-        if noise is not None:
-            noise = torch.as_tensor(noise).unsqueeze(0)
-        if rtc_prefix is not None:
-            rtc_prefix = torch.from_numpy(np.ascontiguousarray(rtc_prefix)).unsqueeze(0)
+    def predict(
+        self,
+        observation: Mapping[str, NDArray[Any]],
+        *,
+        noise: NDArray[np.float32] | torch.Tensor | None = None,
+        rtc_prefix: NDArray[np.float32] | None = None,
+        delay_steps: int = 0,
+        rtc_guidance_cap: float = 0.0,
+    ) -> NDArray[np.float32]:
+        """Predict a full physical action chunk starting at the last observed frame.
+
+        Args:
+            observation: Unbatched sensor histories, oldest frame first.
+            noise: Optional initial sample of shape `info.noise_shape` for paired trials.
+            rtc_prefix: Remaining physical commands from the previous plan, shaped [L, A].
+            delay_steps: Number of prefix steps already committed to the controller.
+            rtc_guidance_cap: Maximum RTC correction gain. Zero disables guidance.
+
+        Returns:
+            Float32 actions of shape [future_steps, control_action_dim]. The caller
+            chooses how many steps to execute before replanning.
+        """
+        initial_noise = None if noise is None else torch.as_tensor(noise).unsqueeze(0)
+        prefix = None if rtc_prefix is None else torch.from_numpy(np.ascontiguousarray(rtc_prefix)).unsqueeze(0)
         observations = self.prepare_observations(observation)
         with torch.inference_mode(), torch.autocast(device_type=self.generator.device.type, enabled=False):
             prediction = self.model.predict_action(
-                observations, generator=self.generator, noise=noise, rtc_prefix=rtc_prefix,
-                delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap,
+                observations,
+                generator=self.generator,
+                noise=initial_noise,
+                rtc_prefix=prefix,
+                delay_steps=delay_steps,
+                rtc_guidance_cap=rtc_guidance_cap,
             )
         expected = (1, self.info.future_steps, self.info.control_action_dim)
         if prediction.shape != expected:
@@ -177,7 +223,9 @@ class PolicyRuntime:
             raise ValueError("Nonfinite physical policy prediction")
         return actions
 
-    def warmup(self, observation, *, rtc_delay=0, rtc_guidance_cap=None):
+    def warmup(
+        self, observation: Mapping[str, NDArray[Any]], *, rtc_delay: int = 0, rtc_guidance_cap: float | None = None
+    ) -> None:
         generator_state = self.generator.get_state()
         try:
             prefix = self.predict(observation)

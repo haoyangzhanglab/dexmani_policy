@@ -3,9 +3,7 @@
 import torch
 
 
-def sample_farthest_points(
-    pointcloud: torch.Tensor, num_samples: int, *, random_start: bool,
-) -> torch.Tensor:
+def sample_farthest_points(pointcloud: torch.Tensor, num_samples: int, *, random_start: bool) -> torch.Tensor:
     """Sample original points by XYZ distance, preserving all channels."""
     from pytorch3d import ops
 
@@ -25,9 +23,7 @@ def sample_farthest_points(
     return xyz if pointcloud.size(-1) == 3 else gather_points(pointcloud, indices)
 
 
-def subsample_points(
-    pc: torch.Tensor, num_points: int, *, random_start: bool,
-) -> torch.Tensor:
+def subsample_points(pc: torch.Tensor, num_points: int, *, random_start: bool) -> torch.Tensor:
     if pc.shape[1] <= num_points:
         return pc
     return sample_farthest_points(pc, num_points, random_start=random_start)
@@ -40,7 +36,7 @@ def gather_points(points: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
 
 
 def sample_point_patches(
-    pointcloud: torch.Tensor, num_points: int, num_patches: int, group_size: int, *, random_start: bool,
+    pointcloud: torch.Tensor, num_points: int, num_patches: int, group_size: int, *, random_start: bool
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Find patch neighborhoods in XYZ, then gather all channels with the same indices."""
     from pytorch3d.ops import knn_points

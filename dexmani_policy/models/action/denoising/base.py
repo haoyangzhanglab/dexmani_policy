@@ -7,22 +7,26 @@ from dexmani_policy.common.validation import positive_int
 
 
 class ActionDenoiser(nn.Module):
+    """Share trajectory repetition and initial noise conventions across diffusion and flow."""
+
     inference_init = "gaussian"
 
-    def __init__(self, model: nn.Module, num_inference_steps: int, action_repeat: int):
+    def __init__(self, model: nn.Module, num_inference_steps: int, action_repeat: int) -> None:
         super().__init__()
         self.model = model
         self.num_inference_steps = positive_int(num_inference_steps, "num_inference_steps")
         self.action_repeat = positive_int(action_repeat, "action_repeat")
 
-    def repeat_actions(self, cond, actions):
+    def repeat_actions(self, cond: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
         """Draw independent noise per repeat while keeping one context per observation."""
         # After repetition, divisibility alone cannot identify misaligned observations.
         if cond.shape[0] != actions.shape[0]:
             raise ValueError(f"Observation and action batch sizes differ: {cond.shape[0]} vs {actions.shape[0]}")
         return actions if self.action_repeat == 1 else actions.repeat_interleave(self.action_repeat, dim=0)
 
-    def initial_sample(self, cond, noise, generator):
+    def initial_sample(
+        self, cond: torch.Tensor, noise: torch.Tensor | None, generator: torch.Generator | None
+    ) -> torch.Tensor:
         """Start in the decoder's coordinates, which may be latent or quantized."""
         shape = (len(cond), *self.model.action_shape)
         if noise is not None:

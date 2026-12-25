@@ -8,6 +8,7 @@ version = "0.1.0"
 requires-python = ">=3.10"
 dependencies = [
     "torch>=2.4,<2.5",
+    "typing-extensions>=4.5",
     "torchvision>=0.19,<0.20",
     "numpy",
     "hydra-core>=1.3,<1.4",
@@ -26,6 +27,7 @@ dependencies = [
 
 [project.optional-dependencies]
 preprocess = ["open3d"]
+dev = ["ruff", "mypy"]
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -35,4 +37,28 @@ include = ["dexmani_policy*"]
 dexmani_policy = ["configs/*.yaml", "configs/*/*.yaml"]
 
 [tool.ruff]
+target-version = "py310"
 line-length = 120
+
+[tool.ruff.format]
+skip-magic-trailing-comma = true
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "N", "ANN0", "ANN2"]
+isort.split-on-trailing-comma = false
+pep8-naming.extend-ignore-names = ["F"]  # torch.nn.functional
+
+[tool.mypy]
+python_version = "3.10"
+files = ["dexmani_policy"]
+disallow_untyped_defs = true
+check_untyped_defs = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+# Optional simulator packages and dependencies without type information.
+module = [
+    "accelerate.*", "dexjoco.*", "dexmani_sim.*", "mujoco.*", "open3d.*",
+    "pytorch3d.*", "scipy.*", "torchvision.*", "tqdm.*", "transformers.*", "zarr.*",
+]
+ignore_missing_imports = true

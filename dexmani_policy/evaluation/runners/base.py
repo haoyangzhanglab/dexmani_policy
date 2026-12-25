@@ -1,28 +1,60 @@
 """Run a policy against the shared DexManiSim and DexJoCo step interface."""
 
+from __future__ import annotations
+
+from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import closing
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 from dexmani_policy.common.runtime import set_seed
 from dexmani_policy.evaluation import recording
 
+if TYPE_CHECKING:
+    from dexmani_policy.deployment import PolicyRuntime
+
+Episode = tuple[int, Any, dict[str, NDArray[Any]], dict[str, Any] | None]
+
 
 class EpisodeRunner:
+    """Plan simulator trials and execute action chunks against a shared history buffer."""
+
     simulator: str
-    action_blender = None
+    action_blender: Callable[[NDArray[np.float32], NDArray[np.float32]], None] | None = None
 
     def __init__(
-        self, policy, *, env_kwargs=None, video=False, save_replay=False, skip_intermediate_observations=False,
-    ):
+        self,
+        policy: PolicyRuntime,
+        *,
+        env_kwargs: dict[str, Any] | None = None,
+        video: bool = False,
+        save_replay: bool = False,
+        skip_intermediate_observations: bool = False,
+    ) -> None:
         self.policy = policy
         self.env_kwargs = dict(env_kwargs or {})
         self.video = video
         self.save_replay = save_replay
         self.skip_intermediate_observations = skip_intermediate_observations
 
-    def rollout(self, env, initial_observation, episode_seed: int, actions: list[np.ndarray] | None):
+    def episode_plan(self, eval_seeds: Sequence[int], episodes_per_seed: int) -> dict[int, list[int]]:
+        """Map evaluation seeds to ordered episode seeds."""
+        raise NotImplementedError
+
+    def episodes(self, eval_seed: int, episode_seeds: Sequence[int]) -> Generator[Episode, None, None]:
+        """Yield seed, live environment, initial observations and optional replay state."""
+        raise NotImplementedError
+
+    def rollout(
+        self,
+        env: Any,
+        initial_observation: dict[str, NDArray[Any]],
+        episode_seed: int,
+        actions: list[NDArray[Any]] | None,
+    ) -> dict[str, Any]:
         policy_info = self.policy.info
         n_obs_steps, action_steps = policy_info.n_obs_steps, policy_info.n_action_steps
         history_start = action_steps - n_obs_steps
@@ -37,14 +69,12 @@ class EpisodeRunner:
         sim = self.simulator == "dexmani_sim"
         # DexManiSim resets contact forces every step, so skipped frames need no tactile samples.
         physics_kwargs = {"collect_tactile": False} if sim else {}
-        track_ik = sim and policy_info.action_mode == "eef"
-        ik_failures = 0
         remaining = None
         while True:
             plan = self.policy.predict(history)
             if self.action_blender is not None:
                 if remaining is not None:
-                    self.action_blender(remaining, plan[:len(remaining)])
+                    self.action_blender(remaining, plan[: len(remaining)])
                 remaining = plan[action_steps:]
             # Short plans retain the tail of the previous history. Longer ones replace it entirely.
             if action_steps < n_obs_steps:
@@ -65,31 +95,30 @@ class EpisodeRunner:
                             np.copyto(frames[index - action_steps], frame, casting="no")
                 if actions is not None:
                     actions.append(info["executed_joint_action"] if sim else action.copy())
-                if track_ik:
-                    # A failed solve holds the previous joint target, including on physics-only steps.
-                    ik_failures += int(info["ik_failed"])
                 if info["success_condition"] and task_done_step is None:
                     task_done_step = env.action_cnt
 
                 if done or truncated:
                     result = {
-                        "steps": task_done_step, "total_steps": env.action_cnt, "success": bool(info["success"]),
-                        "terminated": bool(done), "truncated": bool(truncated),
+                        "steps": task_done_step,
+                        "total_steps": env.action_cnt,
+                        "success": bool(info["success"]),
+                        "terminated": bool(done),
+                        "truncated": bool(truncated),
                     }
                     if sim:
                         result["failed"] = bool(info["failed"])
-                    if track_ik:
-                        result["ik_failures"] = ik_failures
                     return result
 
-    def run(self, eval_dir: Path, eval_seed: int, episode_seeds):
+    def run(self, eval_dir: Path, eval_seed: int, episode_seeds: Sequence[int]) -> Iterator[dict[str, Any]]:
         """Each simulator owns reset and teardown. Both use the same rollout and recording loop."""
         set_seed(eval_seed)
         with closing(self.episodes(eval_seed, episode_seeds)) as episodes:
             for index, (episode_seed, env, observation, state) in enumerate(episodes):
-                actions = [] if self.save_replay else None
+                actions: list[NDArray[Any]] | None = [] if self.save_replay else None
                 result = {
-                    "episode_index": index, "episode_seed": episode_seed,
+                    "episode_index": index,
+                    "episode_seed": episode_seed,
                     **self.rollout(env, observation, episode_seed, actions),
                 }
                 if self.video:
@@ -98,6 +127,7 @@ class EpisodeRunner:
                     recording.save_episode_video(env.get_video(), fps, eval_dir / path)
                     result["video"] = path.as_posix()
                 if actions is not None:
+                    assert state is not None
                     path = Path("replay") / f"seed_{eval_seed}" / f"episode_{index:03d}.npz"
                     recording.save_replay(eval_dir / path, np.stack(actions), state)
                     result["replay_artifact"] = path.as_posix()

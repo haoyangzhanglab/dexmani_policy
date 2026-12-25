@@ -1,11 +1,12 @@
 """Replay the recorded controls of one evaluation episode and export calibrated sensor data."""
 
 import argparse
+from collections.abc import Sequence
 
 from dexmani_policy.evaluation import CAMERA_MODALITIES, EXPORT_MODALITIES
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
     parser.add_argument("--eval-dir", required=True)
     parser.add_argument("--eval-seed", required=True, type=int, help="Evaluation seed in result_details.json")
@@ -13,12 +14,14 @@ def main(argv=None):
     parser.add_argument("--width", type=int, help="Render width (default: 640)")
     parser.add_argument("--height", type=int, help="Render height (default: 480)")
     parser.add_argument("--cameras", nargs="+", help="Camera names (default: all task views)")
-    parser.add_argument("--modalities", nargs="+", choices=EXPORT_MODALITIES,
-                        help=f"Default: {' '.join(CAMERA_MODALITIES)}")
+    parser.add_argument(
+        "--modalities", nargs="+", choices=EXPORT_MODALITIES, help=f"Default: {' '.join(CAMERA_MODALITIES)}"
+    )
     parser.add_argument("--frame-stride", type=int, help="Keyframe interval in control steps (default: 10)")
     parser.add_argument("--fps", type=float, help="Override video playback rate")
-    parser.add_argument("--output-dir",
-                        help="Empty export directory. Defaults to a per-episode directory under EVAL_DIR/exports.")
+    parser.add_argument(
+        "--output-dir", help="Empty export directory. Defaults to a per-episode directory under EVAL_DIR/exports."
+    )
     args = parser.parse_args(argv)
 
     from dexmani_policy.evaluation.replay import replay_episode

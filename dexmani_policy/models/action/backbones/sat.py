@@ -1,6 +1,7 @@
 """SAT action backbone adapted from XiaohanLei/SAT at cd7c0a8877d6090a9a85ebee0ceca961830b3654."""
 
 import math
+from collections.abc import Iterable, Iterator, Sequence
 
 import torch
 from timm.layers import GELUTanh, Mlp
@@ -8,11 +9,12 @@ from torch import nn
 from torch.nn import functional as F
 
 from dexmani_policy.common.validation import positive_int
-from dexmani_policy.models.action.backbones.transformer import ActionTransformer
+from dexmani_policy.models.action.backbones.transformer import ActionTransformer, KeyValue
 from dexmani_policy.models.embeddings import POS_ENCODING_BASE
 from dexmani_policy.models.layers import initialize_linear, modulate, split_projections
 
 # (robot type, joint role) in simulator action order. Roles 57–64 extend SAT.
+# fmt: off
 XARM7_XHAND_JOINTS = (
     (10, 37), (10, 38), (10, 57), (10, 39), (10, 40), (10, 41), (10, 42),  # xArm7, J3 is the extra swivel
     (11, 58), (11, 3), (11, 4),  # Thumb base, MCP, IP
@@ -29,6 +31,7 @@ PANDA_EEF_ALLEGRO_JOINTS = (
     (1, 26), (1, 24), (1, 27), (1, 28),  # Ring
     (1, 2), (1, 0), (1, 3), (1, 4),  # Thumb
 )
+# fmt: on
 
 
 class SATTimestepEmbedding(nn.Module):
@@ -47,19 +50,23 @@ class SATTimestepEmbedding(nn.Module):
 
 
 class ScalarRMSNorm(nn.Module):
-    def __init__(self, dim):
+    """Normalize each joint token with one learned gain shared across channels."""
+
+    def __init__(self, dim: int) -> None:
         super().__init__()
-        self.scale = dim ** 0.5
+        self.scale = dim**0.5
         self.g = nn.Parameter(torch.ones(1))
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return F.normalize(x, dim=-1) * self.scale * self.g
 
 
 class GatedJointAttention(nn.Module):
-    def __init__(self, dim, dim_head, heads, softclamp_value):
+    """Attend to visual and joint tokens with a separate output gate per feature."""
+
+    def __init__(self, dim: int, dim_head: int, heads: int, softclamp_value: float) -> None:
         super().__init__()
-        self.scale = dim_head ** -0.5
+        self.scale = dim_head**-0.5
         self.heads = heads
         self.softclamp_value = softclamp_value
         dim_inner = dim_head * heads
@@ -69,11 +76,12 @@ class GatedJointAttention(nn.Module):
         self.to_actions_qkvg = nn.Linear(dim, 4 * dim_inner, bias=False)
         self.to_actions_out = nn.Linear(dim_inner, dim, bias=False)
 
-    def prepare_kv(self, context):
-        return split_projections(self.to_kv(self.rmsnorm(context)), self.heads, count=2)
+    def prepare_kv(self, context: torch.Tensor) -> KeyValue:
+        key, value = split_projections(self.to_kv(self.rmsnorm(context)), self.heads, count=2)
+        return key, value
 
     @staticmethod
-    def join_context(memory, action):
+    def join_context(memory: torch.Tensor, action: torch.Tensor) -> torch.Tensor:
         if memory.shape[0] == action.shape[0]:
             return torch.cat((memory, action), dim=-2)
         # Each repeat sees the same observation tokens and only its own joint tokens.
@@ -81,7 +89,7 @@ class GatedJointAttention(nn.Module):
         memory = memory[:, None].expand(-1, action.shape[1], -1, -1, -1)
         return torch.cat((memory, action), dim=-2).flatten(0, 1)
 
-    def forward(self, actions, context_kv):
+    def forward(self, actions: torch.Tensor, context_kv: KeyValue) -> torch.Tensor:
         obs_k, obs_v = context_kv
         q, k, v, gate = split_projections(self.to_actions_qkvg(actions), self.heads, count=4)
         k = self.join_context(obs_k, k)
@@ -94,7 +102,9 @@ class GatedJointAttention(nn.Module):
 
 
 class SATBlock(nn.Module):
-    def __init__(self, dim, num_heads, mlp_ratio, dim_head, softclamp_value):
+    """Condition joint attention and its feed-forward residual on the flow time."""
+
+    def __init__(self, dim: int, num_heads: int, mlp_ratio: float, dim_head: int, softclamp_value: float) -> None:
         super().__init__()
         self.norm1 = ScalarRMSNorm(dim)
         self.attn = GatedJointAttention(dim, dim_head, num_heads, softclamp_value)
@@ -102,31 +112,40 @@ class SATBlock(nn.Module):
         self.mlp = Mlp(dim, int(dim * mlp_ratio), act_layer=GELUTanh)
         self.adaLN_modulation = nn.Sequential(nn.SiLU(), nn.Linear(dim, 6 * dim))
 
-    def forward(self, actions, modulation, context_kv):
+    def forward(self, actions: torch.Tensor, modulation: torch.Tensor, context_kv: KeyValue) -> torch.Tensor:
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = modulation.unsqueeze(1).chunk(6, dim=-1)
-        actions = actions + gate_msa * self.attn(
-            modulate(self.norm1(actions), shift_msa, scale_msa), context_kv,
-        )
+        actions = actions + gate_msa * self.attn(modulate(self.norm1(actions), shift_msa, scale_msa), context_kv)
         return actions + gate_mlp * self.mlp(modulate(self.norm2(actions), shift_mlp, scale_mlp))
 
 
 class JointTrajectoryHead(nn.Module):
-    def __init__(self, dim, out_dim):
+    """Map each joint token back to a full horizon of velocities."""
+
+    def __init__(self, dim: int, out_dim: int) -> None:
         super().__init__()
         self.norm_final = ScalarRMSNorm(dim)
         self.linear = nn.Linear(dim, out_dim)
         self.adaLN_modulation = nn.Sequential(nn.SiLU(), nn.Linear(dim, 2 * dim))
 
-    def forward(self, x, modulation):
+    def forward(self, x: torch.Tensor, modulation: torch.Tensor) -> torch.Tensor:
         scale, shift = modulation.unsqueeze(1).chunk(2, dim=-1)
         x = modulate(self.norm_final(x), shift, scale)
         return self.linear(x)
 
 
 class SATBackbone(ActionTransformer):
+    """Use one token per action coordinate, with robot and joint identities shared across time."""
+
     def __init__(
-        self, joints, horizon: int, hidden_dim: int, depth: int,
-        num_heads: int, dim_head: int, mlp_ratio: float, softclamp_value: float,
+        self,
+        joints: Sequence[tuple[int, int]],
+        horizon: int,
+        hidden_dim: int,
+        depth: int,
+        num_heads: int,
+        dim_head: int,
+        mlp_ratio: float,
+        softclamp_value: float,
     ) -> None:
         super().__init__()
         self.action_shape = (horizon, len(joints))
@@ -135,15 +154,12 @@ class SATBackbone(ActionTransformer):
 
         trajectory_dim = hidden_dim // 2
         joint_embedding_dim = hidden_dim // 4
-        self.x_embedder = nn.Sequential(
-            nn.Linear(horizon, 64), nn.Mish(), nn.Linear(64, trajectory_dim),
-        )
+        self.x_embedder = nn.Sequential(nn.Linear(horizon, 64), nn.Mish(), nn.Linear(64, trajectory_dim))
         self.t_embedder = SATTimestepEmbedding(hidden_dim)
         self.robot_embed = nn.Embedding(100, joint_embedding_dim)
         self.joint_embed = nn.Embedding(100, joint_embedding_dim)
         self.blocks = nn.ModuleList(
-            SATBlock(hidden_dim, num_heads, mlp_ratio, dim_head, softclamp_value)
-            for _ in range(depth)
+            SATBlock(hidden_dim, num_heads, mlp_ratio, dim_head, softclamp_value) for _ in range(depth)
         )
         self.final_layer = JointTrajectoryHead(hidden_dim, horizon)
         self.initialize_weights()
@@ -167,17 +183,19 @@ class SATBackbone(ActionTransformer):
         joint = self.joint_embed(self.joint_desc[:, 1]).expand_as(robot)
         return torch.cat((trajectories, robot, joint), dim=-1)
 
-    def iter_context_kv(self, context):
+    def iter_context_kv(self, context: torch.Tensor) -> Iterator[KeyValue]:
         for block in self.blocks:
             yield block.attn.prepare_kv(context)
 
-    def compute_time_modulation(self, timestep):
+    def compute_time_modulation(self, timestep: torch.Tensor) -> torch.Tensor:
         # Six AdaLN vectors per block and two for the readout, batched across the ODE grid.
         t_embed = self.t_embedder(timestep)
         layers = [block.adaLN_modulation(t_embed) for block in self.blocks]
         return torch.cat([*layers, self.final_layer.adaLN_modulation(t_embed)], dim=-1)
 
-    def forward_conditioned(self, x, modulations, context_kv):
+    def forward_conditioned(
+        self, x: torch.Tensor, modulations: torch.Tensor, context_kv: Iterable[KeyValue]
+    ) -> torch.Tensor:
         action_tokens = self.tokenize_actions(x)
         *layers, readout = modulations.split(6 * action_tokens.shape[-1], dim=-1)
         for block, modulation, kv in zip(self.blocks, layers, context_kv):

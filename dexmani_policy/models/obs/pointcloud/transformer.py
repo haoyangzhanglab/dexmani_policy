@@ -33,9 +33,19 @@ class RGBResidualPatchTokenizer(nn.Module):
     """Add a zero-initialized color residual to each local geometry and center embedding."""
 
     def __init__(
-        self, n_obs_steps: int, appearance_dropout_prob: float, *,
-        channels: int, num_points: int, num_patches: int, group_size: int, fps_random_start: bool,
-        geometry_scale: float, local_hidden_dim: int, rgb_hidden_dim: int, rgb_feature_dim: int,
+        self,
+        n_obs_steps: int,
+        appearance_dropout_prob: float,
+        *,
+        channels: int,
+        num_points: int,
+        num_patches: int,
+        group_size: int,
+        fps_random_start: bool,
+        geometry_scale: float,
+        local_hidden_dim: int,
+        rgb_hidden_dim: int,
+        rgb_feature_dim: int,
     ) -> None:
         super().__init__()
         if not 0 <= appearance_dropout_prob <= 1:
@@ -57,7 +67,10 @@ class RGBResidualPatchTokenizer(nn.Module):
 
     def forward(self, pointcloud: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         patches, centers = sample_point_patches(
-            pointcloud, self.num_points, self.num_patches, self.group_size,
+            pointcloud,
+            self.num_points,
+            self.num_patches,
+            self.group_size,
             random_start=self.training and self.fps_random_start,
         )
         xyz, rgb = patches.split(3, dim=-1)
@@ -108,18 +121,13 @@ class SpatialTransformer(nn.Module):
     """Apply dense self-attention with shared metric 3D RoPE, preserving every patch token."""
 
     def __init__(
-        self, channels: int, depth: int, num_heads: int,
-        mlp_ratio: float, rope_scale: float, rope_base: float,
+        self, channels: int, depth: int, num_heads: int, mlp_ratio: float, rope_scale: float, rope_base: float
     ) -> None:
         super().__init__()
         self.out_dim = channels
         positive_int(depth, "depth")
-        if channels % num_heads:
-            raise ValueError(f"patch.channels={channels} must be divisible by num_heads={num_heads}")
         self.rope = RotaryPosEmb3D(channels // num_heads, rope_scale, rope_base)
-        self.blocks = nn.ModuleList([
-            SpatialTransformerBlock(channels, num_heads, mlp_ratio) for _ in range(depth)
-        ])
+        self.blocks = nn.ModuleList(SpatialTransformerBlock(channels, num_heads, mlp_ratio) for _ in range(depth))
         self.norm = nn.LayerNorm(channels)
 
     def forward(self, tokens: torch.Tensor, xyz: torch.Tensor) -> torch.Tensor:

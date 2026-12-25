@@ -22,9 +22,18 @@ def ddpm_posterior(alpha_bar: torch.Tensor) -> torch.Tensor:
 
 
 class DiffusionDecoder(ActionDenoiser):
+    """Train on a cosine noise schedule and sample on a possibly coarser DDIM or DDPM grid."""
+
     def __init__(
-        self, model: nn.Module, num_training_steps: int, num_inference_steps: int,
-        prediction_type: str, clip_sample: bool, action_repeat: int, sampler: str, timestep_spacing: str,
+        self,
+        model: nn.Module,
+        num_training_steps: int,
+        num_inference_steps: int,
+        prediction_type: str,
+        clip_sample: bool,
+        action_repeat: int,
+        sampler: str,
+        timestep_spacing: str,
     ) -> None:
         super().__init__(model, num_inference_steps, action_repeat)
         if timestep_spacing not in ("leading", "trailing"):
@@ -40,9 +49,7 @@ class DiffusionDecoder(ActionDenoiser):
         self.prediction_type = prediction_type
         self.clip_range = 1.0 if clip_sample else None
         scheduler = DDPMScheduler(
-            num_train_timesteps=num_training_steps,
-            beta_schedule="squaredcos_cap_v2",
-            timestep_spacing=timestep_spacing,
+            num_train_timesteps=num_training_steps, beta_schedule="squaredcos_cap_v2", timestep_spacing=timestep_spacing
         )
         scheduler.set_timesteps(self.num_inference_steps)
         # x_t = alpha_t * x_0 + sigma_t * epsilon. Take the roots before any BF16 conversion.
@@ -50,14 +57,14 @@ class DiffusionDecoder(ActionDenoiser):
         levels = torch.stack((alpha_bar.sqrt(), (1 - alpha_bar).sqrt()), dim=-1)
         self.register_buffer("noise_levels", levels, persistent=False)
         # Floating-point trailing grids can include an extra -1.
-        self.register_buffer("timesteps", scheduler.timesteps[:self.num_inference_steps], persistent=False)
+        self.register_buffer("timesteps", scheduler.timesteps[: self.num_inference_steps], persistent=False)
         # Both samplers end at x_0 (alpha=1, sigma=0).
         grid = torch.cat((levels[self.timesteps], levels.new_tensor([[1, 0]])))
         self.register_buffer("sampling_levels", grid, persistent=False)
         if sampler == "ddpm":
             self.register_buffer("posterior", ddpm_posterior(alpha_bar[self.timesteps]), persistent=False)
 
-    def forward(self, cond: torch.Tensor, actions: torch.Tensor) -> tuple[torch.Tensor, dict]:
+    def forward(self, cond: torch.Tensor, actions: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         actions = self.repeat_actions(cond, actions)
         noise = torch.randn_like(actions)
         timestep = torch.randint(len(self.noise_levels), (len(actions),), device=actions.device)
@@ -72,14 +79,19 @@ class DiffusionDecoder(ActionDenoiser):
         model_output = self.model(x=x_t, timestep=timestep, context=cond)
         return F.mse_loss(model_output.float(), target.float()), {}
 
-    def predict_x0(self, sample, output, alpha, sigma):
+    def predict_x0(
+        self, sample: torch.Tensor, output: torch.Tensor, alpha: torch.Tensor, sigma: torch.Tensor
+    ) -> torch.Tensor:
+        """Recover the clean action using x_t = alpha*x_0 + sigma*epsilon and v = alpha*epsilon - sigma*x_0."""
         if self.prediction_type == "sample":
             return output
         if self.prediction_type == "epsilon":
             return (sample - sigma * output) / alpha
         return alpha * sample - sigma * output
 
-    def predict_noise(self, sample, output, alpha, sigma):
+    def predict_noise(
+        self, sample: torch.Tensor, output: torch.Tensor, alpha: torch.Tensor, sigma: torch.Tensor
+    ) -> torch.Tensor:
         """DDIM uses the original prediction to recover epsilon before clipping x_0."""
         if self.prediction_type == "sample":
             return (sample - alpha * output) / sigma
@@ -89,8 +101,12 @@ class DiffusionDecoder(ActionDenoiser):
 
     @torch.no_grad()
     def conditional_sample(
-        self, cond: torch.Tensor, *, noise: torch.Tensor | None = None,
-        generator: torch.Generator | None = None, rtc: RTCGuidance | None = None,
+        self,
+        cond: torch.Tensor,
+        *,
+        noise: torch.Tensor | None = None,
+        generator: torch.Generator | None = None,
+        rtc: RTCGuidance | None = None,
     ) -> torch.Tensor:
         alpha, sigma = self.sampling_levels.float().unbind(-1)
         if self.sampler == "ddpm":

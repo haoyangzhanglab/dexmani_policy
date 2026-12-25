@@ -1,13 +1,16 @@
 """Shared image preprocessing and fine-tuning for RGB backbones."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
 from os.path import expanduser
-from typing import Literal
+from typing import Any, Literal
 
 import torch
 from torch import nn
 
 
-def resolve_rgb_architecture(rgb, source):
+def resolve_rgb_architecture(rgb: dict[str, Any], source: str | None) -> None:
     """Record the backbone architecture for checkpoint loading without the original weights."""
     if source is None and rgb["tune_mode"] != "full":
         raise ValueError("Frozen and LoRA backbones require initialization.rgb")
@@ -22,11 +25,13 @@ def resolve_rgb_architecture(rgb, source):
 
 
 class RGBEncoder(nn.Module):
+    """Normalize uint8 images and preserve frozen backbone statistics during training."""
+
     backbone: nn.Module
     tune_mode: str
     out_dim: int
 
-    def __init__(self, image_size, image_mean, image_std):
+    def __init__(self, image_size: Sequence[int], image_mean: Sequence[float], image_std: Sequence[float]) -> None:
         super().__init__()
         self.image_size = tuple(image_size)
         mean = torch.tensor(image_mean, dtype=torch.float32).view(3, 1, 1)
@@ -37,23 +42,23 @@ class RGBEncoder(nn.Module):
         self.register_buffer("image_std", std, persistent=False)
 
     def preprocess(self, images: torch.Tensor) -> torch.Tensor:
-        if images.dtype != torch.uint8 or images.shape[-2:] != self.image_size:
-            raise ValueError(f"Expected uint8 RGB frames fitted to {self.image_size}")
+        if images.dtype != torch.uint8:
+            raise ValueError("RGB inputs must be uint8 before scaling")
         return images.float().div_(255).sub_(self.image_mean).div_(self.image_std)
 
-    def set_tune_mode(self, tune_mode: str):
+    def set_tune_mode(self, tune_mode: str) -> None:
         trainable = {"freeze": False, "full": True}[tune_mode]
         self.tune_mode = tune_mode
         self.backbone.requires_grad_(trainable).train(trainable)
 
-    def train(self, mode: bool = True):
+    def train(self, mode: bool = True) -> RGBEncoder:
         super().train(mode)
         if self.tune_mode == "freeze":
             self.backbone.eval()
         return self
 
 
-def build_rgb_encoder(name: Literal["resnet", "dinov2", "dinov3"], **config) -> RGBEncoder:
+def build_rgb_encoder(name: Literal["resnet", "dinov2", "dinov3"], **config: Any) -> RGBEncoder:
     # The observation loader resizes uint8 frames before color augmentation.
     del config["interpolation"], config["antialias"]
     if name == "resnet":

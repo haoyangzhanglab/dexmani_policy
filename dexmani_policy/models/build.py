@@ -1,14 +1,21 @@
 """Construct policies and temporal VAEs from resolved recipes and checkpoint weights."""
 
-from contextlib import nullcontext
+from __future__ import annotations
 
+from collections.abc import Mapping
+from contextlib import nullcontext
+from typing import TYPE_CHECKING, Any
+
+import torch
 from hydra.utils import instantiate
 
 from dexmani_policy.common.normalizer import LinearNormalizer
-from dexmani_policy.policies.base import BasePolicy
+
+if TYPE_CHECKING:
+    from dexmani_policy.policies.base import BasePolicy
 
 
-def build_policy(cfg, *, state_dict: dict | None = None) -> BasePolicy:
+def build_policy(cfg: dict[str, Any], *, state_dict: Mapping[str, torch.Tensor] | None = None) -> BasePolicy:
     """Build the same policy and affine buffers for training, resume and deployment."""
     shapes = cfg["shape_meta"]
     policy_cfg = dict(cfg["policy"], action_dim=shapes["action"][-1])

@@ -30,8 +30,7 @@ remote() {
 }
 
 sync_code() {
-    remote . mkdir -p -- "$REMOTE_TMPDIR"
-    # Mirror the two code directories; select individual files elsewhere to protect data and runs.
+    # Mirror only code directories to protect data and runs.
     rsync -azcs --relative --delete --itemize-changes --omit-dir-times --no-implied-dirs \
         --filter='hide __pycache__/' -- dexmani_policy/ scripts/ pyproject.toml requirements.txt \
         README.md data/README.md SSH服务器训练部署.md "$HOST:$REPO/"
@@ -52,7 +51,7 @@ launch() {
 
 train() {
     [[ $# -ge 2 && -n $2 ]] || usage
-    local policy=${1%.yaml} task=$2
+    local policy=$1 task=$2
     if [[ ! -f dexmani_policy/configs/$policy.yaml ]]; then
         printf 'Policy config not found: %s\n' "$policy" >&2
         exit 2

@@ -70,6 +70,7 @@ class EMAVectorQuantizer(nn.Module):
         commitment = F.mse_loss(quantized.detach().float(), x.float())
         if self.training:
             self.update_codebook(samples, indices)
+            # Use the prototype in the forward pass and the identity gradient for the encoder.
             quantized = x + (quantized - x).detach()
         return quantized, commitment
 
@@ -77,7 +78,9 @@ class EMAVectorQuantizer(nn.Module):
 class ResidualVectorQuantizer(nn.Module):
     """Residual quantization with learned, softmax-normalized layer weights."""
 
-    def __init__(self, dim: int, num_quantizers: int, codebook_size: int, decay: float, threshold_ema_dead_code: float):
+    def __init__(
+        self, dim: int, num_quantizers: int, codebook_size: int, decay: float, threshold_ema_dead_code: float
+    ) -> None:
         super().__init__()
         self.layer_weights = nn.Parameter(torch.full((num_quantizers,), 0.5))
         self.layers = nn.ModuleList(
@@ -101,10 +104,16 @@ class HandVQVAE(nn.Module):
     """Residual VQ-VAE for individual hand states, independent of action chunks."""
 
     def __init__(
-        self, hand_dim: int, loss_weight: Sequence[float],
-        latent_dim: int, hidden_dim: int,
-        num_groups: int, codebook_size: int, num_layers: int,
-        vq_decay: float, threshold_ema_dead_code: float,
+        self,
+        hand_dim: int,
+        loss_weight: Sequence[float],
+        latent_dim: int,
+        hidden_dim: int,
+        num_groups: int,
+        codebook_size: int,
+        num_layers: int,
+        vq_decay: float,
+        threshold_ema_dead_code: float,
     ) -> None:
         super().__init__()
         if len(loss_weight) != hand_dim:
@@ -113,11 +122,7 @@ class HandVQVAE(nn.Module):
 
         self.register_buffer("loss_weight", torch.tensor(loss_weight, dtype=torch.float32))
         self.quantizer = ResidualVectorQuantizer(
-            latent_dim,
-            num_groups,
-            codebook_size,
-            decay=vq_decay,
-            threshold_ema_dead_code=threshold_ema_dead_code,
+            latent_dim, num_groups, codebook_size, decay=vq_decay, threshold_ema_dead_code=threshold_ema_dead_code
         )
         widths = [hand_dim] + [hidden_dim] * num_layers + [latent_dim]
         self.encoder = build_mlp(widths, activation=nn.ReLU, normalize=False).apply(orthogonal_init)

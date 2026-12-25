@@ -1,15 +1,26 @@
+"""Evaluate on disjoint DexManiSim scenes drawn from a fixed task pool."""
+
+from __future__ import annotations
+
 import random
+from collections.abc import Generator, Sequence
+from typing import TYPE_CHECKING, Any
 
 from dexmani_policy.common.actions import validate_control_dt
-from dexmani_policy.evaluation.evaluator import validate_seeds
+from dexmani_policy.evaluation import validate_seeds
 from dexmani_policy.evaluation.recording import initial_scene_state
-from dexmani_policy.evaluation.runners.base import EpisodeRunner
+from dexmani_policy.evaluation.runners.base import Episode, EpisodeRunner
+
+if TYPE_CHECKING:
+    from dexmani_policy.deployment import PolicyRuntime
 
 
 class DexManiSimRunner(EpisodeRunner):
+    """Draw scenes without replacement and exclude training and validation sources."""
+
     simulator = "dexmani_sim"
 
-    def __init__(self, policy, *, blend_actions=False, **kwargs):
+    def __init__(self, policy: PolicyRuntime, *, blend_actions: bool = False, **kwargs: Any) -> None:
         super().__init__(policy, **kwargs)
         if blend_actions:
             raise ValueError("--blend-actions requires DexJoCo")
@@ -25,7 +36,7 @@ class DexManiSimRunner(EpisodeRunner):
             self.env_kwargs.setdefault("camera_height", height)
             self.env_kwargs.setdefault("camera_width", width)
 
-    def episode_plan(self, eval_seeds, episodes_per_seed):
+    def episode_plan(self, eval_seeds: Sequence[int], episodes_per_seed: int) -> dict[int, list[int]]:
         """Draw disjoint groups from a single finite pool, in the requested order."""
         from dexmani_sim import DATA_DIR
 
@@ -48,7 +59,7 @@ class DexManiSimRunner(EpisodeRunner):
             del pool[:episodes_per_seed]
         return groups
 
-    def episodes(self, _, episode_seeds):
+    def episodes(self, eval_seed: int, episode_seeds: Sequence[int]) -> Generator[Episode, None, None]:
         from dexmani_sim import resolve_env_class
         from dexmani_sim.envs.lifecycle import open_env
 

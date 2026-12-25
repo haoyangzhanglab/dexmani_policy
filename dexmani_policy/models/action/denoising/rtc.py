@@ -8,7 +8,7 @@ import torch
 class RTCGuidance:
     """Match the remaining actions of the last chunk, starting at the current frame."""
 
-    def __init__(self, prefix, offset, delay, cap):
+    def __init__(self, prefix: torch.Tensor, offset: int, delay: int, cap: float) -> None:
         self.prefix = prefix
         self.cap = cap
         length = prefix.shape[1]
@@ -17,7 +17,8 @@ class RTCGuidance:
         decay = ((length - position) / (length - delay + 1)).clamp(max=1)
         self.weights = (decay * torch.expm1(decay) / math.expm1(1))[None, :, None]
 
-    def correction(self, denoised, sample, clip_range=None):
+    def correction(self, denoised: torch.Tensor, sample: torch.Tensor, clip_range: float | None = None) -> torch.Tensor:
+        """Backpropagate the weighted prefix error through the denoiser to the noisy sample."""
         denoised = denoised[:, self.window]
         prediction = denoised.detach()
         if clip_range is not None:

@@ -1,5 +1,7 @@
+"""ResNet frame features with global pooling or spatial keypoint readout."""
+
 from functools import partial
-from typing import Literal
+from typing import Any, Literal
 
 import torch
 from torch import nn
@@ -12,7 +14,7 @@ from .base import RGBEncoder
 class SpatialSoftmax(nn.Module):
     """Return one expected (x, y) in [-1, 1] per learned keypoint heatmap."""
 
-    def __init__(self, channels: int, num_keypoints: int):
+    def __init__(self, channels: int, num_keypoints: int) -> None:
         super().__init__()
         self.heatmaps = nn.Conv2d(channels, num_keypoints, kernel_size=1, bias=False)
 
@@ -21,8 +23,7 @@ class SpatialSoftmax(nn.Module):
         height, width = logits.shape[-2:]
         if height * width == 1:
             raise ValueError(
-                "SpatialSoftmax produces constant keypoints on 1x1 heatmaps. "
-                "Increase image_size or set readout=avg."
+                "SpatialSoftmax produces constant keypoints on 1x1 heatmaps. Increase image_size or set readout=avg."
             )
         weights = logits.flatten(2).softmax(dim=-1, dtype=torch.float32).view_as(logits)
         x = torch.linspace(-1, 1, width, device=logits.device)
@@ -33,16 +34,25 @@ class SpatialSoftmax(nn.Module):
 
 
 class ResNetEncoder(RGBEncoder):
+    """Project pooled features or learned keypoint coordinates to the policy feature width."""
+
     pool: nn.Module
 
     def __init__(
-        self, model_name: str, tune_mode: Literal["freeze", "full"],
+        self,
+        model_name: str,
+        tune_mode: Literal["freeze", "full"],
         norm_mode: Literal["batch_norm", "frozen_bn", "group_norm"],
-        readout: Literal["avg", "spatial_softmax"], out_dim: int, num_keypoints: int, **preprocess,
-    ):
+        readout: Literal["avg", "spatial_softmax"],
+        out_dim: int,
+        num_keypoints: int,
+        **preprocess: Any,
+    ) -> None:
         super().__init__(**preprocess)
         norm_layers = {
-            "batch_norm": nn.BatchNorm2d, "frozen_bn": FrozenBatchNorm2d, "group_norm": partial(nn.GroupNorm, 32),
+            "batch_norm": nn.BatchNorm2d,
+            "frozen_bn": FrozenBatchNorm2d,
+            "group_norm": partial(nn.GroupNorm, 32),
         }
         self.model_name = model_name
         self.norm_mode = norm_mode
@@ -62,7 +72,7 @@ class ResNetEncoder(RGBEncoder):
 
         self.set_tune_mode(tune_mode)
 
-    def load_pretrained(self, source):
+    def load_pretrained(self, source: str) -> None:
         pretrained = get_model(self.model_name, weights=source)
         trunk = nn.Sequential(*list(pretrained.children())[:-2])
         # GroupNorm reuses convolution and affine parameters without BatchNorm buffers.

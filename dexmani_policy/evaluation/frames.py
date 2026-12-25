@@ -1,16 +1,23 @@
 """Export replay frames, depth, camera calibration and point clouds."""
 
+from collections.abc import Iterator, Sequence
 from contextlib import ExitStack
+from pathlib import Path
 from tempfile import TemporaryFile
+from typing import Any
 
 import imageio.v3 as iio
 import numpy as np
+from numpy.typing import NDArray
 
 from dexmani_policy.evaluation import CAMERA_MODALITIES
 from dexmani_policy.evaluation.recording import open_video
 
+DepthBuffers = dict[str, tuple[NDArray[Any], NDArray[np.bool_]]]
 
-def camera_views(sim, task, cameras):
+
+def camera_views(sim: bool, task: str, cameras: Sequence[str]) -> tuple[str, ...]:
+    views: tuple[str, ...]
     if sim:
         views = ("single_view_camera",)
     elif task.startswith("bimanual_"):
@@ -24,7 +31,7 @@ def camera_views(sim, task, cameras):
     return tuple(dict.fromkeys(cameras))
 
 
-def read_camera(env, camera, sim, fields, far):
+def read_camera(env: Any, camera: str, sim: bool, fields: frozenset[str], far: float | None) -> dict[str, NDArray[Any]]:
     """Render only the requested views and channels, retaining native depth units."""
     if sim:
         env.scene.update_render()
@@ -41,7 +48,7 @@ def read_camera(env, camera, sim, fields, far):
     data = {"camera_extrinsic": policy_env.camera_extrinsic(env.data, cam_id, origin=np.zeros(3))}
     if "camera_intrinsic" in fields or "point_cloud" in fields:
         data["camera_intrinsic"] = policy_env.camera_intrinsic(
-            env.render_height, env.render_width, env.model.cam_fovy[cam_id],
+            env.render_height, env.render_width, env.model.cam_fovy[cam_id]
         )
     env.renderer.update_scene(env.data, camera=camera)
     if fields & {"rgb", "point_cloud"}:
@@ -58,20 +65,29 @@ def read_camera(env, camera, sim, fields, far):
     data["valid_mask"] = policy_env.valid_depth(depth, far)
     if "point_cloud" in fields:
         n = np.count_nonzero(data["valid_mask"])
-        data["point_cloud"] = policy_env.depth_to_point_cloud(
-            data["rgb"], depth, intrinsic=data["camera_intrinsic"], position=env.data.cam_xpos[cam_id],
-            rotation=env.data.cam_xmat[cam_id].reshape(3, 3), far=far, num_points=n,
-        ) if n else np.empty((0, 6), dtype=np.float32)
+        data["point_cloud"] = (
+            policy_env.depth_to_point_cloud(
+                data["rgb"],
+                depth,
+                intrinsic=data["camera_intrinsic"],
+                position=env.data.cam_xpos[cam_id],
+                rotation=env.data.cam_xmat[cam_id].reshape(3, 3),
+                far=far,
+                num_points=n,
+            )
+            if n
+            else np.empty((0, 6), dtype=np.float32)
+        )
     return data
 
 
-def save_points(directory, points, index, timestamp):
+def save_points(directory: Path, points: NDArray[Any], index: int, timestamp: float) -> None:
     if index == 0:
         directory.mkdir(parents=True)
     np.savez_compressed(directory / f"{index:06d}.npz", points=points, frame_index=index, timestamp=timestamp)
 
 
-def depth_limits(env, sim, modalities):
+def depth_limits(env: Any, sim: bool, modalities: set[str]) -> dict[str, float]:
     if sim and "depth" in modalities:
         return {"near_m": env.camera.camera.near, "far_m": env.camera.camera.far}
     if not sim and modalities & {"depth", "point_cloud"}:
@@ -81,39 +97,65 @@ def depth_limits(env, sim, modalities):
     return {}
 
 
-def depth_buffers(directory, views, shape, dtype):
+def depth_buffers(
+    directory: Path, views: Sequence[str], shape: tuple[int, ...], dtype: type[np.uint16] | type[np.float32]
+) -> DepthBuffers:
     # At stride=1 the sampled depths and masks can exceed RAM.
     (directory / "depth").mkdir()
 
-    def allocate(pixel_type):
+    def allocate(pixel_type: type[np.generic]) -> NDArray[Any]:
         with TemporaryFile(dir=directory) as stream:
             return np.memmap(stream, mode="w+", dtype=pixel_type, shape=shape)
 
     return {name: (allocate(dtype), allocate(np.bool_)) for name in views}
 
 
-def save_depths(directory, buffers, limits, keyframes, dt):
+def save_depths(
+    directory: Path, buffers: DepthBuffers, limits: dict[str, float], keyframes: list[int], dt: float
+) -> None:
     count = len(keyframes)
     timestamps = np.asarray(keyframes) * dt
     for name, (values, masks) in buffers.items():
         np.savez_compressed(
-            directory / "depth" / f"{name}.npz", **limits,
-            depth=values[:count], valid_mask=masks[:count], frame_indices=keyframes, timestamps=timestamps,
+            directory / "depth" / f"{name}.npz",
+            **limits,
+            depth=values[:count],
+            valid_mask=masks[:count],
+            frame_indices=keyframes,
+            timestamps=timestamps,
         )
 
 
-def export_frames(directory, env, steps, *, num_actions, sim, dt, fps, width, height, views, modalities, stride):
+def export_frames(
+    directory: Path,
+    env: Any,
+    steps: Iterator[dict[str, Any] | None],
+    *,
+    num_actions: int,
+    sim: bool,
+    dt: float,
+    fps: float | None,
+    width: int,
+    height: int,
+    views: Sequence[str],
+    modalities: set[str],
+    stride: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Stream the video at every step. Save sensor arrays at the chosen stride and final step."""
     keyframes: list[int] = []
     keyframe_fields = frozenset(modalities.intersection(CAMERA_MODALITIES) | {"camera_extrinsic"})
     video_fields = frozenset({"rgb", "camera_extrinsic"})
-    calibration = {name: {"extrinsics": []} for name in views}
+    calibration: dict[str, dict[str, Any]] = {name: {"extrinsics": []} for name in views}
     frames = {"keyframe_indices": keyframes, "modalities": sorted(modalities), "dt": dt, "timestamp_unit": "s"}
     if views:
         # Extrinsics follow video frames when RGB is exported and keyframes otherwise.
-        frames.update(width=width, height=height, calibration=calibration,
-                      camera_intrinsic="OpenCV K, integer pixel centers",
-                      camera_extrinsic="world to OpenCV camera [R|t], m")
+        frames.update(
+            width=width,
+            height=height,
+            calibration=calibration,
+            camera_intrinsic="OpenCV K, integer pixel centers",
+            camera_extrinsic="world to OpenCV camera [R|t], m",
+        )
     if modalities & {"point_cloud", "model_point_cloud"}:
         frames["point_cloud"] = {"frame": "world", "xyz_unit": "m", "rgb_range": [0, 1]}
 
@@ -127,6 +169,7 @@ def export_frames(directory, env, steps, *, num_actions, sim, dt, fps, width, he
     with ExitStack() as resources:
         writers = {}
         if "rgb" in modalities:
+            assert fps is not None
             frames["fps"] = fps
             for name in views:
                 (directory / "rgb" / name).mkdir(parents=True)
@@ -170,5 +213,6 @@ def export_frames(directory, env, steps, *, num_actions, sim, dt, fps, width, he
 
     if depths:
         save_depths(directory, depths, limits, keyframes, dt)
+    assert outcome is not None
     frames["frame_count"] = index + 1
     return frames, outcome

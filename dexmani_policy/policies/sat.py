@@ -1,5 +1,7 @@
 """SAT predicts one trajectory per action dimension with rectified flow."""
 
+from typing import Any
+
 from dexmani_policy.models.action.backbones.sat import PANDA_EEF_ALLEGRO_JOINTS, XARM7_XHAND_JOINTS, SATBackbone
 from dexmani_policy.models.action.denoising.flow import RectifiedFlow
 from dexmani_policy.models.obs.point_token import ProjectedPointTokenObsEncoder
@@ -7,12 +9,20 @@ from dexmani_policy.policies.base import DenoisingPolicy
 
 
 class SATPolicy(DenoisingPolicy):
+    """Predict the velocities of all joint trajectories from projected point tokens."""
+
     supported_action_keys = ("action", "action_rotvec")
     decay_all_decoder_params = True  # SAT applies AdamW decay to the whole action backbone.
 
     def __init__(
-        self, horizon: int, n_obs_steps: int, action_dim: int,
-        encoder: dict, backbone: dict, decoder: dict, center_rotvec: bool = False,
+        self,
+        horizon: int,
+        n_obs_steps: int,
+        action_dim: int,
+        encoder: dict[str, Any],
+        backbone: dict[str, Any],
+        decoder: dict[str, Any],
+        center_rotvec: bool = False,
     ) -> None:
         super().__init__(horizon, n_obs_steps, center_rotvec=center_rotvec)
         joints = PANDA_EEF_ALLEGRO_JOINTS if encoder["state_key"] == "proprio" else XARM7_XHAND_JOINTS

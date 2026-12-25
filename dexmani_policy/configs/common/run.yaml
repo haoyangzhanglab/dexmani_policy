@@ -15,11 +15,17 @@ dataset:
 dataloader:
   batch_size: 128
 
+optimizer:
+  lr: 1.0e-4
+  weight_decay: 1.0e-6
+  betas: [0.95, 0.999]
+
 training:
   seed: 42
   device: cuda:0
   lr_warmup_steps: 500
   lr_min_ratio: 0.0
+  max_grad_norm: 0.0
 
 output_dir: ${hydra:runtime.output_dir}
 

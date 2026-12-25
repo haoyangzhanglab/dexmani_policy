@@ -1,14 +1,24 @@
+"""DexJoCo reset sequences and optional blending of overlapping wrist plans."""
+
+from __future__ import annotations
+
+from collections.abc import Generator, Sequence
 from contextlib import closing
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 from dexmani_policy.common.actions import validate_control_dt
 from dexmani_policy.common.observations import dexjoco_observation_processing
 from dexmani_policy.evaluation.recording import DEXJOCO_RNG_NAMES
-from dexmani_policy.evaluation.runners.base import EpisodeRunner
+from dexmani_policy.evaluation.runners.base import Episode, EpisodeRunner
+
+if TYPE_CHECKING:
+    from dexmani_policy.deployment import PolicyRuntime
 
 
-def blend_action_overlap(previous: np.ndarray, current: np.ndarray) -> None:
+def blend_action_overlap(previous: NDArray[np.float32], current: NDArray[np.float32]) -> None:
     """Blend time-aligned physical actions into the new plan, preserving both endpoints."""
     from scipy.spatial.transform import Rotation
 
@@ -28,9 +38,11 @@ def blend_action_overlap(previous: np.ndarray, current: np.ndarray) -> None:
 
 
 class DexJoCoRunner(EpisodeRunner):
+    """Pair policy seeds while drawing layouts from successive resets of one environment."""
+
     simulator = "dexjoco"
 
-    def __init__(self, policy, *, blend_actions=False, **kwargs):
+    def __init__(self, policy: PolicyRuntime, *, blend_actions: bool = False, **kwargs: Any) -> None:
         super().__init__(policy, **kwargs)
         info = policy.info
         if info.action_mode != "eef_rotvec":
@@ -42,6 +54,7 @@ class DexJoCoRunner(EpisodeRunner):
 
         # DexJoCo rand_obj samples the layout at reset with visual and dynamics randomization off.
         self.env_kwargs.update(randomize=False, randomize_dynamics=False)
+        assert info.data_processing is not None
         if "rgb" in info.data_processing:
             rgb = info.data_processing["rgb"]
             height, width = rgb["size"]
@@ -51,20 +64,23 @@ class DexJoCoRunner(EpisodeRunner):
             self.env_kwargs.update(num_points=cloud["num_points"], workspace=cloud["frame"] == "base")
 
     @staticmethod
-    def episode_plan(eval_seeds, episodes_per_seed):
+    def episode_plan(eval_seeds: Sequence[int], episodes_per_seed: int) -> dict[int, list[int]]:
         # These seeds pair policy noise only. Layouts come from successive resets of one environment per group.
         return {
             seed: [np.random.SeedSequence([seed, i]).generate_state(1).item() for i in range(episodes_per_seed)]
             for seed in eval_seeds
         }
 
-    def episodes(self, eval_seed, episode_seeds):
+    def episodes(self, eval_seed: int, episode_seeds: Sequence[int]) -> Generator[Episode, None, None]:
         from dexjoco.policy_env import DexJoCoEnv
 
         info = self.policy.info
         env_kwargs = {
-            **self.env_kwargs, "sensor_modalities": info.observation_fields,
-            "action_format": "rotvec", "seed": eval_seed, "record_video": self.video,
+            **self.env_kwargs,
+            "sensor_modalities": info.observation_fields,
+            "action_format": "rotvec",
+            "seed": eval_seed,
+            "record_video": self.video,
             "device": self.policy.generator.device,
         }
         if "point_cloud" in info.observation_fields:

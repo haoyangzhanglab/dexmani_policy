@@ -1,12 +1,21 @@
+"""Window-consistent image, point cloud and proprioceptive augmentation."""
+
+from collections.abc import Callable, Sequence
 from functools import partial
+from typing import Any
 
 import numpy as np
 import torch
+from numpy.typing import NDArray
+
+Augmentation = tuple[str, slice, float, Callable[[NDArray[np.float32], np.random.RandomState], None]]
 
 BT601_LUMA = (0.299, 0.587, 0.114)
 
 
-def jitter_point_colors(rgb, rng, *, brightness, contrast, saturation):
+def jitter_point_colors(
+    rgb: NDArray[np.float32], rng: np.random.RandomState, *, brightness: float, contrast: float, saturation: float
+) -> None:
     """Apply one set of color factors across the observation window."""
     if brightness:
         rgb += rng.uniform(-brightness, brightness)
@@ -25,7 +34,7 @@ def jitter_point_colors(rgb, rng, *, brightness, contrast, saturation):
     np.clip(rgb, 0, 1, out=rgb)
 
 
-def add_noise(values, rng, *, noise_std):
+def add_noise(values: NDArray[np.float32], rng: np.random.RandomState, *, noise_std: float) -> None:
     """Add Gaussian noise clipped at two standard deviations in raw observation units."""
     if not noise_std:
         return
@@ -35,7 +44,9 @@ def add_noise(values, rng, *, noise_std):
     values += noise.astype(values.dtype, copy=False)
 
 
-def build_rgb_augmentation(brightness, contrast, saturation, hue, grayscale_prob, prob):
+def build_rgb_augmentation(
+    brightness: float, contrast: float, saturation: float, hue: float, grayscale_prob: float, prob: float
+) -> torch.nn.Module | None:
     """Bind one torchvision transform for all batches of uint8 RGB windows."""
     jitter = any((brightness, contrast, saturation, hue))
     if not prob or not (jitter or grayscale_prob):
@@ -52,7 +63,9 @@ def build_rgb_augmentation(brightness, contrast, saturation, hue, grayscale_prob
     return v2.Compose(operations) if prob == 1 else v2.RandomApply(operations, p=prob)
 
 
-def build_augmentations(frame_shapes, *, pc=None, state=None):
+def build_augmentations(
+    frame_shapes: dict[str, tuple[int, ...]], *, pc: dict[str, Any] | None = None, state: dict[str, Any] | None = None
+) -> list[Augmentation]:
     """Bind in-place transforms once, in the order used to draw their random numbers."""
     pc = pc or {}
     state = state or {}
@@ -61,7 +74,7 @@ def build_augmentations(frame_shapes, *, pc=None, state=None):
         ("point_cloud", slice(-3, None), jitter_point_colors, pc.get("color")),
         ("joint_state", slice(None), add_noise, state.get("noise")),
     )
-    augmentations = []
+    augmentations: list[Augmentation] = []
     for field, channels, transform, options in operations:
         if not options:
             continue
@@ -77,7 +90,7 @@ def build_augmentations(frame_shapes, *, pc=None, state=None):
     return augmentations
 
 
-def augment_windows(batch, augmentations, seeds):
+def augment_windows(batch: dict[str, NDArray[Any]], augmentations: list[Augmentation], seeds: Sequence[int]) -> None:
     """Each gathered window is writable and has its own RNG stream, even after resume."""
     rng = np.random.RandomState(0)
     views = [(batch[key][..., channels], p, fn) for key, channels, p, fn in augmentations]

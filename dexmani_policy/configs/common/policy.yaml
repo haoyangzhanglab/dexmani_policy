@@ -3,6 +3,9 @@ defaults:
   - train
   - _self_
 
+training:
+  total_steps: 50000
+
 optimizer:
   obs_lr: 1.0e-4
   obs_weight_decay: 1.0e-6

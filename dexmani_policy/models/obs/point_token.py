@@ -1,5 +1,7 @@
 """Per-point PointNet tokens conditioned on the robot state of the same frame."""
 
+from typing import Any
+
 import torch
 from torch import nn
 
@@ -12,9 +14,15 @@ class PointTokenObsEncoder(nn.Module):
     """Condition each point on its frame state, preserving [B, T*N, D] tokens."""
 
     def __init__(
-        self, pc_dim: int, state_dim: int, num_points: int, n_obs_steps: int,
-        state_out_dim: int, pc_out_dim: int,
-        fps_random_start: bool, state_key: str,
+        self,
+        pc_dim: int,
+        state_dim: int,
+        num_points: int,
+        n_obs_steps: int,
+        state_out_dim: int,
+        pc_out_dim: int,
+        fps_random_start: bool,
+        state_key: str,
     ) -> None:
         super().__init__()
         self.pc_encoder = PointNetTokenEncoder(pc_dim, pc_out_dim)
@@ -26,9 +34,7 @@ class PointTokenObsEncoder(nn.Module):
         self.out_dim = self.pc_encoder.out_dim + self.state_encoder.out_dim
 
     def encode_frames(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-        pc = subsample_points(
-            obs["point_cloud"], self.num_points, random_start=self.training and self.fps_random_start,
-        )
+        pc = subsample_points(obs["point_cloud"], self.num_points, random_start=self.training and self.fps_random_start)
         return fuse_frame_tokens(self.pc_encoder(pc), self.state_encoder(obs[self.state_key]), self.n_obs_steps)
 
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
@@ -38,7 +44,7 @@ class PointTokenObsEncoder(nn.Module):
 class ProjectedPointTokenObsEncoder(PointTokenObsEncoder):
     """SAT and HanToken need the projection and frame embeddings that DiT-X adds internally."""
 
-    def __init__(self, n_obs_steps: int, hidden_dim: int, *, global_scene_token: bool = False, **encoder) -> None:
+    def __init__(self, n_obs_steps: int, hidden_dim: int, *, global_scene_token: bool = False, **encoder: Any) -> None:
         super().__init__(n_obs_steps=n_obs_steps, **encoder)
         self.projection = nn.Linear(self.out_dim, hidden_dim)
         self.out_dim = hidden_dim

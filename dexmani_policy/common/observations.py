@@ -1,8 +1,33 @@
 """Shared sensor layouts for demonstrations and deployment."""
 
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
 import torch
 import torch.nn.functional as F
+from numpy.typing import NDArray
+from typing_extensions import NotRequired, TypedDict
+
+if TYPE_CHECKING:
+    import zarr
+
+
+class PolicyBatch(TypedDict):
+    """A history of sensor frames paired with its full action window."""
+
+    obs: dict[str, torch.Tensor]
+    action: torch.Tensor
+    action_valid: NotRequired[torch.Tensor]
+
+
+class CordViPBatch(TypedDict):
+    """Joint-history supervision with optional per-point contact labels."""
+
+    obs: dict[str, torch.Tensor]
+    joint_history_mask: torch.Tensor
+    contact_map: NotRequired[torch.Tensor]
+
 
 FIXED_OBSERVATION_SHAPES: dict[str, tuple[int, ...]] = {
     "joint_state": (19,),
@@ -12,19 +37,24 @@ FIXED_OBSERVATION_SHAPES: dict[str, tuple[int, ...]] = {
 POINT_CLOUD_FIELDS = frozenset({"point_cloud", "hand_pointcloud", "object_pointcloud"})
 
 
-def frame_dtype(name):
+def frame_dtype(name: str) -> type[np.uint8] | type[np.float32]:
     """Canonical dtype shared by demonstrations and live sensor histories."""
     return np.uint8 if name == "rgb" else np.float32
 
 
 def observation_tensors(
-    batch: dict[str, np.ndarray], rgb_config: dict | None, *, color_aug=None, seeds=None,
+    batch: dict[str, NDArray[Any]],
+    rgb_config: dict[str, Any] | None,
+    *,
+    color_aug: torch.nn.Module | None = None,
+    seeds: Sequence[int] = (),
 ) -> dict[str, torch.Tensor]:
     """Convert a sensor batch and fit RGB to the encoder before padding."""
     obs = {key: torch.from_numpy(values) for key, values in batch.items()}
     if "rgb" not in obs:
         return obs
 
+    assert rgb_config is not None
     rgb = obs["rgb"].movedim(-1, 2)
     height, width = rgb_config["image_size"]
     h, w = rgb.shape[-2:]
@@ -32,8 +62,11 @@ def observation_tensors(
     size = max(1, round(h * scale)), max(1, round(w * scale))
     if size != (h, w):
         rgb = F.interpolate(
-            rgb.flatten(0, 1), size=size, mode=rgb_config["interpolation"],
-            align_corners=False, antialias=rgb_config["antialias"],
+            rgb.flatten(0, 1),
+            size=size,
+            mode=rgb_config["interpolation"],
+            align_corners=False,
+            antialias=rgb_config["antialias"],
         ).unflatten(0, rgb.shape[:2])
     if color_aug is not None:
         # Share color jitter across a window and exclude padding from color statistics.
@@ -49,14 +82,14 @@ def observation_tensors(
     return obs
 
 
-def dexjoco_observation_processing(data_processing, sensor_modalities):
+def dexjoco_observation_processing(data_processing: dict[str, Any], sensor_modalities: Sequence[str]) -> dict[str, Any]:
     fields = set(sensor_modalities)
     if "point_cloud" in fields:
         fields.add("rgb")  # The render size also determines the sampled point cloud.
     return {key: data_processing[key] for key in sorted(fields)}
 
 
-def validate_frame_array(name: str, array, *, width: int | None = None) -> None:
+def validate_frame_array(name: str, array: "NDArray[Any] | zarr.Array", *, width: int | None = None) -> None:
     """Check a Zarr array or live history without reading its frame data."""
     if array.dtype.kind not in "uif":
         raise ValueError(f"{name} requires numeric input, got {array.dtype}")
@@ -76,7 +109,7 @@ def validate_frame_array(name: str, array, *, width: int | None = None) -> None:
         raise ValueError(f"{name} requires one feature vector per frame, got {shape}")
 
 
-def validate_frames(name: str, frames: np.ndarray) -> None:
+def validate_frames(name: str, frames: NDArray[Any]) -> None:
     if name == "rgb":
         return  # uint8
     if not np.isfinite(frames).all():

@@ -31,5 +31,4 @@ ema: null
 
 training:
   num_epochs: 150
-  total_steps: null
   lr_warmup_steps: 150

@@ -1,0 +1,18 @@
+# @package _global_
+defaults:
+  - run
+  - _self_
+
+dataset:
+  stream_fields: []  # 选中的示教默认驻留内存。
+
+dataloader:
+  num_workers: 8
+  pin_memory: true
+
+training:
+  cudnn_benchmark: true
+  cudnn_deterministic: false
+  use_bfloat16: false
+  total_steps: null
+  log_interval_steps: 100

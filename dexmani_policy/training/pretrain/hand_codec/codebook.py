@@ -1,6 +1,9 @@
 """Export PC1-ordered hand poses and load them into a DQ-RISE policy."""
 
+from __future__ import annotations
+
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -10,11 +13,12 @@ from dexmani_policy.common.normalizer import FieldNormalizer
 from dexmani_policy.models.action.hand_codec.codebook import LEARNED_RVQ_WEIGHTS
 from dexmani_policy.training.initialization import initialize_policy, weights_sha256
 
+if TYPE_CHECKING:
+    from dexmani_policy.datasets.demonstrations import DemonstrationDataset
+    from dexmani_policy.policies.base import BasePolicy
 
-def export_codebook(output: Path, poses, epoch, checkpoint):
-    if output.exists():
-        raise FileExistsError(f"Codebook already exists at {output}")
 
+def export_codebook(output: Path, poses: torch.Tensor, epoch: int, checkpoint: dict[str, Any]) -> None:
     export = checkpoint["codebook_export"]
     learned = LEARNED_RVQ_WEIGHTS[export]
     state = checkpoint["normalizer_state"]
@@ -32,7 +36,7 @@ def export_codebook(output: Path, poses, epoch, checkpoint):
         np.savez(file, **table)
 
 
-def initialize_dqrise(cfg, dataset):
+def initialize_dqrise(cfg: dict[str, Any], dataset: DemonstrationDataset) -> BasePolicy:
     """Fit arm coordinates on demonstrations and keep the exported hand coordinates."""
     if cfg["normalization"]["action"] != "limits":
         raise ValueError("DQ-RISE requires the codebook's limits normalization")
@@ -40,8 +44,10 @@ def initialize_dqrise(cfg, dataset):
         if cfg["action_key"] == "action_rotvec" and data["train_group"].item() != cfg["train_group"]:
             raise ValueError("Codebook and policy use different DexJoCo randomization groups")
         dataset.check_sources(
-            data["task_name"].item(), data["train_episode_ids"].tolist(),
-            selection_ids=data["selection_ids"].tolist(), episodes=data.get("episodes", ()),
+            data["task_name"].item(),
+            data["train_episode_ids"].tolist(),
+            selection_ids=data["selection_ids"].tolist(),
+            episodes=data.get("episodes", ()),
         )
         poses = torch.from_numpy(data["hand_prototypes"])
         scale = torch.from_numpy(data["hand_normalizer_scale"])
@@ -59,6 +65,6 @@ def initialize_dqrise(cfg, dataset):
         raise ValueError(f"Hand normalizer requires {model.hand_dim} scales and offsets")
     # Keep the arm in the policy's reference frame and the hand in the codebook's coordinates.
     action = model.normalizer["action"]
-    action.scale[model.arm_dim:].copy_(hand.scale)
-    action.offset[model.arm_dim:].copy_(hand.offset)
+    action.scale[model.arm_dim :].copy_(hand.scale)
+    action.offset[model.arm_dim :].copy_(hand.offset)
     return model

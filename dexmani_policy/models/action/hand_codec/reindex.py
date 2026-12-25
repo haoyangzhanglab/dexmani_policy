@@ -4,12 +4,14 @@ import numpy as np
 import torch
 from torch import Tensor
 
+from dexmani_policy.common.normalizer import FieldNormalizer
+
 from .vqvae import HandVQVAE
 
 
 @torch.no_grad()
 def ordered_hand_poses(
-    model: HandVQVAE, hand_bounds: Tensor, scale: Tensor, offset: Tensor, *, use_learned_weights: bool,
+    model: HandVQVAE, hand_bounds: Tensor, normalizer: FieldNormalizer, *, use_learned_weights: bool
 ) -> Tensor:
     """Decode every RVQ combination and sort by its projection onto PC1 in radians."""
     embeddings = torch.stack([layer.embed for layer in model.quantizer.layers]).cpu()
@@ -31,11 +33,11 @@ def ordered_hand_poses(
     poses.clamp_(min=hand_bounds[0], max=hand_bounds[1])
 
     # The learned table stores float32 radians. The equal-weight table stores normalized poses.
-    normalized = poses if use_learned_weights else poses.double()
-    angles = (normalized - offset) / scale
+    angles = normalizer.unnormalize(poses if use_learned_weights else poses.double())
     centered = angles.double().numpy()
     centered = centered - centered.mean(axis=0)
     axis = np.linalg.svd(centered, full_matrices=False)[2][0]
+    # Fix the arbitrary sign of PC1 so the same pose keeps its rank across exports.
     if axis[np.abs(axis).argmax()] < 0:
         axis = -axis
     order = np.argsort(centered @ axis, kind="stable")

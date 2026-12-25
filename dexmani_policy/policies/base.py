@@ -5,6 +5,7 @@ from torch import nn
 
 from dexmani_policy.common.actions import action_window
 from dexmani_policy.common.normalizer import LinearNormalizer
+from dexmani_policy.common.observations import PolicyBatch
 from dexmani_policy.common.rotation import rebase_eef_rotvec
 from dexmani_policy.common.validation import nonnegative_float
 from dexmani_policy.models.action.denoising.rtc import RTCGuidance
@@ -22,7 +23,6 @@ class BasePolicy(nn.Module):
     requires_ema_for_loss = False
     decay_all_decoder_params = False
     decay_all_encoder_params = False
-    compile_mode: str | None = None
 
     def __init__(self, horizon: int, n_obs_steps: int, *, center_rotvec: bool = False) -> None:
         super().__init__()
@@ -30,7 +30,12 @@ class BasePolicy(nn.Module):
         self.action_start_index, self.future_steps = action_window(horizon, n_obs_steps)
         self.center_rotvec = center_rotvec
 
-    def encode_obs(self, obs_dict: dict) -> torch.Tensor:
+    def encode_obs(self, obs_dict: dict[str, torch.Tensor]) -> torch.Tensor:
+        """Map [B, T, ...] sensor histories to global features or frame-major tokens.
+
+        Encoders process B*T frames and restore the batch axis before returning
+        [B, D] global conditions or [B, T*N, D] tokens for cross-attention.
+        """
         # Flattening without checking the history can mix frames from different samples.
         frames = self.normalizer.normalize(obs_dict)
         expected = (next(iter(frames.values())).shape[0], self.n_obs_steps)
@@ -51,33 +56,33 @@ class BasePolicy(nn.Module):
         actions = self.normalizer["action"].unnormalize(actions)
         return rebase_eef_rotvec(actions) if self.center_rotvec else actions
 
-    @property
-    def action_backbone(self):
-        return self.action_decoder
-
     def compile_backbone(self, *, mode: str) -> None:
-        self.action_backbone.compile(mode=mode)
-        self.compile_mode = mode
+        self.action_decoder.compile(mode=mode)
 
 
 class DenoisingPolicy(BasePolicy):
     """Decode the full horizon before cropping to [B, horizon - n_obs_steps + 1, action_dim]."""
 
-    @property
-    def action_backbone(self):
-        return self.action_decoder.model
+    compiled = False
+
+    def compile_backbone(self, *, mode: str) -> None:
+        self.action_decoder.model.compile(mode=mode)
+        self.compiled = True
 
     @property
     def noise_shape(self) -> tuple[int, int]:
         """Shape of a single initial noise trajectory, before decoding or cropping."""
-        return self.action_backbone.action_shape
+        return self.action_decoder.model.action_shape
 
-    def forward(self, batch: dict, **loss_inputs) -> tuple[torch.Tensor, dict]:
-        cond = self.encode_obs(batch["obs"])
+    def forward(self, batch: PolicyBatch, **loss_inputs: nn.Module) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        """Train on the full horizon in the policy's continuous, rank or latent coordinates."""
+        condition = self.encode_obs(batch["obs"])
         targets = self.encode_actions(batch["action"])
-        return self.action_decoder(cond, targets, **loss_inputs)
+        return self.action_decoder(condition, targets, **loss_inputs)
 
-    def prepare_rtc_prefix(self, prefix, delay_steps, cap, batch_size):
+    def prepare_rtc_prefix(
+        self, prefix: torch.Tensor | None, delay_steps: int, cap: float, batch_size: int
+    ) -> torch.Tensor | None:
         """Check physical actions on the input device. Transfer only an active prefix."""
         if type(delay_steps) is not int or delay_steps < 0:
             raise ValueError("delay_steps must be a nonnegative integer")
@@ -106,14 +111,20 @@ class DenoisingPolicy(BasePolicy):
         return prefix.to(scale.device, non_blocking=True)
 
     def predict_action(
-        self, obs_dict: dict, *, generator: torch.Generator | None = None, noise: torch.Tensor | None = None,
-        rtc_prefix: torch.Tensor | None = None, delay_steps: int = 0, rtc_guidance_cap: float = 0.0,
+        self,
+        obs_dict: dict[str, torch.Tensor],
+        *,
+        generator: torch.Generator | None = None,
+        noise: torch.Tensor | None = None,
+        rtc_prefix: torch.Tensor | None = None,
+        delay_steps: int = 0,
+        rtc_guidance_cap: float = 0.0,
     ) -> torch.Tensor:
         """Return physical actions starting at the last observation, before execution truncation."""
         batch_size = next(iter(obs_dict.values())).shape[0]
         prefix = self.prepare_rtc_prefix(rtc_prefix, delay_steps, rtc_guidance_cap, batch_size)
         # CUDA graphs captured with inference tensors cannot switch to RTC gradients on PyTorch 2.4.
-        inference = torch.is_inference_mode_enabled() and prefix is None and self.compile_mode is None
+        inference = torch.is_inference_mode_enabled() and prefix is None and not self.compiled
         with torch.inference_mode(inference), torch.no_grad():
             rtc = None
             if prefix is not None:
@@ -121,4 +132,4 @@ class DenoisingPolicy(BasePolicy):
                 rtc = RTCGuidance(prefix, self.action_start_index, delay_steps, rtc_guidance_cap)
             cond = self.encode_obs(obs_dict)
             prediction = self.action_decoder.conditional_sample(cond, noise=noise, generator=generator, rtc=rtc)
-            return self.decode_actions(prediction)[:, self.action_start_index:]
+            return self.decode_actions(prediction)[:, self.action_start_index :]

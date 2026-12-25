@@ -1,5 +1,7 @@
 """Rectified flow training and Euler integration from noise to action sequences."""
 
+from collections.abc import Callable
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -11,8 +13,7 @@ from .rtc import RTCGuidance
 
 
 def sample_timesteps(
-    actions: torch.Tensor, mode: str, *,
-    num_steps: int | None = None, time_shift_alpha: float | None = None,
+    actions: torch.Tensor, mode: str, *, num_steps: int | None = None, time_shift_alpha: float | None = None
 ) -> torch.Tensor:
     """Draw one normalized flow time or time increment per trajectory."""
     batch_size, device = actions.shape[0], actions.device
@@ -29,32 +30,43 @@ def sample_timesteps(
     raise ValueError(f"Unsupported time sampling mode: {mode}")
 
 
-def linear_interpolate(x0, x1, t):
+def linear_interpolate(x0: torch.Tensor, x1: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
     """Use one time per action trajectory, shared by its steps and joints."""
     t = t[:, None, None]
     return (1.0 - t) * x0 + t * x1
 
 
-def flow_matching_pair(actions, noise, t):
-    """Return the noisy trajectory and its velocity from noise to actions."""
+def flow_matching_pair(
+    actions: torch.Tensor, noise: torch.Tensor, t: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Construct x_t = (1 - t) noise + t actions and its target velocity dx_t/dt."""
     return linear_interpolate(noise, actions, t), actions - noise
 
 
 class FlowDecoder(ActionDenoiser):
     """Integrate a conditional velocity field, reusing context across all steps."""
 
-    def prepare_sampling(self, cond, timesteps, dt):
-        return self.model.prepare_sampling(cond, timesteps)
+    # Only two-time velocity fields condition on the integration target.
+    target_t_sample_mode: str | None = None
 
     @torch.no_grad()
     def conditional_sample(
-        self, cond: torch.Tensor, *, noise: torch.Tensor | None = None,
-        generator: torch.Generator | None = None, rtc: RTCGuidance | None = None,
+        self,
+        cond: torch.Tensor,
+        *,
+        noise: torch.Tensor | None = None,
+        generator: torch.Generator | None = None,
+        rtc: RTCGuidance | None = None,
     ) -> torch.Tensor:
         steps = self.num_inference_steps
         dt = 1.0 / steps
         timesteps = torch.arange(steps, device=cond.device, dtype=torch.float32) / steps
-        predict = self.prepare_sampling(cond, timesteps, dt)
+        time_kwargs = {}
+        if self.target_t_sample_mode == "relative":
+            time_kwargs["target_t"] = torch.full_like(timesteps, dt)
+        elif self.target_t_sample_mode == "absolute":
+            time_kwargs["target_t"] = timesteps + dt
+        predict = self.model.prepare_sampling(cond, timesteps, **time_kwargs)
 
         x_t = self.initial_sample(cond, noise, generator)
 
@@ -79,9 +91,15 @@ class RectifiedFlow(FlowDecoder):
     """Regress the constant velocity v = a - x_0 along x_t = (1-t) x_0 + t a."""
 
     def __init__(
-        self, model: nn.Module, num_inference_steps: int, *,
-        time_sample_mode: str, action_repeat: int, time_shift_alpha: float = 3.0,
-        inference_init: str = FlowDecoder.inference_init, loss_fn=F.mse_loss,
+        self,
+        model: nn.Module,
+        num_inference_steps: int,
+        *,
+        time_sample_mode: str,
+        action_repeat: int,
+        time_shift_alpha: float = 3.0,
+        inference_init: str = FlowDecoder.inference_init,
+        loss_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] = F.mse_loss,
     ) -> None:
         super().__init__(model, num_inference_steps, action_repeat)
         if inference_init not in {"gaussian", "zeros"}:
@@ -94,7 +112,7 @@ class RectifiedFlow(FlowDecoder):
         self.inference_init = inference_init
         self.loss_fn = loss_fn
 
-    def forward(self, cond: torch.Tensor, actions: torch.Tensor) -> tuple[torch.Tensor, dict]:
+    def forward(self, cond: torch.Tensor, actions: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         actions = self.repeat_actions(cond, actions)
         noise = torch.randn_like(actions)
         timestep = sample_timesteps(actions, self.time_sample_mode, time_shift_alpha=self.time_shift_alpha)

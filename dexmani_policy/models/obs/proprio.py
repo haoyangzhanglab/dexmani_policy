@@ -5,7 +5,9 @@ from torch import nn
 
 
 class StateEncoder(nn.Sequential):
-    def __init__(self, state_dim: int, out_dim: int):
+    """Embed one proprioceptive vector per sensor frame."""
+
+    def __init__(self, state_dim: int, out_dim: int) -> None:
         super().__init__(nn.Linear(state_dim, 64), nn.ReLU(), nn.Linear(64, out_dim))
         self.out_dim = out_dim
 

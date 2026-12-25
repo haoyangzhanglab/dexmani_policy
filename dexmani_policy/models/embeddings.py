@@ -1,6 +1,9 @@
 """Metric 3D positions, observation history and action denoising time."""
 
+from __future__ import annotations
+
 import math
+from collections.abc import Callable
 
 import torch
 from torch import nn
@@ -8,7 +11,7 @@ from torch import nn
 POS_ENCODING_BASE = 10000.0
 
 
-def add_frame_pos_emb(tokens, frame_embedding):
+def add_frame_pos_emb(tokens: torch.Tensor, frame_embedding: torch.Tensor) -> torch.Tensor:
     """Frame-major observation tokens share one temporal embedding per frame."""
     tokens = tokens.unflatten(1, (frame_embedding.shape[1], -1))
     return (tokens + frame_embedding.to(tokens.dtype).unsqueeze(2)).flatten(1, 2)
@@ -50,14 +53,14 @@ class SinusoidalPosEmb(nn.Module):
 
     frequencies: torch.Tensor
 
-    def __init__(self, dim: int):
+    def __init__(self, dim: int) -> None:
         super().__init__()
         if dim <= 0 or dim % 2:
             raise ValueError("sinusoidal embedding dimension must be positive and even")
         self.half_dim = dim // 2
         self.register_buffer("frequencies", self.build_frequencies(), persistent=False)
 
-    def build_frequencies(self):
+    def build_frequencies(self) -> torch.Tensor:
         step = math.log(POS_ENCODING_BASE) / max(self.half_dim - 1, 1)
         return torch.exp(torch.arange(self.half_dim, dtype=torch.float32) * -step)
 
@@ -69,12 +72,12 @@ class SinusoidalPosEmb(nn.Module):
 class FlowTimePosEmb(SinusoidalPosEmb):
     """Continuous sin/cos features with OpenPI's 0.004–4.0 periods."""
 
-    def build_frequencies(self, device=None):
+    def build_frequencies(self, device: torch.device | None = None) -> torch.Tensor:
         fraction = torch.linspace(0, 1, self.half_dim, device=device, dtype=torch.float32)
         period = 0.004 * (4.0 / 0.004) ** fraction
         return 2 * math.pi / period
 
-    def _apply(self, fn, recurse=True):
+    def _apply(self, fn: Callable[[torch.Tensor], torch.Tensor], recurse: bool = True) -> FlowTimePosEmb:
         super()._apply(fn, recurse)
         # Rebuild after dtype conversion: casting rounded BF16 frequencies back
         # to FP32 would retain phase errors at the shortest periods.
@@ -85,7 +88,9 @@ class FlowTimePosEmb(SinusoidalPosEmb):
 class TimestepEncoder(nn.Module):
     """Project sinusoidal time features to the backbone's conditioning dimension."""
 
-    def __init__(self, pos_emb_dim: int, output_dim: int, *, embedding=SinusoidalPosEmb):
+    def __init__(
+        self, pos_emb_dim: int, output_dim: int, *, embedding: type[SinusoidalPosEmb] = SinusoidalPosEmb
+    ) -> None:
         super().__init__()
         hidden_dim = pos_emb_dim * 4
         self.embedding = embedding(pos_emb_dim)

@@ -1,6 +1,9 @@
 """Train, export and load the CordViP observation encoder."""
 
+from __future__ import annotations
+
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import torch
 
@@ -10,28 +13,35 @@ from dexmani_policy.models.obs.correspondence.cordvip import CordViPPretrainMode
 from dexmani_policy.training.initialization import initialize_policy, weights_sha256
 from dexmani_policy.training.trainer import train_steps, training_precision
 
+if TYPE_CHECKING:
+    from dexmani_policy.datasets.demonstrations import DemonstrationDataset
+    from dexmani_policy.policies.base import BasePolicy
 
-def export_encoder(model, cfg):
+
+def export_encoder(model: CordViPPretrainModel, cfg: dict[str, Any]) -> None:
     windows = cfg["training_windows"]
-    save_checkpoint(Path(cfg["output_dir"]) / "encoder.pt", {
-        "encoder_state": {key: value.cpu() for key, value in model.encoder.state_dict().items()},
-        "normalizer_state": {key: value.cpu() for key, value in model.normalizer.state_dict().items()},
-        "normalization": cfg["normalization"],
-        "data_processing": cfg["data_processing"] or {},
-        "task_name": cfg["task_name"],
-        "episodes": windows["episodes"],
-        "annotations": windows.get("annotations", {}),
-    })
+    save_checkpoint(
+        Path(cfg["output_dir"]) / "encoder.pt",
+        {
+            "encoder_state": {key: value.cpu() for key, value in model.encoder.state_dict().items()},
+            "normalizer_state": {key: value.cpu() for key, value in model.normalizer.state_dict().items()},
+            "normalization": cfg["normalization"],
+            "data_processing": cfg["data_processing"] or {},
+            "task_name": cfg["task_name"],
+            "episodes": windows["episodes"],
+            "annotations": windows.get("annotations", {}),
+        },
+    )
 
 
-def train_cordvip(cfg, *, checkpoint=None):
+def train_cordvip(cfg: dict[str, Any], *, checkpoint: dict[str, Any] | None = None) -> None:
     dataset = CordViPPretrainDataset(cfg)
     dataset.prepare_training(cfg, resume=checkpoint is not None)
     training = cfg["training"]
 
     with training_precision(training):
         model = CordViPPretrainModel(
-            dataset.shape_meta, cfg["normalization"], n_obs_steps=dataset.n_obs_steps, **cfg["model"],
+            dataset.shape_meta, cfg["normalization"], n_obs_steps=dataset.n_obs_steps, **cfg["model"]
         )
         if checkpoint is None:
             dataset.fit_normalizer(model.normalizer)
@@ -48,7 +58,7 @@ def train_cordvip(cfg, *, checkpoint=None):
             export_encoder(model, cfg)
 
 
-def initialize_cordvip(cfg, dataset):
+def initialize_cordvip(cfg: dict[str, Any], dataset: DemonstrationDataset) -> BasePolicy:
     source = cfg["initialization"]["encoder"]
     if source is None:
         return initialize_policy(cfg, dataset)

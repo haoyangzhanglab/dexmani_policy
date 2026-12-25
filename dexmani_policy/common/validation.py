@@ -1,3 +1,5 @@
+"""Numeric constraints shared by training and robot control."""
+
 import math
 
 

@@ -1,5 +1,7 @@
 """Build the configured dataset, bind its training split, and start or resume optimization."""
 
+from typing import Any
+
 from hydra.utils import get_class, get_method
 
 from dexmani_policy.datasets.demonstrations import DemonstrationDataset
@@ -9,7 +11,7 @@ from dexmani_policy.training.optimization import build_optimizer
 from dexmani_policy.training.trainer import train_steps, training_precision
 
 
-def train_policy(cfg, *, checkpoint=None):
+def train_policy(cfg: dict[str, Any], *, checkpoint: dict[str, Any] | None = None) -> None:
     """Train a policy or a temporal VAE on aligned demonstration windows."""
     policy_class: type[BasePolicy] = get_class(cfg["policy"]["_target_"])
     if policy_class.requires_ema_for_loss and cfg["ema"] is None:

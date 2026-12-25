@@ -1,5 +1,7 @@
+"""DINO frame encoders with frozen, full or low-rank adaptation."""
+
 from os.path import expanduser
-from typing import Literal
+from typing import Any, Literal
 
 import torch
 from safetensors import safe_open
@@ -10,7 +12,7 @@ from transformers.utils import SAFE_WEIGHTS_NAME, cached_file
 from .base import RGBEncoder
 
 
-def apply_lora(backbone, kind):
+def apply_lora(backbone: nn.Module, kind: str) -> nn.Module:
     from peft import LoraConfig, get_peft_model
 
     if kind == "dinov2":
@@ -18,21 +20,27 @@ def apply_lora(backbone, kind):
         targets = ["query", "key", "value", "dense", *ffn]
     else:
         targets = [
-            name for name, module in backbone.named_modules()
+            name
+            for name, module in backbone.named_modules()
             if name.startswith("blocks.") and isinstance(module, nn.Linear)
         ]
-    config = LoraConfig(
-        r=16, lora_alpha=32, lora_dropout=0.05, target_modules=targets, bias="none", use_rslora=True,
-    )
+    config = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, target_modules=targets, bias="none", use_rslora=True)
     return get_peft_model(backbone, config)
 
 
 class ViTEncoder(RGBEncoder):
+    """Read out a class token or average patch tokens after removing prefix tokens."""
+
     def __init__(
-        self, kind: Literal["dinov2", "dinov3"], *, architecture: dict,
+        self,
+        kind: Literal["dinov2", "dinov3"],
+        *,
+        architecture: dict[str, Any],
         tune_mode: Literal["freeze", "full", "lora"],
-        readout: Literal["avg", "cls"], out_dim: int | None, **preprocess,
-    ):
+        readout: Literal["avg", "cls"],
+        out_dim: int | None,
+        **preprocess: Any,
+    ) -> None:
         super().__init__(**preprocess)
         if readout not in ("avg", "cls"):
             raise ValueError(f"Unsupported ViT readout: {readout}")
@@ -67,7 +75,7 @@ class ViTEncoder(RGBEncoder):
         else:
             self.set_tune_mode(tune_mode)
 
-    def load_pretrained(self, source):
+    def load_pretrained(self, source: str) -> None:
         backbone = self.backbone.get_base_model() if self.tune_mode == "lora" else self.backbone
         path = cached_file(expanduser(source), SAFE_WEIGHTS_NAME)
         with safe_open(path, framework="pt") as weights:
@@ -84,5 +92,5 @@ class ViTEncoder(RGBEncoder):
             tokens = self.backbone.forward_features(rgb)
         else:
             tokens = self.backbone(pixel_values=rgb, return_dict=True).last_hidden_state
-        pooled = tokens[:, 0] if self.readout == "cls" else tokens[:, self.num_prefix_tokens:].mean(dim=1)
+        pooled = tokens[:, 0] if self.readout == "cls" else tokens[:, self.num_prefix_tokens :].mean(dim=1)
         return self.proj(pooled)

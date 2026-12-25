@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import zarr
+from numpy.typing import NDArray
 from tqdm import trange
 
 from dexmani_policy.datasets.episodes import CORDVIP_FIELDS, EpisodeStore
@@ -17,7 +18,7 @@ from dexmani_policy.datasets.episodes import CORDVIP_FIELDS, EpisodeStore
 CHUNK_ROWS = 16
 
 
-def estimate_normals(points: np.ndarray) -> np.ndarray:
+def estimate_normals(points: NDArray[np.float32]) -> NDArray[np.float64]:
     import open3d as o3d
 
     cloud = o3d.geometry.PointCloud()
@@ -39,8 +40,11 @@ def compute_contact_scores(points: torch.Tensor, normals: torch.Tensor, hand: to
 
 
 def compute_contact_maps(
-    object_points: np.ndarray, object_normals: np.ndarray, hand_points: np.ndarray, device: str | torch.device,
-) -> np.ndarray:
+    object_points: NDArray[np.float32],
+    object_normals: NDArray[np.float64],
+    hand_points: NDArray[np.float32],
+    device: str | torch.device,
+) -> NDArray[np.float32]:
     """Compute [frames, object points] labels in the original point order."""
     objects, normals, hand = (
         torch.as_tensor(values, dtype=torch.float64, device=device).transpose(1, 2).contiguous()
@@ -57,7 +61,9 @@ def compute_contact_maps(
     return contacts.cpu().numpy()
 
 
-def generate_contact_labels(zarr_path, output=None, num_workers=1, *, device="cpu"):
+def generate_contact_labels(
+    zarr_path: str | Path, output: str | Path | None = None, num_workers: int = 1, *, device: str | torch.device = "cpu"
+) -> None:
     source = Path(zarr_path).expanduser().absolute()
     output = source.parent / "cordvip" / source.name if output is None else Path(output).expanduser()
     if output.exists():
@@ -77,9 +83,15 @@ def generate_contact_labels(zarr_path, output=None, num_workers=1, *, device="cp
             for key, shape in shapes.items()
         }
         # Open3D's OpenMP runtime cannot safely be inherited by forked workers.
-        pool = None if num_workers == 1 else ProcessPoolExecutor(
-            max_workers=num_workers, mp_context=get_context("spawn"),
-            initializer=torch.set_num_threads, initargs=(1,),
+        pool = (
+            None
+            if num_workers == 1
+            else ProcessPoolExecutor(
+                max_workers=num_workers,
+                mp_context=get_context("spawn"),
+                initializer=torch.set_num_threads,
+                initargs=(1,),
+            )
         )
         with pool or nullcontext():
             map_normals = pool.map if pool else map
@@ -88,16 +100,14 @@ def generate_contact_labels(zarr_path, output=None, num_workers=1, *, device="cp
                 batch = {key: buffer.read_chunk(key, start, stop) for key in CORDVIP_FIELDS}
                 objects = batch["object_pointcloud"]
                 normals = np.stack(list(map_normals(estimate_normals, objects)))
-                batch["contact_map"] = compute_contact_maps(
-                    objects, normals, batch["hand_pointcloud"], device,
-                )
+                batch["contact_map"] = compute_contact_maps(objects, normals, batch["hand_pointcloud"], device)
                 for key, values in batch.items():
                     outputs[key][start:stop] = values
         temporary.rename(output)
     print(f"Saved {output}")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, argument_default=argparse.SUPPRESS)
     parser.add_argument("--zarr-path", required=True)
     parser.add_argument("--output", help="Defaults to cordvip/<input name> alongside the input Zarr")

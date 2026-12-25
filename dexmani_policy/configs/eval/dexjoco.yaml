@@ -7,7 +7,7 @@ normalization:
   proprio: limits
 
 dataset:
-  point_cloud_key: point_cloud
+  point_cloud_key: point_cloud  # 可选 point_cloud_dense，使用 4096 点的稠密点云。
   augmentation_cfg:
     state: null
 

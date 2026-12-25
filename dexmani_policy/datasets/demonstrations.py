@@ -1,29 +1,38 @@
 """Policy observations and aligned action chunks from demonstration windows."""
 
+from collections.abc import Iterable, Sequence
+from typing import Any
+
 import numpy as np
 import torch
 
-from dexmani_policy.common.observations import observation_tensors
+from dexmani_policy.common.observations import CordViPBatch, PolicyBatch, observation_tensors
 from dexmani_policy.datasets.augmentation import augment_windows, build_augmentations, build_rgb_augmentation
 from dexmani_policy.datasets.episodes import CORDVIP_FIELDS, EpisodeStore
-from dexmani_policy.datasets.windows import EpisodeWindowDataset
+from dexmani_policy.datasets.windows import EpisodeWindowDataset, WindowIndex
 
 
 class DemonstrationDataset(EpisodeWindowDataset):
-    def __init__(self, cfg, *, mask_action_padding):
+    """Assemble policy windows or action-only windows for temporal VAE training."""
+
+    action_key: str
+
+    def __init__(self, cfg: dict[str, Any], *, mask_action_padding: bool) -> None:
         data = cfg["dataset"]
         encoder = cfg["policy"].get("encoder", {})
-        action_key = cfg["action_key"]
+        self.action_key = cfg["action_key"]
         self.sensor_modalities = data["sensor_modalities"]
         self.rgb_config = encoder.get("rgb")
         store = EpisodeStore(
-            cfg["zarr_path"], keys=(*self.sensor_modalities, action_key), pc_dim=encoder.get("pc_dim"),
+            cfg["zarr_path"],
+            keys=(*self.sensor_modalities, self.action_key),
+            pc_dim=encoder.get("pc_dim"),
             point_cloud_key=data.get("point_cloud_key"),
         )
-        action_space = "eef_rotvec" if action_key == "action_rotvec" else "joint"
+        action_space = "eef_rotvec" if self.action_key == "action_rotvec" else "joint"
         if store.attrs["action_space"] != action_space:
-            raise ValueError(f"Dataset action_space must be {action_space} for {action_key}")
-        # DexManiSim omits this attribute. DexJoCo records it explicitly.
+            raise ValueError(f"Dataset action_space must be {action_space} for {self.action_key}")
+        # Only joint demonstrations may omit the timestamp convention.
         timing = store.attrs.get("observation_timing", "before_action" if action_space == "joint" else None)
         if timing != "before_action":
             raise ValueError(f"Expected observation_timing='before_action', got {timing!r}")
@@ -33,7 +42,14 @@ class DemonstrationDataset(EpisodeWindowDataset):
         self.rgb_color_aug = build_rgb_augmentation(**color) if color else None
         self.augmentations = build_augmentations(store.frame_shapes, **(data.get("augmentation_cfg") or {}))
 
-    def check_sources(self, task_name, fit_ids, *, selection_ids=(), episodes=()):
+    def check_sources(
+        self,
+        task_name: str,
+        fit_ids: Iterable[str | int],
+        *,
+        selection_ids: Iterable[str | int] = (),
+        episodes: Iterable[Sequence[Any]] = (),
+    ) -> None:
         """Simulator seeds identify scenes. Real demonstrations can contain disjoint Raw segments."""
         store = self.episode_store
         store.validate_task(task_name)
@@ -45,27 +61,27 @@ class DemonstrationDataset(EpisodeWindowDataset):
             if spans != sorted(store.episode_ranges(self.episode_mask)):
                 raise ValueError("Pretraining and policy must use the same Raw rows")
 
-    def __getitem__(self, index):
+    def __getitem__(self, index: WindowIndex) -> PolicyBatch:
         indices, epoch_key = index
         batch, _, valid = self.read_windows(indices)
         actions = torch.from_numpy(batch.pop(self.action_key))
-        seeds = None
-        if self.augmentations or self.rgb_color_aug is not None:
-            # Tie augmentation to the window, independent of batching and worker assignment.
-            seeds = (indices.astype(np.uint64) ^ epoch_key).tolist()
-            if self.augmentations:
-                augment_windows(batch, self.augmentations, seeds)
+        # Tie augmentation to the window, independent of batching and worker assignment.
+        seeds = (indices.astype(np.uint64) ^ epoch_key).tolist() if self.augmentations or self.rgb_color_aug else ()
+        if self.augmentations:
+            augment_windows(batch, self.augmentations, seeds)
         obs = observation_tensors(batch, self.rgb_config, color_aug=self.rgb_color_aug, seeds=seeds)
-        result = {"obs": obs, "action": actions}
+        result: PolicyBatch = {"obs": obs, "action": actions}
         if valid is not None:
             result["action_valid"] = torch.from_numpy(valid)
         return result
 
 
 class CordViPPretrainDataset(EpisodeWindowDataset):
+    """Read past joint states with optional object contact labels."""
+
     sensor_modalities = CORDVIP_FIELDS
 
-    def __init__(self, cfg):
+    def __init__(self, cfg: dict[str, Any]) -> None:
         contact = cfg["model"]["contact_loss_weight"] > 0
         keys = self.sensor_modalities + (("contact_map",) if contact else ())
         store = EpisodeStore(cfg["zarr_path"], keys=keys, pc_dim=3)
@@ -75,11 +91,11 @@ class CordViPPretrainDataset(EpisodeWindowDataset):
                 raise ValueError("Contact supervision needs one floating-point score per object point")
         super().__init__(store, cfg)
 
-    def __getitem__(self, index):
+    def __getitem__(self, index: WindowIndex) -> CordViPBatch:
         indices, _ = index
         batch, local, _ = self.read_windows(indices)
         obs = {key: torch.from_numpy(batch[key]) for key in self.sensor_modalities}
-        result = {"obs": obs, "joint_history_mask": torch.from_numpy(local < local[:, -1:])}
+        result: CordViPBatch = {"obs": obs, "joint_history_mask": torch.from_numpy(local < local[:, -1:])}
         if "contact_map" in batch:
             result["contact_map"] = torch.from_numpy(batch["contact_map"])
         return result

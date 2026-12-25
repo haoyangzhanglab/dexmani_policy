@@ -1,9 +1,8 @@
 """CordViP hand-object and arm-hand features with optional pretraining heads."""
 
-# CordViP: xuanxuanzzzii/cordvip@ad6d441abe7b0480cf79b0311db266965c1313b6.
-
 from copy import deepcopy
 from math import inf
+from typing import Any
 
 import torch
 from torch import nn
@@ -11,6 +10,7 @@ from torch.nn import functional as F
 
 from dexmani_policy.common.actions import arm_hand_dims
 from dexmani_policy.common.normalizer import LinearNormalizer
+from dexmani_policy.common.observations import CordViPBatch
 from dexmani_policy.models.layers import build_mlp
 from dexmani_policy.models.obs.pointcloud.pointnet import GlobalPointNetEncoder
 
@@ -18,7 +18,9 @@ ARM_DIM, HAND_DIM = arm_hand_dims(19)
 
 
 class CrossAttentionTransformer(nn.Module):
-    def __init__(self, emb_dim):
+    """Encode context tokens before updating queries with self- and cross-attention."""
+
+    def __init__(self, emb_dim: int) -> None:
         super().__init__()
         self.encoder_attention = CordViPAttention(4, emb_dim)
         self.encoder_ffn = build_mlp([emb_dim, 1024, emb_dim], activation=nn.ReLU, normalize=False)
@@ -45,27 +47,28 @@ class CrossAttentionTransformer(nn.Module):
 
 
 class SampleLayerNorm(nn.LayerNorm):
-    def __init__(self, features):
+    """Normalize with the sample standard deviation used by CordViP."""
+
+    def __init__(self, features: int) -> None:
         super().__init__(features, eps=1e-6)
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         # Sample std and eps outside the square root are part of the original model.
         std, mean = torch.std_mean(x, dim=-1, correction=1, keepdim=True)
         return self.weight * (x - mean) / (std + self.eps) + self.bias
 
 
 class CordViPAttention(nn.Module):
-    def __init__(self, heads, features):
+    def __init__(self, heads: int, features: int) -> None:
         super().__init__()
         self.heads = heads
         linear = nn.Linear(features, features)
         self.linears = nn.ModuleList([linear, *(deepcopy(linear) for _ in range(3))])
 
-    def forward(self, query, context):
+    def forward(self, query: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
         to_q, to_k, to_v, out = self.linears
         q, k, v = (
-            x.unflatten(-1, (self.heads, -1)).transpose(1, 2)
-            for x in (to_q(query), to_k(context), to_v(context))
+            x.unflatten(-1, (self.heads, -1)).transpose(1, 2) for x in (to_q(query), to_k(context), to_v(context))
         )
         update = F.scaled_dot_product_attention(q, k, v)
         return out(update.transpose(1, 2).flatten(2))
@@ -74,7 +77,7 @@ class CordViPAttention(nn.Module):
 class CordViPEncoder(nn.Module):
     """Encode robot-object interaction and arm-hand coordination across the history."""
 
-    def __init__(self, n_obs_steps: int, pc_dim: int):
+    def __init__(self, n_obs_steps: int, pc_dim: int) -> None:
         super().__init__()
         self.n_obs_steps = n_obs_steps
         self.encoder_robot = GlobalPointNetEncoder(pc_dim, 1024)
@@ -87,19 +90,23 @@ class CordViPEncoder(nn.Module):
         self.attn_arm = CrossAttentionTransformer(emb_dim=64)
 
         self.output_dims = (
-            self.encoder_robot.out_dim, self.encoder_object.out_dim,
-            self.hand_projection.out_features, self.arm_projection.out_features,
+            self.encoder_robot.out_dim,
+            self.encoder_object.out_dim,
+            self.hand_projection.out_features,
+            self.arm_projection.out_features,
         )
         self.out_dim = n_obs_steps * sum(self.output_dims)
 
-    def encode_points(self, observations):
+    def encode_points(self, observations: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
         robot_pc = self.encoder_robot(observations["hand_pointcloud"])
         object_pc = self.encoder_object(observations["object_pointcloud"])
         robot_embedding = robot_pc + self.transformer_robot(robot_pc, object_pc)
         object_embedding = object_pc + self.transformer_object(object_pc, robot_pc)
         return robot_embedding, object_embedding
 
-    def encode_joints(self, joint_state, *, joint_history_mask=None):
+    def encode_joints(
+        self, joint_state: torch.Tensor, *, joint_history_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         arm, hand = joint_state.split((ARM_DIM, HAND_DIM), dim=-1)
         joint_hand = self.hand_projection(hand)
         joint_arm = self.arm_projection(arm)
@@ -113,14 +120,16 @@ class CordViPEncoder(nn.Module):
         arm_embedding = joint_arm + self.attn_arm(joint_arm, hand_context)
         return hand_embedding, arm_embedding
 
-    def forward(self, observations):
+    def forward(self, observations: dict[str, torch.Tensor]) -> torch.Tensor:
         obs = {key: value.unflatten(0, (-1, self.n_obs_steps)) for key, value in observations.items()}
         obs_features = (*self.encode_points(obs), *self.encode_joints(obs["joint_state"]))
         return torch.cat(obs_features, dim=-1).flatten(1)
 
 
 class PointContactHead(nn.Module):
-    def __init__(self, context_dim: int):
+    """Predict one contact score per object point conditioned on the hand and object."""
+
+    def __init__(self, context_dim: int) -> None:
         super().__init__()
         self.point_projection = nn.Linear(3, 128)
         self.context_projection = nn.Linear(context_dim, 128)
@@ -132,9 +141,18 @@ class PointContactHead(nn.Module):
 
 
 class CordViPPretrainModel(nn.Module):
+    """Learn interaction features from contact labels and cross-limb joint prediction."""
+
     def __init__(
-        self, shape_meta, normalization, *, n_obs_steps, contact_loss_weight, arm_loss_weight, hand_loss_weight,
-    ):
+        self,
+        shape_meta: dict[str, Any],
+        normalization: dict[str, str],
+        *,
+        n_obs_steps: int,
+        contact_loss_weight: float,
+        arm_loss_weight: float,
+        hand_loss_weight: float,
+    ) -> None:
         super().__init__()
         weights = (contact_loss_weight, arm_loss_weight, hand_loss_weight)
         if not all(0 <= weight < inf for weight in weights) or not any(weights):
@@ -146,7 +164,7 @@ class CordViPPretrainModel(nn.Module):
         visual_dim = robot_dim + object_dim
 
         # The arm and hand heads observe the opposite limb.
-        def joint_head(context_dim, output_dim):
+        def joint_head(context_dim: int, output_dim: int) -> nn.Sequential:
             width = n_obs_steps * (visual_dim + context_dim)
             return build_mlp([width, 512, 256, 64, output_dim], activation=nn.ReLU, normalize=False)
 
@@ -160,7 +178,7 @@ class CordViPPretrainModel(nn.Module):
         self.arm_loss_weight = arm_loss_weight
         self.hand_loss_weight = hand_loss_weight
 
-    def forward(self, batch):
+    def forward(self, batch: CordViPBatch) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         obs = self.normalizer.normalize(batch["obs"])
         robot_pc, object_pc = self.encoder.encode_points(obs)
         loss = robot_pc.new_zeros(())
@@ -170,7 +188,7 @@ class CordViPPretrainModel(nn.Module):
             hand, arm = self.encoder.encode_joints(joints, joint_history_mask=batch["joint_history_mask"])
             arm_target, hand_target = joints[:, -1].split((ARM_DIM, HAND_DIM), dim=-1)
 
-            def joint_context(other_limb):
+            def joint_context(other_limb: torch.Tensor) -> torch.Tensor:
                 return torch.cat((robot_pc.flatten(1), object_pc.flatten(1), other_limb.flatten(1)), dim=1)
 
             if self.arm_loss_weight:

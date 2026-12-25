@@ -1,5 +1,7 @@
 """ManiFlow consistency training and target times for Euler sampling."""
 
+from __future__ import annotations
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -11,10 +13,16 @@ class ConsistencyFlow(FlowDecoder):
     """Train a two-time velocity field with flow matching and an EMA consistency target."""
 
     def __init__(
-        self, model: nn.Module, num_inference_steps: int, denoise_timesteps: int,
-        flow_batch_ratio: float, t_sample_mode_for_flow: str,
-        t_sample_mode_for_consistency: str, dt_sample_mode_for_consistency: str,
-        target_t_sample_mode: str, action_repeat: int,
+        self,
+        model: nn.Module,
+        num_inference_steps: int,
+        denoise_timesteps: int,
+        flow_batch_ratio: float,
+        t_sample_mode_for_flow: str,
+        t_sample_mode_for_consistency: str,
+        dt_sample_mode_for_consistency: str,
+        target_t_sample_mode: str,
+        action_repeat: int,
     ) -> None:
         super().__init__(model, num_inference_steps, action_repeat)
         if not 0 < flow_batch_ratio < 1:
@@ -27,24 +35,29 @@ class ConsistencyFlow(FlowDecoder):
         self.t_sample_mode_for_flow = t_sample_mode_for_flow
         self.t_sample_mode_for_consistency = t_sample_mode_for_consistency
         self.dt_sample_mode_for_consistency = dt_sample_mode_for_consistency
-        self.relative_target = target_t_sample_mode == "relative"
+        self.target_t_sample_mode = target_t_sample_mode
 
-    def prepare_sampling(self, cond, timesteps, dt):
-        target_t = torch.full_like(timesteps, dt) if self.relative_target else timesteps + dt
-        return self.model.prepare_sampling(cond, timesteps, target_t=target_t)
-
-    def sample_flow_targets(self, actions: torch.Tensor):
+    def sample_flow_targets(
+        self, actions: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         t = sample_timesteps(actions, self.t_sample_mode_for_flow, num_steps=self.denoise_timesteps)
-        target_t = torch.zeros_like(t) if self.relative_target else t
+        target_t = torch.zeros_like(t) if self.target_t_sample_mode == "relative" else t
         x_t, velocity = flow_matching_pair(actions, torch.randn_like(actions), t)
         return x_t, t, target_t, velocity
 
-    def sample_consistency_targets(self, actions, cond, ema_model):
+    def sample_consistency_targets(
+        self, actions: torch.Tensor, cond: torch.Tensor, ema_model: nn.Module
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Match the endpoint predicted by the EMA teacher at a later flow time.
+
+        Both samples use the same noise and demonstration. Return the student
+        input, current time, target time embedding input and target velocity.
+        """
         t = sample_timesteps(actions, self.t_sample_mode_for_consistency, num_steps=self.denoise_timesteps)
         dt = sample_timesteps(actions, self.dt_sample_mode_for_consistency, num_steps=self.denoise_timesteps)
         t_next = torch.clamp(t + dt, max=1.0)
 
-        if self.relative_target:
+        if self.target_t_sample_mode == "relative":
             target_t = teacher_target_t = dt
         else:
             # ManiFlow clips the interpolation time only. The teacher looks one more dt ahead.
@@ -62,8 +75,7 @@ class ConsistencyFlow(FlowDecoder):
         return x_t, t, target_t, v_target
 
     def forward(
-        self, cond: torch.Tensor, actions: torch.Tensor, *,
-        ema_decoder: "ConsistencyFlow",
+        self, cond: torch.Tensor, actions: torch.Tensor, *, ema_decoder: ConsistencyFlow
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         batch_size = actions.shape[0]
         if batch_size < 2:
@@ -76,7 +88,7 @@ class ConsistencyFlow(FlowDecoder):
 
         x_flow, t_flow, target_t_flow, v_flow = self.sample_flow_targets(actions[:split])
         x_cons, t_cons, target_t_cons, v_cons = self.sample_consistency_targets(
-            actions[split:], cond[n_flow:], ema_decoder.model,
+            actions[split:], cond[n_flow:], ema_decoder.model
         )
         v_pred = self.model(
             x=torch.cat((x_flow, x_cons)),

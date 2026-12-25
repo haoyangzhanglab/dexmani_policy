@@ -1,7 +1,11 @@
 """AdamW parameter groups, cosine decay and the EMA teacher."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
 from copy import deepcopy
 from itertools import chain
+from typing import TYPE_CHECKING, Any
 
 import torch
 from torch import nn
@@ -10,8 +14,11 @@ from torch.nn.modules.conv import _ConvNd
 
 from dexmani_policy.common.validation import nonnegative_float
 
+if TYPE_CHECKING:
+    from dexmani_policy.policies.base import BasePolicy
 
-def adamw_groups(module, lr, weight_decay, *, decay_all):
+
+def adamw_groups(module: nn.Module, lr: float, weight_decay: float, *, decay_all: bool) -> list[dict[str, Any]]:
     """Keep registration order for full decay and name order for split AdamW groups."""
     parameters = ((name, p) for name, p in module.named_parameters() if p.requires_grad)
     if decay_all:
@@ -31,15 +38,24 @@ def adamw_groups(module, lr, weight_decay, *, decay_all):
     ]
 
 
-def build_optimizer(model, *, lr, weight_decay, betas, obs_lr=None, obs_weight_decay=None) -> torch.optim.AdamW:
+def build_optimizer(
+    model: BasePolicy,
+    *,
+    lr: float,
+    weight_decay: float,
+    betas: Sequence[float],
+    obs_lr: float | None = None,
+    obs_weight_decay: float | None = None,
+) -> torch.optim.AdamW:
     """Check trainable parameter coverage and retain parameter names for resume."""
     groups = adamw_groups(model.action_decoder, lr, weight_decay, decay_all=model.decay_all_decoder_params)
     if obs_lr is not None:
         if nonnegative_float(obs_lr, "optimizer.obs_lr") == 0:
             model.obs_encoder.requires_grad_(False).eval()
         else:
+            assert obs_weight_decay is not None
             groups += adamw_groups(
-                model.obs_encoder, obs_lr, obs_weight_decay, decay_all=model.decay_all_encoder_params,
+                model.obs_encoder, obs_lr, obs_weight_decay, decay_all=model.decay_all_encoder_params
             )
     groups = [group for group in groups if group["params"]]
     names = {param: name for name, param in model.named_parameters() if param.requires_grad}
@@ -47,10 +63,13 @@ def build_optimizer(model, *, lr, weight_decay, betas, obs_lr=None, obs_weight_d
         group["param_names"] = [names.pop(p) for p in group["params"]]
     if names:
         raise ValueError(f"Trainable parameters missing from optimizer: {list(names.values())}")
-    return torch.optim.AdamW(groups, lr=lr, betas=tuple(betas), fused=next(model.parameters()).is_cuda)
+    beta1, beta2 = betas
+    return torch.optim.AdamW(groups, lr=lr, betas=(beta1, beta2), fused=next(model.parameters()).is_cuda)
 
 
-def build_lr_scheduler(optimizer, training, total_steps, global_step=0):
+def build_lr_scheduler(
+    optimizer: torch.optim.Optimizer, training: dict[str, Any], total_steps: int, global_step: int = 0
+) -> torch.optim.lr_scheduler.LRScheduler:
     from transformers.optimization import get_cosine_with_min_lr_schedule_with_warmup
 
     warmup, floor = training["lr_warmup_steps"], training["lr_min_ratio"]
@@ -60,14 +79,14 @@ def build_lr_scheduler(optimizer, training, total_steps, global_step=0):
         raise ValueError("training.lr_min_ratio must be in [0, 1]")
     # LambdaLR advances once at construction. AdamW restores each group's initial_lr.
     return get_cosine_with_min_lr_schedule_with_warmup(
-        optimizer, warmup, total_steps, last_epoch=global_step - 1, min_lr_rate=floor,
+        optimizer, warmup, total_steps, last_epoch=global_step - 1, min_lr_rate=floor
     )
 
 
 class EMA:
     """Exponential moving average with power-law warmup and direct BatchNorm sync."""
 
-    def __init__(self, model: torch.nn.Module, cfg) -> None:
+    def __init__(self, model: torch.nn.Module, cfg: dict[str, Any]) -> None:
         self.cfg = cfg
         # A frozen backbone is identical in both models. Share its weights, keep buffers independent.
         frozen = {id(p): p for p in model.parameters() if not p.requires_grad}
@@ -104,7 +123,14 @@ class EMA:
             torch._foreach_copy_(self.ema_batch_norm_state, self.batch_norm_state)
 
 
-def optimizer_step(optimizer, scheduler, loss, max_grad_norm, *, ema=None):
+def optimizer_step(
+    optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
+    loss: torch.Tensor,
+    max_grad_norm: float,
+    *,
+    ema: EMA | None = None,
+) -> float:
     """Apply one update and return the learning rate used before the scheduler advances."""
     loss.backward()
     groups = optimizer.param_groups

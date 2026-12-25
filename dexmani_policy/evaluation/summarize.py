@@ -5,21 +5,23 @@ import csv
 import json
 import re
 import sys
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from statistics import mean, stdev
+from typing import Any
 
 
-def variant_value(config, path):
-    value = config
+def variant_value(config: dict[str, Any], path: Sequence[str]) -> str:
+    value: Any = config
     for part in path:
         value = value[int(part) if isinstance(value, list) else part]
     return str(value)
 
 
-def summarize(root, *, by, evaluation):
+def summarize(root: Path, *, by: Sequence[str], evaluation: str) -> Iterator[tuple[str | float | int, ...]]:
     # Resolve list indices such as policy.backbone.down_dims[0] once for the table.
     paths = [re.sub(r"\[(-?\d+)\]", r".\1", key).split(".") for key in by]
-    groups: dict[tuple[str, ...], tuple[dict, dict[int, dict]]] = {}
+    groups: dict[tuple[str, ...], tuple[dict[str, Any], dict[int, dict[str, Any]]]] = {}
     plans: dict[tuple[str, str], list[tuple[int, list[int]]]] = {}
     for path in sorted(root.rglob(f"eval/{evaluation}/result_details.json")):
         result = json.loads(path.read_text())
@@ -59,19 +61,32 @@ def summarize(root, *, by, evaluation):
         yield (*group, seeds, demos, count, round(mean(rates), 2), std, round(mean(steps), 2) if steps else "")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument(
-        "--by", nargs="+", default=[],
+        "--by",
+        nargs="+",
+        default=[],
         help="Group by training or evaluation keys, e.g. policy.encoder.encoder_type protocol.action_steps",
     )
     parser.add_argument("--eval", default="*", help="Name of one evaluation directory per run")
     args = parser.parse_args()
     rows = list(summarize(args.root, by=args.by, evaluation=args.eval))
     writer = csv.writer(sys.stdout)
-    writer.writerow(["task", "policy", *args.by, "train_seeds", "train_demos", "eval_episodes",
-                     "success_pct", "train_std_pp", "avg_steps"])
+    writer.writerow(
+        [
+            "task",
+            "policy",
+            *args.by,
+            "train_seeds",
+            "train_demos",
+            "eval_episodes",
+            "success_pct",
+            "train_std_pp",
+            "avg_steps",
+        ]
+    )
     writer.writerows(rows)
 
 

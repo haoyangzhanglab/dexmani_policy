@@ -1,5 +1,8 @@
 """DiT-X over action tokens with cross-attention to the observation history."""
 
+from collections.abc import Iterable, Iterator
+from typing import Any
+
 import torch
 from timm.layers import GELUTanh, Mlp, RmsNorm
 from torch import nn
@@ -8,13 +11,13 @@ from torch.nn import functional as F
 from dexmani_policy.models.embeddings import FlowTimePosEmb, TimestepEncoder, add_frame_pos_emb
 from dexmani_policy.models.layers import WEIGHT_INIT_STD, initialize_linear, modulate
 
-from .transformer import ActionTransformer, CrossAttention
+from .transformer import ActionTransformer, CrossAttention, KeyValue
 
 
 class AdaLNModulation(nn.Module):
     """Compute shift, scale and gate for all three branches of every DiT-X block."""
 
-    def __init__(self, hidden_dim: int, n_layers: int):
+    def __init__(self, hidden_dim: int, n_layers: int) -> None:
         super().__init__()
         self.projection = nn.Linear(hidden_dim, n_layers * 9 * hidden_dim)
         self.layer_shape = (n_layers, 9, hidden_dim)
@@ -24,7 +27,11 @@ class AdaLNModulation(nn.Module):
 
 
 class DiTXBlock(nn.Module):
-    def __init__(self, hidden_size, n_head, mlp_ratio, p_drop_attn, qkv_bias, qk_norm):
+    """Modulate the self-attention, cross-attention and MLP residuals with flow time."""
+
+    def __init__(
+        self, hidden_size: int, n_head: int, mlp_ratio: float, p_drop_attn: float, qkv_bias: bool, qk_norm: bool
+    ) -> None:
         super().__init__()
         # ManiFlow self-attention keeps biased QKV. QK options apply only to cross-attention.
         self.self_attn = nn.MultiheadAttention(hidden_size, n_head, batch_first=True, dropout=p_drop_attn)
@@ -35,12 +42,10 @@ class DiTXBlock(nn.Module):
         self.norm2 = nn.LayerNorm(hidden_size, elementwise_affine=False, eps=1e-6)
         self.norm3 = nn.LayerNorm(hidden_size, elementwise_affine=False, eps=1e-6)
 
-    def forward(self, x, modulation, context_kv):
-        (
-            shift_msa, scale_msa, gate_msa,
-            shift_cross, scale_cross, gate_cross,
-            shift_mlp, scale_mlp, gate_mlp,
-        ) = modulation.unsqueeze(1).unbind(dim=2)
+    def forward(self, x: torch.Tensor, modulation: torch.Tensor, context_kv: KeyValue) -> torch.Tensor:
+        (shift_msa, scale_msa, gate_msa, shift_cross, scale_cross, gate_cross, shift_mlp, scale_mlp, gate_mlp) = (
+            modulation.unsqueeze(1).unbind(dim=2)
+        )
 
         query = modulate(self.norm1(x), shift_msa, scale_msa)
         x = x + gate_msa * self.self_attn(query, query, query, need_weights=False)[0]
@@ -52,7 +57,7 @@ class DiTXBlock(nn.Module):
 class DiTXFinalLayer(nn.Sequential):
     """Project each token to the corresponding action dimensions."""
 
-    def __init__(self, hidden_size, output_dim):
+    def __init__(self, hidden_size: int, output_dim: int) -> None:
         super().__init__()
         self.norm_final = RmsNorm(hidden_size, eps=1e-6)
         self.ffn_final = Mlp(hidden_size, out_features=output_dim, act_layer=GELUTanh)
@@ -78,7 +83,7 @@ class ArmHandTokens(nn.Module):
     def embed_actions(self, x: torch.Tensor) -> torch.Tensor:
         arm, hand = x.split((self.arm_embedder.in_features, self.hand_embedder.in_features), dim=-1)
         arm, hand = self.arm_embedder(arm), self.hand_embedder(hand)
-        position = self.time_pos_embed[:, :x.shape[1]].to(arm.dtype)
+        position = self.time_pos_embed[:, : x.shape[1]].to(arm.dtype)
         return torch.cat((arm + position, hand + position), dim=1)
 
     def decode_tokens(self, tokens: torch.Tensor) -> torch.Tensor:
@@ -89,7 +94,16 @@ class ArmHandTokens(nn.Module):
 class DiTXBackbone(ActionTransformer):
     """Encode actions and observation history for single-time and two-time DiT-X."""
 
-    def __init__(self, horizon, action_dim, hidden_dim, n_obs_steps, obs_token_dim, *, arm_dim=None):
+    def __init__(
+        self,
+        horizon: int,
+        action_dim: int,
+        hidden_dim: int,
+        n_obs_steps: int,
+        obs_token_dim: int,
+        *,
+        arm_dim: int | None = None,
+    ) -> None:
         super().__init__()
         self.action_shape = (horizon, action_dim)
         if arm_dim is None:
@@ -101,13 +115,13 @@ class DiTXBackbone(ActionTransformer):
         self.context_embedder = nn.Linear(obs_token_dim, hidden_dim)
         self.context_frame_pos_embed = nn.Parameter(torch.zeros(1, n_obs_steps, hidden_dim))
 
-    def build_blocks(self, hidden_dim, n_layers, **block_config):
+    def build_blocks(self, hidden_dim: int, n_layers: int, **block_config: Any) -> None:
         self.adaln_modulation = AdaLNModulation(hidden_dim, n_layers)
         self.ditx_blocks = nn.ModuleList(DiTXBlock(hidden_dim, **block_config) for _ in range(n_layers))
         if self.action_io is None:
             self.final_layer = DiTXFinalLayer(hidden_dim, self.action_shape[1])
 
-    def initialize_projections(self, *time_embedders):
+    def initialize_projections(self, *time_embedders: TimestepEncoder) -> None:
         nn.init.zeros_(self.adaln_modulation.projection.weight)
         if self.action_io is None:
             nn.init.normal_(self.input_embedder.weight, std=WEIGHT_INIT_STD)
@@ -118,17 +132,19 @@ class DiTXBackbone(ActionTransformer):
             nn.init.normal_(embedder.fc1.weight, std=WEIGHT_INIT_STD)
             nn.init.normal_(embedder.fc2.weight, std=WEIGHT_INIT_STD)
 
-    def iter_context_kv(self, context):
+    def iter_context_kv(self, context: torch.Tensor) -> Iterator[KeyValue]:
         """Project one layer at a time during training. The ODE solver reuses all layers."""
         obs_tokens = self.context_embedder(context)
         obs_tokens = add_frame_pos_emb(obs_tokens, self.context_frame_pos_embed)
         for block in self.ditx_blocks:
             yield block.cross_attn.prepare_kv(obs_tokens)
 
-    def forward_conditioned(self, x, modulations, context_kv):
+    def forward_conditioned(
+        self, x: torch.Tensor, modulations: torch.Tensor, context_kv: Iterable[KeyValue]
+    ) -> torch.Tensor:
         if self.action_io is None:
             x = self.input_embedder(x)
-            x = x + self.input_pos_embed[:, :x.shape[1]].to(x.dtype)
+            x = x + self.input_pos_embed[:, : x.shape[1]].to(x.dtype)
         else:
             x = self.action_io.embed_actions(x)
         for block, modulation, kv in zip(self.ditx_blocks, modulations.unbind(1), context_kv):
@@ -137,15 +153,20 @@ class DiTXBackbone(ActionTransformer):
 
 
 class DiTX(DiTXBackbone):
+    """Predict a velocity at one flow time with joint or factorized arm and hand tokens."""
+
     def __init__(
-        self, horizon: int, action_dim: int, n_obs_steps: int, obs_token_dim: int,
-        hidden_dim: int, timestep_embed_dim: int, factorized: bool = False, arm_dim: int | None = None, **block_config,
+        self,
+        horizon: int,
+        action_dim: int,
+        n_obs_steps: int,
+        obs_token_dim: int,
+        hidden_dim: int,
+        timestep_embed_dim: int,
+        arm_dim: int | None = None,
+        **block_config: Any,
     ) -> None:
-        if factorized and arm_dim is None:
-            raise ValueError("Factorized action tokens require an arm/hand split")
-        super().__init__(
-            horizon, action_dim, hidden_dim, n_obs_steps, obs_token_dim, arm_dim=arm_dim if factorized else None,
-        )
+        super().__init__(horizon, action_dim, hidden_dim, n_obs_steps, obs_token_dim, arm_dim=arm_dim)
         self.timestep_embedder = TimestepEncoder(timestep_embed_dim, hidden_dim, embedding=FlowTimePosEmb)
         self.build_blocks(hidden_dim, **block_config)
 
@@ -158,7 +179,7 @@ class DiTX(DiTXBackbone):
             nn.init.zeros_(block.self_attn.in_proj_bias)
         self.initialize_projections(self.timestep_embedder)
 
-    def compute_time_modulation(self, timestep):
+    def compute_time_modulation(self, timestep: torch.Tensor) -> torch.Tensor:
         return self.adaln_modulation(self.timestep_embedder(timestep))
 
 
@@ -166,8 +187,15 @@ class ConsistencyDiTX(DiTXBackbone):
     """Fuse the current and target time embeddings before modulating the shared DiT-X blocks."""
 
     def __init__(
-        self, horizon: int, action_dim: int, n_obs_steps: int, obs_token_dim: int,
-        hidden_dim: int, timestep_embed_dim: int, target_t_embed_dim: int, **block_config,
+        self,
+        horizon: int,
+        action_dim: int,
+        n_obs_steps: int,
+        obs_token_dim: int,
+        hidden_dim: int,
+        timestep_embed_dim: int,
+        target_t_embed_dim: int,
+        **block_config: Any,
     ) -> None:
         super().__init__(horizon, action_dim, hidden_dim, n_obs_steps, obs_token_dim)
         self.timestep_embedder = TimestepEncoder(timestep_embed_dim, hidden_dim)
@@ -185,7 +213,7 @@ class ConsistencyDiTX(DiTXBackbone):
         self.initialize_projections(self.timestep_embedder, self.target_t_embedder)
         nn.init.normal_(self.timestep_and_target_t_fusion.weight, std=WEIGHT_INIT_STD)
 
-    def compute_time_modulation(self, timestep, target_t):
+    def compute_time_modulation(self, timestep: torch.Tensor, target_t: torch.Tensor) -> torch.Tensor:
         t_embed = self.timestep_embedder(timestep)
         target_t_embed = self.target_t_embedder(target_t)
         time_cond = self.timestep_and_target_t_fusion(torch.cat((t_embed, target_t_embed), dim=-1))

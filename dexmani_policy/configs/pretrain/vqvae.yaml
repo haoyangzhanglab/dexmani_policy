@@ -25,14 +25,11 @@ model:
 
 optimizer:
   lr: 3.0e-4
-  betas: [0.95, 0.999]
-  weight_decay: 1.0e-6
 
 training:
   seed: 233
   device: cuda
   num_epochs: 1500
   lr_warmup_steps: 150
-  max_grad_norm: 0.0
   enc_loss_weight: 3.0  # L1 重建损失权重。
   vq_loss_weight: 5.0  # commitment loss 权重。

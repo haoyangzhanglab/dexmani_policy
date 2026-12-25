@@ -1,12 +1,13 @@
 """Continue policy or encoder training from the run's latest checkpoint."""
 
 import argparse
+from collections.abc import Sequence
 from pathlib import Path
 
 from dexmani_policy.common.io import load_checkpoint
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True, type=Path)
     parser.add_argument("--max-updates", type=int, help="Limit additional updates without changing the LR schedule")

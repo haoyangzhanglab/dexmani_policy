@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - /common/run
+  - /common/windows
   - _self_
 
 _target_: dexmani_policy.training.pretrain.obs.cordvip.train_cordvip
@@ -21,19 +21,7 @@ model:
 
 dataset:
   history_steps: 4  # 编码器预训练的历史长度，独立于策略窗口。
-  stream_fields: []
-
-dataloader:
-  num_workers: 8
-  pin_memory: true
-
-optimizer:
-  lr: 1.0e-4
-  betas: [0.95, 0.999]
-  weight_decay: 1.0e-6
 
 training:
   num_epochs: 1000
   save_every_epochs: 100
-  total_steps: null
-  log_interval_steps: 100

@@ -1,7 +1,7 @@
 """Torch precision, training RNG state and tensor dictionaries."""
 
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -10,7 +10,7 @@ import torch
 
 
 @contextmanager
-def torch_precision(**cudnn_flags):
+def torch_precision(**cudnn_flags: bool | int | None) -> Iterator[None]:
     """Limit convolution and matmul settings to one experiment in the current process."""
     previous = torch.get_float32_matmul_precision()
     with torch.backends.cudnn.flags(**cudnn_flags):
@@ -31,7 +31,7 @@ def get_rng_state(device: torch.device) -> dict[str, Any]:
     """Capture process RNG, excluding DataLoader worker state."""
     # NumPy accepts lists for its state arrays; torch.load(weights_only=True) can read them.
     numpy_state = map_dict(
-        np.random.get_state(legacy=False), lambda value: value.tolist() if isinstance(value, np.ndarray) else value,
+        np.random.get_state(legacy=False), lambda value: value.tolist() if isinstance(value, np.ndarray) else value
     )
     return {
         "python": random.getstate(),
@@ -52,8 +52,5 @@ def set_rng_state(state: dict[str, Any], device: torch.device) -> None:
     torch.set_rng_state(state["torch"])
 
 
-def map_dict(x: dict, func: Callable[[Any], Any]) -> dict:
-    return {
-        key: map_dict(value, func) if isinstance(value, dict) else func(value)
-        for key, value in x.items()
-    }
+def map_dict(x: dict[str, Any], func: Callable[[Any], Any]) -> dict[str, Any]:
+    return {key: map_dict(value, func) if isinstance(value, dict) else func(value) for key, value in x.items()}

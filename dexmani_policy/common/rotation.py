@@ -3,7 +3,7 @@
 import torch
 
 
-def quaternion_to_rotvec(quaternion):
+def quaternion_to_rotvec(quaternion: torch.Tensor) -> torch.Tensor:
     """Convert batched wxyz quaternions to principal rotation vectors."""
     quat = quaternion.float()
     quat = quat / quat.norm(dim=-1, keepdim=True)
@@ -16,7 +16,7 @@ def quaternion_to_rotvec(quaternion):
     return xyz * (2 / torch.sinc(half_angle / torch.pi))
 
 
-def rebase_eef_rotvec(actions):
+def rebase_eef_rotvec(actions: torch.Tensor) -> torch.Tensor:
     """Change the rotation reference by Rx(pi), its own inverse in SO(3)."""
     arms = actions.unflatten(-1, (actions.shape[-1] // 22, 22))
     rotvec = arms[..., 3:6].float()

@@ -19,20 +19,11 @@ DINOV2 = {**DINO, "name": "dinov2"}
 DINOV3 = {**DINO, "name": "dinov3", "architecture": {"model_name": "vit_small_patch16_dinov3"}}
 
 VISION_PRESETS = {
-    "resnet18": {
-        "initialization": {"rgb": None},
-        "policy": {"encoder": {"rgb": RESNET18}},
-    },
+    "resnet18": {"initialization": {"rgb": None}, "policy": {"encoder": {"rgb": RESNET18}}},
     "resnet18_imagenet": {
         "initialization": {"rgb": "DEFAULT"},
         "policy": {"encoder": {"rgb": {**RESNET18, "tune_mode": "freeze", "norm_mode": "frozen_bn"}}},
     },
-    "dinov2": {
-        "initialization": {"rgb": "data/pretrained/dinov2-small"},
-        "policy": {"encoder": {"rgb": DINOV2}},
-    },
-    "dinov3": {
-        "initialization": {"rgb": "data/pretrained/dinov3-small"},
-        "policy": {"encoder": {"rgb": DINOV3}},
-    },
+    "dinov2": {"initialization": {"rgb": "data/pretrained/dinov2-small"}, "policy": {"encoder": {"rgb": DINOV2}}},
+    "dinov3": {"initialization": {"rgb": "data/pretrained/dinov3-small"}, "policy": {"encoder": {"rgb": DINOV3}}},
 }

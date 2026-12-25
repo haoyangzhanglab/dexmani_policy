@@ -1,6 +1,7 @@
 """Train single-step hand-state quantization on selected episodes."""
 
 import json
+from typing import Any
 
 import numpy as np
 import torch
@@ -22,7 +23,9 @@ from dexmani_policy.training.pretrain.hand_codec.codebook import export_codebook
 from dexmani_policy.training.run import init_run_output
 
 
-def prepare_hand_data(cfg, selection_count):
+def prepare_hand_data(
+    cfg: dict[str, Any], selection_count: int
+) -> tuple[Tensor, Tensor | None, FieldNormalizer, Tensor]:
     """Fit on training frames only. XHand selection compares physical joint angles."""
     key = cfg["action_key"]
     store = EpisodeStore(cfg["zarr_path"], keys=[key])
@@ -51,7 +54,14 @@ def prepare_hand_data(cfg, selection_count):
     return affine.normalize(train_hand), targets, affine, affine.normalize(torch.stack((low, high)))
 
 
-def train_epoch(model, train_hand, indices, optimizer, scheduler, training):
+def train_epoch(
+    model: HandVQVAE,
+    train_hand: Tensor,
+    indices: Tensor,
+    optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
+    training: dict[str, Any],
+) -> dict[str, float]:
     model.train()
     recon_weight, vq_weight = training["enc_loss_weight"], training["vq_loss_weight"]
     sums = torch.zeros(2, device=train_hand.device)
@@ -66,8 +76,10 @@ def train_epoch(model, train_hand, indices, optimizer, scheduler, training):
         raise FloatingPointError("Non-finite VQ codebook or EMA state")
     recon, commitment = (sums / len(indices)).tolist()
     return {
-        "train_enc": recon, "train_vq": commitment,
-        "train_total": recon_weight * recon + vq_weight * commitment, "lr": lr,
+        "train_enc": recon,
+        "train_vq": commitment,
+        "train_total": recon_weight * recon + vq_weight * commitment,
+        "lr": lr,
     }
 
 
@@ -79,7 +91,7 @@ def xhand_mae_rad(poses: Tensor, targets: Tensor) -> float:
     return (targets - poses.index_select(0, indices)).abs_().mean().item()
 
 
-def train_vqvae(config):
+def train_vqvae(config: dict[str, Any]) -> None:
     if "max_updates" in config:
         raise ValueError("VQ-VAE exports by epoch. Set training.num_epochs instead of +max_updates.")
     export = config["codebook_export"]
@@ -113,11 +125,9 @@ def train_vqvae(config):
         "training_data": config["training_data"],
     }
 
-    def decode_poses():
+    def decode_poses() -> Tensor:
         vqvae.eval()
-        return ordered_hand_poses(
-            vqvae, hand_bounds, hand_affine.scale, hand_affine.offset, use_learned_weights=selecting,
-        )
+        return ordered_hand_poses(vqvae, hand_bounds, hand_affine, use_learned_weights=selecting)
 
     best_mae = float("inf")
     with (
@@ -126,9 +136,9 @@ def train_vqvae(config):
     ):
         for epoch in epochs:
             order = torch.randperm(len(train_hand), device=device)
-            indices = order[:steps * batch_size].view(steps, batch_size)
+            indices = order[: steps * batch_size].view(steps, batch_size)
             metrics = train_epoch(vqvae, train_hand, indices, optimizer, scheduler, training)
-            if selecting and (epoch % interval == 0 or epoch == num_epochs):
+            if val_targets is not None and (epoch % interval == 0 or epoch == num_epochs):
                 poses = decode_poses()
                 mae = metrics["val_mae_rad"] = xhand_mae_rad(poses, val_targets)
                 if mae < best_mae:
@@ -139,7 +149,7 @@ def train_vqvae(config):
             print(json.dumps({"epoch": epoch, **metrics}, allow_nan=False), file=log)
 
     save_checkpoint(checkpoint_dir / "last.pt", dict(checkpoint, epoch=num_epochs, model_state=vqvae.state_dict()))
-    if not selecting:
+    if val_targets is None:
         export_poses, export_epoch = decode_poses(), num_epochs
     codebook_path = output_dir / "codebook.npz"
     export_codebook(codebook_path, export_poses, export_epoch, checkpoint)

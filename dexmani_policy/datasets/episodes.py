@@ -1,9 +1,14 @@
+"""Read and partition demonstration sources without splitting related segments."""
+
+from collections.abc import Iterable, Iterator
 from itertools import groupby
 from math import prod
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import zarr
+from numpy.typing import NDArray
 
 from dexmani_policy.common.observations import POINT_CLOUD_FIELDS, frame_dtype, validate_frame_array, validate_frames
 
@@ -13,7 +18,14 @@ CORDVIP_FIELDS = ("hand_pointcloud", "object_pointcloud", "joint_state")
 class EpisodeStore:
     """Read selected fields from a local Zarr 2 demonstration store."""
 
-    def __init__(self, zarr_path, *, keys, pc_dim=None, point_cloud_key=None):
+    def __init__(
+        self,
+        zarr_path: str | Path,
+        *,
+        keys: Iterable[str],
+        pc_dim: int | None = None,
+        point_cloud_key: str | None = None,
+    ) -> None:
         if pc_dim not in (None, 3, 6):
             raise ValueError("Point clouds require XYZ or XYZRGB")
         self.path = str(Path(zarr_path).expanduser().resolve())
@@ -28,35 +40,38 @@ class EpisodeStore:
         if np.any(self.episode_lengths <= 0):
             raise ValueError("Episode boundaries must be positive and strictly increasing")
 
-        self.source_ranges = None
+        self.source_ranges: list[list[int]] | None = None
+        self.episode_ids: list[str | int]
         if self.attrs.get("format") == "dexmani.real.canonical":
             sources = self.attrs["source_metadata"]
             self.episode_ids = [sources[name]["episode_id"] for name in self.attrs["source_episodes"]]
             if len(self.episode_ids) != len(ends) or not all(isinstance(uid, str) and uid for uid in self.episode_ids):
                 raise ValueError("Every real segment requires a Raw episode ID")
             ranges = np.asarray(self.attrs["source_row_ranges"])
-            if (ranges.shape != (len(ends), 2) or ranges.dtype.kind not in "iu"
-                    or (ranges[:, 0] < 0).any() or (ranges[:, 1] <= ranges[:, 0]).any()
-                    or not np.array_equal(ranges[:, 1] - ranges[:, 0], self.episode_lengths)):
+            if (
+                ranges.shape != (len(ends), 2)
+                or ranges.dtype.kind not in "iu"
+                or (ranges[:, 0] < 0).any()
+                or (ranges[:, 1] <= ranges[:, 0]).any()
+                or not np.array_equal(ranges[:, 1] - ranges[:, 0], self.episode_lengths)
+            ):
                 raise ValueError("Raw row ranges disagree with episode lengths")
             self.source_ranges = ranges.tolist()
-            self.holdout_ids = sorted(self.attrs.get("holdout_ids", ()))
+            self.holdout_ids = sorted(self.attrs["holdout_ids"])
             if set(self.episode_ids).intersection(self.holdout_ids):
                 raise ValueError("Training store contains a fixed holdout source")
-        elif "episode_seeds" in self.meta:
+        elif self.attrs["action_space"] == "eef_rotvec":
+            self.episode_ids = list(range(len(ends)))  # DexJoCo preserves the original episode_index order.
+        else:
             seeds = self.meta["episode_seeds"][:]
             if seeds.shape != ends.shape or seeds.dtype.kind not in "iu":
                 raise ValueError("episode_seeds must contain one integer per episode")
             self.episode_ids = seeds.tolist()
-        elif self.attrs["action_space"] == "eef_rotvec":
-            self.episode_ids = list(range(len(ends)))  # DexJoCo preserves the original episode_index order.
-        else:
-            raise ValueError("DexManiSim requires meta/episode_seeds to identify training scenes")
 
         fields = group["data"]
         self.processing = dict(self.attrs.get("data_processing") or {})
-        self.data = {}
-        self.frame_shapes = {}
+        self.data: dict[str, zarr.Array] = {}
+        self.frame_shapes: dict[str, tuple[int, ...]] = {}
         for key in keys:
             source = point_cloud_key if key == "point_cloud" and point_cloud_key is not None else key
             if source != key:
@@ -76,24 +91,24 @@ class EpisodeStore:
             if size is not None and tuple(size) != self.frame_shapes["rgb"][:2]:
                 raise ValueError(f"RGB shape {self.frame_shapes['rgb']} disagrees with camera size {size}")
 
-    def validate_task(self, task_name):
+    def validate_task(self, task_name: str) -> None:
         if self.attrs["task_name"] != task_name:
             raise ValueError(f"Dataset task mismatch: dataset={self.attrs['task_name']}, config={task_name}")
 
     @property
-    def dexjoco_group(self):
+    def dexjoco_group(self) -> str:
         return "rand_full" if self.attrs["randomize"] else "rand_obj"
 
-    def episode_ranges(self, mask):
+    def episode_ranges(self, mask: NDArray[np.bool_]) -> list[list[str | int]]:
         """Keep each selected segment in storage order, including repeated source IDs."""
         selected = np.flatnonzero(mask).tolist()
         if self.source_ranges is not None:
             return [[self.episode_ids[i], *self.source_ranges[i]] for i in selected]
-        return [[self.episode_ids[i], *self.episode_offsets[i:i + 2].tolist()] for i in selected]
+        return [[self.episode_ids[i], *self.episode_offsets[i : i + 2].tolist()] for i in selected]
 
-    def training_windows(self, mask, count):
+    def training_windows(self, mask: NDArray[np.bool_], count: int) -> dict[str, Any]:
         """Bind selected segments and their supervision to the checkpoint."""
-        windows = {"episodes": self.episode_ranges(mask), "num_windows": count}
+        windows: dict[str, Any] = {"episodes": self.episode_ranges(mask), "num_windows": count}
         if self.source_ranges is not None:
             attrs = self.attrs
             windows.update(supervision=attrs["supervision"], holdout_ids=self.holdout_ids)
@@ -104,12 +119,14 @@ class EpisodeStore:
                     windows.setdefault("annotations", {})[source["episode_id"]] = used
         return windows
 
-    def split(self, data: dict, min_frames: int) -> tuple[np.ndarray, list, list]:
+    def split(
+        self, data: dict[str, Any], min_frames: int
+    ) -> tuple[NDArray[np.bool_], list[str | int], list[str | int]]:
         """Split source demonstrations once and keep every segment of a source together."""
         order = list(dict.fromkeys(self.episode_ids))
         if self.source_ranges is not None:
             order.sort()  # Real UUIDs do not depend on export order or directory names.
-            if "supervision" not in self.attrs:
+            if self.attrs["supervision"] is None:
                 raise ValueError("Real pretraining requires the policy's action-supervised Zarr")
         np.random.default_rng(data["seed"]).shuffle(order)
         usable = self.episode_lengths >= min_frames
@@ -125,7 +142,7 @@ class EpisodeStore:
         train_mask = usable & np.isin(self.episode_ids, train_ids)
         return train_mask, train_ids, order[split:]
 
-    def read_episodes(self, key, episode_mask):
+    def read_episodes(self, key: str, episode_mask: NDArray[np.bool_]) -> NDArray[Any]:
         """Pack a split once, before DataLoader workers fork. Windows use independent gathers."""
         count = self.episode_lengths[episode_mask].sum()
         values = np.empty((count, *self.frame_shapes[key]), dtype=frame_dtype(key))
@@ -135,11 +152,11 @@ class EpisodeStore:
         chunks_per_read = max(1, (8 << 20) // chunk_bytes)
         start = 0
         for block in self.iter_chunks(key, episode_mask, chunks_per_read=chunks_per_read):
-            values[start:start + len(block)] = block
+            values[start : start + len(block)] = block
             start += len(block)
         return values
 
-    def read_rows(self, key, rows):
+    def read_rows(self, key: str, rows: NDArray[np.int64]) -> NDArray[Any]:
         """Gather image, point or label windows with one read per touched Zarr chunk."""
         flat = rows.ravel()
         shape = self.frame_shapes[key]
@@ -152,19 +169,21 @@ class EpisodeStore:
         chunks, offsets = np.divmod(flat, chunk_size)
         for chunk, positions in groupby(chunks.argsort(), key=chunks.__getitem__):
             start = chunk * chunk_size
-            block = array[start:start + chunk_size, ..., :shape[-1]]
+            block = array[start : start + chunk_size, ..., : shape[-1]]
             for i in positions:
                 output[i] = block[offsets[i]]
         validate_frames(key, output)
         return output.reshape(rows.shape + shape)
 
-    def read_chunk(self, key, start, stop):
-        data = self.data[key][start:stop, ..., :self.frame_shapes[key][-1]]
+    def read_chunk(self, key: str, start: int, stop: int) -> NDArray[Any]:
+        data = self.data[key][start:stop, ..., : self.frame_shapes[key][-1]]
         values = np.asarray(data, dtype=frame_dtype(key), order="C")
         validate_frames(key, values)
         return values
 
-    def iter_chunks(self, key, episode_mask, *, chunks_per_read=1):
+    def iter_chunks(
+        self, key: str, episode_mask: NDArray[np.bool_], *, chunks_per_read: int = 1
+    ) -> Iterator[NDArray[Any]]:
         """Stream selected spans. Normalization consumes one storage chunk at a time."""
         step = self.data[key].chunks[0] * chunks_per_read
         edges = np.flatnonzero(np.diff(episode_mask, prepend=False, append=False))

@@ -8,6 +8,8 @@ from dexmani_policy.models.layers import split_projections
 
 
 class HanTokenBlock(nn.Module):
+    """Let each action attend jointly to anatomical neighbors and visual observations."""
+
     def __init__(self, hidden_dim: int, num_heads: int, mlp_ratio: float) -> None:
         super().__init__()
         self.num_heads = num_heads
@@ -17,13 +19,10 @@ class HanTokenBlock(nn.Module):
         self.out = nn.Linear(hidden_dim, hidden_dim)
         mlp_dim = int(mlp_ratio * hidden_dim)
         self.ffn = nn.Sequential(
-            nn.LayerNorm(hidden_dim), nn.Linear(hidden_dim, mlp_dim),
-            nn.GELU(), nn.Linear(mlp_dim, hidden_dim),
+            nn.LayerNorm(hidden_dim), nn.Linear(hidden_dim, mlp_dim), nn.GELU(), nn.Linear(mlp_dim, hidden_dim)
         )
 
-    def forward(
-        self, actions: torch.Tensor, obs: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
-    ) -> torch.Tensor:
+    def forward(self, actions: torch.Tensor, obs: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
         q, k, v = split_projections(self.action_qkv(self.action_norm(actions)), self.num_heads, count=3)
         obs_k, obs_v = split_projections(self.obs_kv(obs), self.num_heads, count=2)
         # Only action pairs share anatomy and block coordinates. Both read paths
@@ -39,8 +38,10 @@ class HanTokenBlock(nn.Module):
 
 
 class HanTokenBackbone(nn.Module):
+    """Decode one wrist and sixteen joint trajectories in parallel over future time blocks."""
+
     def __init__(
-        self, future_steps: int, block_size: int, hidden_dim: int, depth: int, num_heads: int, mlp_ratio: float,
+        self, future_steps: int, block_size: int, hidden_dim: int, depth: int, num_heads: int, mlp_ratio: float
     ) -> None:
         super().__init__()
         if block_size <= 0 or future_steps % block_size:
@@ -81,7 +82,7 @@ class HanTokenBackbone(nn.Module):
         for block in self.blocks:
             action_tokens = block(action_tokens, obs, self.cos, self.sin)
 
-        wrist = self.wrist_readout(action_tokens[:, :self.num_blocks]).reshape(current.size(0), -1, 6)
-        hand = action_tokens[:, self.num_blocks:].unflatten(1, (16, self.num_blocks))
+        wrist = self.wrist_readout(action_tokens[:, : self.num_blocks]).reshape(current.size(0), -1, 6)
+        hand = action_tokens[:, self.num_blocks :].unflatten(1, (16, self.num_blocks))
         hand = self.hand_readout(hand).flatten(2, 3).transpose(1, 2)
         return torch.cat((wrist, hand), dim=-1)
