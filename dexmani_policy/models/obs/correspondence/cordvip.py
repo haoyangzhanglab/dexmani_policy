@@ -9,9 +9,12 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from dexmani_policy.common.actions import arm_hand_dims
 from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.models.layers import build_mlp
 from dexmani_policy.models.obs.pointcloud.pointnet import GlobalPointNetEncoder
+
+ARM_DIM, HAND_DIM = arm_hand_dims(19)
 
 
 class CrossAttentionTransformer(nn.Module):
@@ -59,12 +62,13 @@ class CordViPAttention(nn.Module):
         self.linears = nn.ModuleList([linear, *(deepcopy(linear) for _ in range(3))])
 
     def forward(self, query, context):
-        q, k, v = [
-            linear(x).unflatten(-1, (self.heads, -1)).transpose(1, 2)
-            for linear, x in zip(self.linears, (query, context, context))
-        ]
+        to_q, to_k, to_v, out = self.linears
+        q, k, v = (
+            x.unflatten(-1, (self.heads, -1)).transpose(1, 2)
+            for x in (to_q(query), to_k(context), to_v(context))
+        )
         update = F.scaled_dot_product_attention(q, k, v)
-        return self.linears[-1](update.transpose(1, 2).flatten(2))
+        return out(update.transpose(1, 2).flatten(2))
 
 
 class CordViPEncoder(nn.Module):
@@ -77,8 +81,8 @@ class CordViPEncoder(nn.Module):
         self.encoder_object = GlobalPointNetEncoder(pc_dim, 1024)
         self.transformer_robot = CrossAttentionTransformer(emb_dim=1024)
         self.transformer_object = CrossAttentionTransformer(emb_dim=1024)
-        self.hand_projection = nn.Linear(12, 64)
-        self.arm_projection = nn.Linear(7, 64)
+        self.hand_projection = nn.Linear(HAND_DIM, 64)
+        self.arm_projection = nn.Linear(ARM_DIM, 64)
         self.attn_hand = CrossAttentionTransformer(emb_dim=64)
         self.attn_arm = CrossAttentionTransformer(emb_dim=64)
 
@@ -89,18 +93,16 @@ class CordViPEncoder(nn.Module):
         self.out_dim = n_obs_steps * sum(self.output_dims)
 
     def encode_points(self, observations):
-        robot_points = observations["hand_pointcloud"]
-        object_points = observations["object_pointcloud"]
-        batch_size = robot_points.shape[0]
-        robot_pc = self.encoder_robot(robot_points.flatten(0, 1)).unflatten(0, (batch_size, -1))
-        object_pc = self.encoder_object(object_points.flatten(0, 1)).unflatten(0, (batch_size, -1))
+        robot_pc = self.encoder_robot(observations["hand_pointcloud"])
+        object_pc = self.encoder_object(observations["object_pointcloud"])
         robot_embedding = robot_pc + self.transformer_robot(robot_pc, object_pc)
         object_embedding = object_pc + self.transformer_object(object_pc, robot_pc)
         return robot_embedding, object_embedding
 
     def encode_joints(self, joint_state, *, joint_history_mask=None):
-        joint_hand = self.hand_projection(joint_state[:, :, 7:19])
-        joint_arm = self.arm_projection(joint_state[:, :, :7])
+        arm, hand = joint_state.split((ARM_DIM, HAND_DIM), dim=-1)
+        joint_hand = self.hand_projection(hand)
+        joint_arm = self.arm_projection(arm)
         arm_context, hand_context = joint_arm, joint_hand
         if joint_history_mask is not None:
             # Each pretraining head sees the opposite limb and only its own past.
@@ -149,9 +151,9 @@ class CordViPPretrainModel(nn.Module):
             return build_mlp([width, 512, 256, 64, output_dim], activation=nn.ReLU, normalize=False)
 
         if arm_loss_weight:
-            self.arm_head = joint_head(hand_dim, 7)
+            self.arm_head = joint_head(hand_dim, ARM_DIM)
         if hand_loss_weight:
-            self.hand_head = joint_head(arm_dim, 12)
+            self.hand_head = joint_head(arm_dim, HAND_DIM)
         if contact_loss_weight:
             self.contact_head = PointContactHead(visual_dim)
         self.contact_loss_weight = contact_loss_weight
@@ -166,15 +168,16 @@ class CordViPPretrainModel(nn.Module):
         if self.arm_loss_weight or self.hand_loss_weight:
             joints = obs["joint_state"]
             hand, arm = self.encoder.encode_joints(joints, joint_history_mask=batch["joint_history_mask"])
+            arm_target, hand_target = joints[:, -1].split((ARM_DIM, HAND_DIM), dim=-1)
+
+            def joint_context(other_limb):
+                return torch.cat((robot_pc.flatten(1), object_pc.flatten(1), other_limb.flatten(1)), dim=1)
+
             if self.arm_loss_weight:
-                context = torch.cat((robot_pc.flatten(1), object_pc.flatten(1), hand.flatten(1)), dim=1)
-                pred = self.arm_head(context)
-                losses["arm"] = F.mse_loss(pred, joints[:, -1, :7])
+                losses["arm"] = F.mse_loss(self.arm_head(joint_context(hand)), arm_target)
                 loss = loss + self.arm_loss_weight * losses["arm"]
             if self.hand_loss_weight:
-                context = torch.cat((robot_pc.flatten(1), object_pc.flatten(1), arm.flatten(1)), dim=1)
-                pred = self.hand_head(context)
-                losses["hand"] = F.mse_loss(pred, joints[:, -1, 7:])
+                losses["hand"] = F.mse_loss(self.hand_head(joint_context(arm)), hand_target)
                 loss = loss + self.hand_loss_weight * losses["hand"]
         if self.contact_loss_weight:
             contact = self.contact_head(obs["object_pointcloud"], torch.cat((robot_pc, object_pc), dim=-1))

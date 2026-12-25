@@ -12,10 +12,8 @@ def build_policy(cfg, *, state_dict: dict | None = None) -> BasePolicy:
     """Build the same policy and affine buffers for training, resume and deployment."""
     shapes = cfg["shape_meta"]
     policy_cfg = dict(cfg["policy"], action_dim=shapes["action"][-1])
-    encoder = policy_cfg["encoder"]
-    if not cfg["dataset"]["sensor_modalities"]:
-        del policy_cfg["encoder"]
-    elif "state_key" in encoder:
+    encoder = policy_cfg.get("encoder", {})
+    if "state_key" in encoder:
         policy_cfg["encoder"] = dict(encoder, state_dim=shapes[encoder["state_key"]][-1])
     if policy_cfg.get("center_rotvec") and (
         cfg["action_key"] != "action_rotvec" or policy_cfg["action_dim"] not in (22, 44)

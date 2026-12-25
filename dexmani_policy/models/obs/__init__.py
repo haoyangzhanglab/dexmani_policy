@@ -1,1 +1,1 @@
-"""Sensor features, intermediate representations and observation encoders."""
+"""Sensor features, learned correspondences and observation encoders."""

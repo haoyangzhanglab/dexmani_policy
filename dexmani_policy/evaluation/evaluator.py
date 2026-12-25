@@ -10,9 +10,8 @@ from typing import Any
 from dexmani_policy.common.io import write_json
 from dexmani_policy.common.runtime import torch_precision
 from dexmani_policy.common.validation import positive_int
-
-DEFAULT_EVAL_SEEDS = (0, 1, 2)
-DEFAULT_EPISODES_PER_SEED = 50
+from dexmani_policy.evaluation import DEFAULT_EPISODES_PER_SEED, DEFAULT_EVAL_SEEDS
+from dexmani_policy.evaluation.recording import output_path
 
 
 def validate_seeds(seeds: Sequence[int], name: str) -> None:
@@ -43,17 +42,6 @@ def summarize_seed_results(seed_results):
     }
 
 
-def create_eval_directory(root: Path, directory: str | Path | None = None) -> Path:
-    if directory is None:
-        root.mkdir(parents=True, exist_ok=True)
-        return Path(tempfile.mkdtemp(prefix=strftime("%Y%m%d_%H%M%S_"), dir=root))
-    path = Path(directory).expanduser().resolve()
-    path.mkdir(parents=True, exist_ok=True)
-    if any(path.iterdir()):
-        raise FileExistsError(f"Output directory must be empty: {path}")
-    return path
-
-
 def experiment_config(cfg):
     """Keep the training settings used by --by and cross-seed comparisons, independent of the run directory."""
     saved = {k: v for k, v in cfg.items() if k not in {"output_dir", "zarr_path", "env_runner"}}
@@ -68,8 +56,8 @@ def build_eval_protocol(runner):
     """Record the settings used by this rollout, including inference overrides."""
     info = runner.policy.info
     protocol = {
-        "simulator": runner.simulator, "task_name": info.task_name, "action_key": runner.policy.config["action_key"],
-        "control_dt_s": info.control_dt_s, "action_steps": runner.action_steps,
+        "simulator": runner.simulator, "task_name": info.task_name, "action_key": runner.policy.action_key,
+        "control_dt_s": info.control_dt_s, "action_steps": info.n_action_steps,
         "inference_steps": info.inference_steps, "compile_mode": info.compile_mode,
         "skip_intermediate_observations": runner.skip_intermediate_observations,
         "env_kwargs": runner.env_kwargs,
@@ -85,14 +73,12 @@ def build_eval_protocol(runner):
 
 @torch_precision(enabled=True, benchmark=False, deterministic=True, allow_tf32=True)
 def evaluate_policy(
-    run_dir: str | Path, *, checkpoint: str | Path = "checkpoints/latest.pt", weights: str | None = None,
+    run_dir: str | Path, *, checkpoint: str | Path | None = None,
     eval_seeds: Sequence[int] = DEFAULT_EVAL_SEEDS, episodes_per_seed: int = DEFAULT_EPISODES_PER_SEED,
-    inference_steps: int | None = None, sampler: str | None = None, timestep_spacing: str | None = None,
-    inference_init: str | None = None, compile_mode: str | None = None,
-    action_steps: int | None = None, device="cuda:0", blend_actions: bool = False,
-    video: bool = False, save_replay: bool = False, output_dir: str | Path | None = None,
-    skip_intermediate_observations: bool | None = None,
+    blend_actions=False, video=False, save_replay=False, output_dir: str | Path | None = None,
+    skip_intermediate_observations: bool | None = None, **policy_options,
 ) -> tuple[dict[str, Any], Path]:
+    """Run the paired evaluation plan with inference options accepted by load_policy."""
     from hydra.utils import get_class
 
     from dexmani_policy.deployment import load_policy
@@ -105,16 +91,13 @@ def evaluate_policy(
         raise ValueError("--skip-intermediate-observations requires video=False")
 
     run_dir = Path(run_dir).expanduser().resolve()
-    policy = load_policy(
-        run_dir / Path(checkpoint).expanduser(), weights=weights, inference_steps=inference_steps,
-        sampler=sampler, timestep_spacing=timestep_spacing, inference_init=inference_init,
-        action_steps=action_steps, compile_mode=compile_mode, device=device,
-    )
+    source = run_dir if checkpoint is None else run_dir / Path(checkpoint).expanduser()
+    policy = load_policy(source, **policy_options)
     checkpoint = Path(policy.info.checkpoint_path)
     env = policy.config["env_runner"].copy()
     runner_class = get_class(env.pop("_target_"))
     runner = runner_class(
-        policy, **env, blend_actions=blend_actions,
+        policy, **env, blend_actions=blend_actions, video=video, save_replay=save_replay,
         skip_intermediate_observations=skip_intermediate_observations,
     )
     groups = runner.episode_plan(eval_seeds, episodes_per_seed)
@@ -126,27 +109,29 @@ def evaluate_policy(
         "protocol": build_eval_protocol(runner),
         "seed_results": [],
     }
-    directory = create_eval_directory(run_dir / "eval", output_dir)
+    if output_dir is None:
+        root = run_dir / "eval"
+        root.mkdir(parents=True, exist_ok=True)
+        directory = Path(tempfile.mkdtemp(prefix=strftime("%Y%m%d_%H%M%S_"), dir=root))
+    else:
+        directory = output_path(output_dir)
+        directory.mkdir(exist_ok=True)
     path = directory / "result_details.json"
     results = record["seed_results"]
     for eval_seed, episode_seeds in groups.items():
-        episodes: list[dict] = []
-        group = {"eval_seed": eval_seed, "episodes": episodes}
+        group = {"eval_seed": eval_seed, "episodes": []}
         results.append(group)
         try:
-            episodes.extend(runner.run(
-                eval_dir=directory, eval_seed=eval_seed, episode_seeds=episode_seeds,
-                video=video, save_replay=save_replay,
-            ))
-            stats = group["statistics"] = episode_statistics(episodes)
+            group["episodes"].extend(runner.run(directory, eval_seed, episode_seeds))
+            stats = group["statistics"] = episode_statistics(group["episodes"])
             stats["success_rate"] = stats["n_success"] / stats["n_episodes"]
             if len(results) == len(groups):
                 record["statistics"] = summarize_seed_results(results)
         finally:
             # On interruption, keep completed episodes without publishing aggregate statistics.
-            if episodes:
+            if group["episodes"]:
                 write_json(path, record)
-        print(f"Seed {eval_seed}: {stats['n_success']}/{len(episodes)} successful ({stats['success_rate']:.2%})",
+        print(f"Seed {eval_seed}: {stats['n_success']}/{stats['n_episodes']} successful ({stats['success_rate']:.2%})",
               flush=True)
 
     stats = record["statistics"]

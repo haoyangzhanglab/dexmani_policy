@@ -5,7 +5,7 @@ from torch import nn
 
 from dexmani_policy.models.action.backbones.unet1d import ConditionalUnet1D
 from dexmani_policy.models.action.denoising.diffusion import DiffusionDecoder
-from dexmani_policy.models.layers import StateEncoder
+from dexmani_policy.models.obs.proprio import StateEncoder
 from dexmani_policy.models.obs.rgb.base import build_rgb_encoder
 from dexmani_policy.policies.base import DenoisingPolicy
 
@@ -17,8 +17,6 @@ class RGBStateObsEncoder(nn.Module):
         self, rgb: dict, state_dim: int, state_key: str, n_obs_steps: int, state_out_dim: int,
     ) -> None:
         super().__init__()
-        if rgb["readout"] == "patches":
-            raise ValueError("DP requires a global vector. Replace readout=patches with avg or cls for DINO.")
         self.rgb_encoder = build_rgb_encoder(**rgb)
         self.state_encoder = StateEncoder(state_dim, state_out_dim)
         self.state_key = state_key
@@ -26,8 +24,6 @@ class RGBStateObsEncoder(nn.Module):
         self.out_dim = n_obs_steps * (self.rgb_encoder.out_dim + self.state_encoder.out_dim)
 
     def forward(self, obs: dict) -> torch.Tensor:
-        if obs["rgb"].shape[-2:] != self.rgb_encoder.image_size:
-            raise ValueError(f"DP expects full frames fitted to {self.rgb_encoder.image_size} before encoding")
         obs_features = torch.cat((self.rgb_encoder(obs["rgb"]), self.state_encoder(obs[self.state_key])), dim=-1)
         return obs_features.unflatten(0, (-1, self.n_obs_steps)).flatten(1)
 

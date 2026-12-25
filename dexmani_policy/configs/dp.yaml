@@ -7,6 +7,7 @@ defaults:
 policy_name: dp
 
 dataset:
+  stream_fields: [rgb]  # 图像按需解压。
   sensor_modalities: ["${policy.encoder.state_key}", rgb]
   augmentation_cfg:
     state:

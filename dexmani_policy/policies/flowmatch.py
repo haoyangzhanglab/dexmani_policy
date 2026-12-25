@@ -1,10 +1,9 @@
-"""FlowMatch predicts actions from point clouds, robot state and optional image semantics."""
+"""FlowMatch predicts actions from point tokens conditioned on robot state."""
 
 from dexmani_policy.common.actions import arm_hand_dims
 from dexmani_policy.models.action.backbones.ditx import DiTX
 from dexmani_policy.models.action.denoising.flow import RectifiedFlow
-from dexmani_policy.models.obs.fusion.point_patch import PointPatchObsEncoder
-from dexmani_policy.models.obs.fusion.semantic_point import SemanticPointObsEncoder
+from dexmani_policy.models.obs.point_token import PointTokenObsEncoder
 from dexmani_policy.policies.base import DenoisingPolicy
 
 
@@ -27,10 +26,7 @@ class FlowMatchPolicy(DenoisingPolicy):
         if encoder["state_key"] == "joint_state" and action_dim != 19:
             raise ValueError("Joint-state FlowMatch requires the 7+12 joint action layout")
 
-        encoder_cfg = dict(encoder)
-        encoder_type = encoder_cfg.pop("type", "semantic_point")
-        encoders = {"semantic_point": SemanticPointObsEncoder, "point_patch": PointPatchObsEncoder}
-        self.obs_encoder = encoders[encoder_type](n_obs_steps=n_obs_steps, **encoder_cfg)
+        self.obs_encoder = PointTokenObsEncoder(n_obs_steps=n_obs_steps, **encoder)
         action_backbone = DiTX(
             horizon=horizon, action_dim=action_dim, n_obs_steps=n_obs_steps,
             arm_dim=arm_hand_dims(action_dim)[0] if backbone["factorized"] else None,

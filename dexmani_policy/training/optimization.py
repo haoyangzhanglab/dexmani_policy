@@ -1,6 +1,5 @@
 """AdamW parameter groups, cosine decay and the EMA teacher."""
 
-from collections.abc import Sequence
 from copy import deepcopy
 from itertools import chain
 
@@ -14,7 +13,7 @@ from dexmani_policy.common.validation import nonnegative_float
 
 def adamw_groups(module, lr, weight_decay, *, decay_all):
     """Keep registration order for full decay and name order for split AdamW groups."""
-    parameters = [(name, p) for name, p in module.named_parameters() if p.requires_grad]
+    parameters = ((name, p) for name, p in module.named_parameters() if p.requires_grad)
     if decay_all:
         return [{"params": [p for _, p in parameters], "lr": lr, "weight_decay": weight_decay}]
 
@@ -32,24 +31,23 @@ def adamw_groups(module, lr, weight_decay, *, decay_all):
     ]
 
 
-def build_optimizer(
-    model, lr: float, weight_decay: float, betas: Sequence[float],
-    obs_lr: float, obs_weight_decay: float, eps: float = 1e-8,
-) -> torch.optim.AdamW:
+def build_optimizer(model, *, lr, weight_decay, betas, obs_lr=None, obs_weight_decay=None) -> torch.optim.AdamW:
     """Check trainable parameter coverage and retain parameter names for resume."""
     groups = adamw_groups(model.action_decoder, lr, weight_decay, decay_all=model.decay_all_decoder_params)
-    if nonnegative_float(obs_lr, "optimizer.obs_lr") == 0:
-        model.obs_encoder.requires_grad_(False).eval()
-    else:
-        groups += adamw_groups(model.obs_encoder, obs_lr, obs_weight_decay, decay_all=model.decay_all_encoder_params)
+    if obs_lr is not None:
+        if nonnegative_float(obs_lr, "optimizer.obs_lr") == 0:
+            model.obs_encoder.requires_grad_(False).eval()
+        else:
+            groups += adamw_groups(
+                model.obs_encoder, obs_lr, obs_weight_decay, decay_all=model.decay_all_encoder_params,
+            )
     groups = [group for group in groups if group["params"]]
     names = {param: name for name, param in model.named_parameters() if param.requires_grad}
     for group in groups:
         group["param_names"] = [names.pop(p) for p in group["params"]]
     if names:
         raise ValueError(f"Trainable parameters missing from optimizer: {list(names.values())}")
-    beta1, beta2 = betas
-    return torch.optim.AdamW(groups, lr=lr, betas=(beta1, beta2), eps=eps, fused=next(model.parameters()).is_cuda)
+    return torch.optim.AdamW(groups, lr=lr, betas=tuple(betas), fused=next(model.parameters()).is_cuda)
 
 
 def build_lr_scheduler(optimizer, training, total_steps, global_step=0):
@@ -106,10 +104,11 @@ class EMA:
             torch._foreach_copy_(self.ema_batch_norm_state, self.batch_norm_state)
 
 
-@torch.no_grad()
 def optimizer_step(optimizer, scheduler, loss, max_grad_norm, *, ema=None):
-    """Check and optionally clip gradients, then advance AdamW, the LR schedule and EMA together."""
+    """Apply one update and return the learning rate used before the scheduler advances."""
+    loss.backward()
     groups = optimizer.param_groups
+    lr = groups[0]["lr"]
     if max_grad_norm:
         parameters = chain.from_iterable(group["params"] for group in groups)
         norm = torch.nn.utils.clip_grad_norm_(parameters, max_grad_norm)
@@ -125,3 +124,4 @@ def optimizer_step(optimizer, scheduler, loss, max_grad_norm, *, ema=None):
     optimizer.zero_grad(set_to_none=True)
     if ema is not None:
         ema.step(step)
+    return lr

@@ -9,18 +9,16 @@ from pathlib import Path
 from statistics import mean, stdev
 
 
-def variant_values(config, keys):
-    """Select fields from resolved JSON, including list indices like policy.backbone.down_dims[0]."""
-    fields = []
-    for key in keys:
-        value = config
-        for part in re.sub(r"\[(-?\d+)\]", r".\1", key).split("."):
-            value = value[int(part) if isinstance(value, list) else part]
-        fields.append(str(value))
-    return tuple(fields)
+def variant_value(config, path):
+    value = config
+    for part in path:
+        value = value[int(part) if isinstance(value, list) else part]
+    return str(value)
 
 
 def summarize(root, *, by, evaluation):
+    # Resolve list indices such as policy.backbone.down_dims[0] once for the table.
+    paths = [re.sub(r"\[(-?\d+)\]", r".\1", key).split(".") for key in by]
     groups: dict[tuple[str, ...], tuple[dict, dict[int, dict]]] = {}
     plans: dict[tuple[str, str], list[tuple[int, list[int]]]] = {}
     for path in sorted(root.rglob(f"eval/{evaluation}/result_details.json")):
@@ -30,7 +28,7 @@ def summarize(root, *, by, evaluation):
 
         cfg = result["config"]
         cfg.update(protocol=result["protocol"], global_step=result["global_step"], weights=result["weights"])
-        group = (cfg["task_name"], cfg["policy_name"], *variant_values(cfg, by))
+        group = (cfg["task_name"], cfg["policy_name"], *(variant_value(cfg, parts) for parts in paths))
         seed = cfg["training"].pop("seed")
         reference, runs = groups.setdefault(group, (cfg, {}))
         if seed in runs:
@@ -62,7 +60,7 @@ def summarize(root, *, by, evaluation):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="summarize.sh", description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument(
         "--by", nargs="+", default=[],

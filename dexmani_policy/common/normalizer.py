@@ -3,7 +3,14 @@
 import torch
 from torch import nn
 
-from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS, POINT_CLOUD_FIELDS
+
+def limits_affine(low, high):
+    low, high = low.float(), high.float()
+    span = high - low
+    constant = span < 1e-4
+    scale = 2 / span.masked_fill(constant, 2)
+    offset = torch.where(constant, -low, -1 - scale * low)
+    return scale, offset
 
 
 def fit_limits(chunks):
@@ -12,12 +19,7 @@ def fit_limits(chunks):
     for chunk_min, chunk_max in extrema:
         low = torch.minimum(low, chunk_min)
         high = torch.maximum(high, chunk_max)
-    low, high = low.float(), high.float()
-    span = high - low
-    constant = span < 1e-4
-    scale = 2 / span.masked_fill(constant, 2)
-    offset = torch.where(constant, -low, -1 - scale * low)
-    return scale, offset
+    return limits_affine(low, high)
 
 
 def fit_mean_std(chunks):
@@ -39,6 +41,9 @@ def fit_mean_std(chunks):
     return scale, -mean * scale
 
 
+FITTERS = {"limits": fit_limits, "mean_std": fit_mean_std}
+
+
 class FieldNormalizer(nn.Module):
     def __init__(self, scale, offset):
         super().__init__()
@@ -52,43 +57,36 @@ class FieldNormalizer(nn.Module):
         if not valid.all():
             raise ValueError(f"Invalid affine parameters for {key}: expected finite values and nonzero scale")
 
-    def affine_params(self, value: torch.Tensor, channels: slice | None = None):
-        scale, offset = self.scale, self.offset
-        if channels is not None:
-            scale, offset = scale[..., channels], offset[..., channels]
+    def check_width(self, value: torch.Tensor) -> None:
         # A single state or output channel must never broadcast to all joints.
-        if scale.ndim and value.shape[-scale.ndim:] != scale.shape:
-            raise ValueError(f"Expected trailing dimensions {tuple(scale.shape)}, got {tuple(value.shape)}")
-        return scale, offset
+        if value.shape[-1:] != self.scale.shape:
+            raise ValueError(f"Expected {self.scale.numel()} channels, got {tuple(value.shape)}")
 
-    def normalize(self, value: torch.Tensor, *, channels: slice | None = None) -> torch.Tensor:
-        scale, offset = self.affine_params(value, channels)
-        return torch.addcmul(offset, value, scale)
+    def normalize(self, value: torch.Tensor) -> torch.Tensor:
+        self.check_width(value)
+        return torch.addcmul(self.offset, value, self.scale)
 
     def unnormalize(self, value: torch.Tensor) -> torch.Tensor:
-        scale, offset = self.affine_params(value)
-        return (value - offset).div_(scale)
+        self.check_width(value)
+        return (value - self.offset).div_(self.scale)
 
 
 class LinearNormalizer(nn.ModuleDict):
     def __init__(self, shape_meta, modes):
         super().__init__()
         self.fitters = {}
-        # Projection needs raw XYZ and calibration in the same coordinate system.
-        identity_fields = CALIBRATED_POINT_CLOUD_FIELDS if "camera_intrinsic" in shape_meta else {"rgb"}
         for key, shape in shape_meta.items():
             mode = modes[key]
             if mode == "identity":
                 if key == "action":
                     raise ValueError("action must use limits or mean_std")
                 continue
-            if key in identity_fields:
-                raise ValueError(f"{key} must use identity")
-            self.fitters[key] = {"limits": fit_limits, "mean_std": fit_mean_std}[mode]
-            # Pool across cloud points while keeping separate statistics per channel.
-            if key in POINT_CLOUD_FIELDS:
-                shape = shape[-1:]
-            self[key] = FieldNormalizer(torch.ones(shape), torch.zeros(shape))
+            if key == "rgb":
+                raise ValueError("rgb must use identity")
+            self.fitters[key] = FITTERS[mode]
+            # State, actions and clouds all share one affine transform per channel.
+            width = shape[-1]
+            self[key] = FieldNormalizer(torch.ones(width), torch.zeros(width))
 
     def normalize(self, observations):
         """Apply the learned affine transforms and pass identity fields through."""

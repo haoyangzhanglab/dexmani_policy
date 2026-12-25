@@ -11,11 +11,20 @@ from dexmani_policy.common.io import atomic_path
 DEXJOCO_RNG_NAMES = ("reset_rng", "dynamics_rng", "visual_rng")
 
 
+def output_path(directory):
+    """Check the destination and create its parent before writing or staging results."""
+    path = Path(directory).expanduser().resolve()
+    if path.exists() and any(path.iterdir()):
+        raise FileExistsError(f"Output directory must be empty: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def initial_scene_state(env) -> np.ndarray:
     """Compare robot joints and actual rigid poses *after* DexManiSim has settled."""
     objects = (env.manipulated_objects + env.goal_related_objects
                + env.additional_stability_objects + env.clutter_objects)
-    poses = [entity.get_pose() for obj in objects for entity in env.object_entities(obj)]
+    poses = (entity.get_pose() for obj in objects for entity in env.object_entities(obj))
     return np.concatenate([env.robot.get_qpos(), *(pose.to_transformation_matrix()[:3].ravel() for pose in poses)])
 
 

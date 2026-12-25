@@ -6,18 +6,16 @@ import torch
 
 from dexmani_policy.common.io import load_checkpoint, module_state, save_checkpoint
 from dexmani_policy.datasets.demonstrations import CordViPPretrainDataset
-from dexmani_policy.models.obs.intermediate.cordvip import CordViPPretrainModel
+from dexmani_policy.models.obs.correspondence.cordvip import CordViPPretrainModel
 from dexmani_policy.training.initialization import initialize_policy, weights_sha256
 from dexmani_policy.training.trainer import train_steps, training_precision
 
 
-def export_encoder(checkpoint: dict, output_path: str | Path) -> None:
-    cfg = checkpoint["effective_config"]
-    state = checkpoint["model_state"]
+def export_encoder(model, cfg):
     windows = cfg["training_windows"]
-    save_checkpoint(output_path, {
-        "encoder_state": {key: value.cpu() for key, value in module_state(state, "encoder").items()},
-        "normalizer_state": {key: value.cpu() for key, value in module_state(state, "normalizer").items()},
+    save_checkpoint(Path(cfg["output_dir"]) / "encoder.pt", {
+        "encoder_state": {key: value.cpu() for key, value in model.encoder.state_dict().items()},
+        "normalizer_state": {key: value.cpu() for key, value in model.normalizer.state_dict().items()},
         "normalization": cfg["normalization"],
         "data_processing": cfg["data_processing"] or {},
         "task_name": cfg["task_name"],
@@ -45,9 +43,9 @@ def train_cordvip(cfg, *, checkpoint=None):
         names, parameters = zip(*model.named_parameters())
         optimizer = torch.optim.AdamW([{"params": parameters, "param_names": list(names)}], **cfg["optimizer"])
 
-        saved = train_steps(cfg, dataset, model, optimizer, checkpoint=checkpoint)
-        if saved["global_step"] == training["total_steps"]:
-            export_encoder(saved, Path(cfg["output_dir"]) / "encoder.pt")
+        step = train_steps(cfg, dataset, model, optimizer, checkpoint=checkpoint)
+        if step == training["total_steps"]:
+            export_encoder(model, cfg)
 
 
 def initialize_cordvip(cfg, dataset):

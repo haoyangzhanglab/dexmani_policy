@@ -1,5 +1,5 @@
 defaults:
-  - common/semantic_point
+  - common/point_token
   - _self_
   - eval: dexmani_sim
 

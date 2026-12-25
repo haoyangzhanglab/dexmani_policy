@@ -1,8 +1,8 @@
 # @package _global_
 defaults:
   - /common/train
+  - /common/dexjoco
   - _self_
-  - /eval: dexjoco
 
 policy_name: pretrain/temporal_vae
 
@@ -14,6 +14,7 @@ dataloader:
 
 policy:
   _target_: dexmani_policy.training.pretrain.hand_codec.temporal_vae.CoLAVAEPretraining
+  center_rotvec: true
   vae:
     segment_length: 4
     latent_dim: 48
@@ -24,8 +25,6 @@ policy:
 
 optimizer:
   lr: 6.0e-4
-  obs_lr: ${optimizer.lr}
-  obs_weight_decay: ${optimizer.weight_decay}
   betas: [0.9, 0.95]
 
 ema: null

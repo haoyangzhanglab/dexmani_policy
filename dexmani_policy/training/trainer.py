@@ -1,7 +1,5 @@
 """One full batch per optimizer update for policies, temporal VAEs and encoders."""
 
-from pathlib import Path
-
 import torch
 from tqdm import tqdm
 
@@ -23,18 +21,7 @@ def training_precision(training):
     )
 
 
-def restore_optimizer(optimizer, ema, checkpoint):
-    # AdamW restores moments by position. A changed order would silently swap their owners.
-    state = checkpoint["optimizer_state"]
-    names = [group["param_names"] for group in optimizer.param_groups]
-    if names != [group["param_names"] for group in state["param_groups"]]:
-        raise ValueError("Optimizer parameter groups changed")
-    optimizer.load_state_dict(state)
-    if ema is not None:
-        ema.model.load_state_dict(checkpoint["ema_model_state"])
-
-
-def train_steps(cfg, dataset, model, optimizer, *, checkpoint=None):
+def train_steps(cfg, dataset, model, optimizer, *, checkpoint=None) -> int:
     training = cfg["training"]
     device = torch.device(training["device"])
     per_epoch = full_batches(len(dataset), cfg["dataloader"]["batch_size"])
@@ -52,17 +39,22 @@ def train_steps(cfg, dataset, model, optimizer, *, checkpoint=None):
     )
 
     ema = EMA(model, cfg["ema"]) if cfg.get("ema") is not None else None
+    if checkpoint is not None:
+        # AdamW maps moments by position, so parameter names must match in order.
+        state = checkpoint["optimizer_state"]
+        names = [group["param_names"] for group in optimizer.param_groups]
+        if names != [group["param_names"] for group in state["param_groups"]]:
+            raise ValueError("Optimizer parameter groups changed")
+        optimizer.load_state_dict(state)
+        if ema is not None:
+            ema.model.load_state_dict(checkpoint["ema_model_state"])
     teacher = ema.model if ema is not None and model.requires_ema_for_loss else None
     loss_inputs = {"ema_decoder": teacher.action_decoder} if teacher is not None else {}
-    if checkpoint is not None:
-        restore_optimizer(optimizer, ema, checkpoint)
     scheduler = build_lr_scheduler(optimizer, training, total, initial)
     autocast = torch.autocast(device.type, dtype=torch.bfloat16, enabled=training.get("use_bfloat16", False))
     max_norm = nonnegative_float(training.get("max_grad_norm", 0.0), "training.max_grad_norm")
-    path = Path(cfg["output_dir"]) / "checkpoints/latest.pt"
-
     with (
-        training_run(cfg, resume_step=initial) as (log, stop_signal),
+        training_run(cfg, resume_step=initial) as (path, log, stop_signal),
         tqdm(initial=initial, total=total, desc="Steps", mininterval=5.0, miniters=1) as pbar,
     ):
         if mode := training.get("compile_mode"):
@@ -73,33 +65,30 @@ def train_steps(cfg, dataset, model, optimizer, *, checkpoint=None):
             set_rng_state(checkpoint["rng_state"], device)
 
         for step, batch in enumerate(loader, start=initial + 1):
-            lr = optimizer.param_groups[0]["lr"]
             batch = map_dict(batch, lambda x: x.to(device, non_blocking=True))
             with autocast:
                 loss, metrics = model(batch, **loss_inputs)
-            loss.backward()
-            optimizer_step(optimizer, scheduler, loss, max_norm, ema=ema)
+            lr = optimizer_step(optimizer, scheduler, loss, max_norm, ema=ema)
             pbar.update()
 
             signum = stop_signal()
             done = signum is not None or step == stop
             if done or step == initial + 1 or step % training["log_interval_steps"] == 0:
                 # Transfer all detached metrics together only on logging steps.
-                metrics = {**metrics, "loss": loss}
+                metrics["loss"] = loss
                 values = torch.stack([v.detach() for v in metrics.values()]).float().tolist()
                 scalars = dict(zip(metrics, values), lr=lr, epoch=(step - 1) // per_epoch)
                 pbar.set_postfix(loss=f"{scalars['loss']:.5f}", lr=f"{lr:.2e}", refresh=False)
-                log({f"train/{key}": value for key, value in scalars.items()}, step)
+                log(step, scalars)
             if done or step % save_interval == 0:
-                saved = {
+                save_checkpoint(path, {
                     "global_step": step, "effective_config": cfg, "rng_state": get_rng_state(device),
                     "model_state": model.state_dict(), "optimizer_state": optimizer.state_dict(),
                     "ema_model_state": ema.model.state_dict() if ema is not None else None,
-                }
-                save_checkpoint(path, saved)
+                })
                 print(f"Saved {path} at step {step}")
                 # A signal on the final update must still allow the encoder to be exported.
                 if signum is not None and step < total:
                     raise SystemExit(128 + signum)
                 if done:
-                    return saved
+                    return step

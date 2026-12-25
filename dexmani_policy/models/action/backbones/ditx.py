@@ -95,7 +95,7 @@ class DiTXBackbone(ActionTransformer):
         if arm_dim is None:
             self.action_io = None
             self.input_embedder = nn.Linear(action_dim, hidden_dim)
-            self.input_pos_embed = nn.Parameter(torch.zeros(1, horizon, hidden_dim))
+            self.input_pos_embed = nn.Parameter(torch.empty(1, horizon, hidden_dim))
         else:
             self.action_io = ArmHandTokens(horizon, hidden_dim, arm_dim, action_dim - arm_dim)
         self.context_embedder = nn.Linear(obs_token_dim, hidden_dim)
@@ -108,12 +108,12 @@ class DiTXBackbone(ActionTransformer):
             self.final_layer = DiTXFinalLayer(hidden_dim, self.action_shape[1])
 
     def initialize_projections(self, *time_embedders):
+        nn.init.zeros_(self.adaln_modulation.projection.weight)
         if self.action_io is None:
             nn.init.normal_(self.input_embedder.weight, std=WEIGHT_INIT_STD)
             nn.init.normal_(self.input_pos_embed, std=WEIGHT_INIT_STD)
             nn.init.zeros_(self.final_layer.ffn_final.fc2.weight)
         nn.init.normal_(self.context_embedder.weight, std=WEIGHT_INIT_STD)
-        nn.init.zeros_(self.context_frame_pos_embed)
         for embedder in time_embedders:
             nn.init.normal_(embedder.fc1.weight, std=WEIGHT_INIT_STD)
             nn.init.normal_(embedder.fc2.weight, std=WEIGHT_INIT_STD)
@@ -156,7 +156,6 @@ class DiTX(DiTXBackbone):
         for block in self.ditx_blocks:
             nn.init.xavier_uniform_(block.self_attn.in_proj_weight)
             nn.init.zeros_(block.self_attn.in_proj_bias)
-        nn.init.zeros_(self.adaln_modulation.projection.weight)
         self.initialize_projections(self.timestep_embedder)
 
     def compute_time_modulation(self, timestep):
@@ -183,7 +182,6 @@ class ConsistencyDiTX(DiTXBackbone):
             nn.init.xavier_uniform_(block.self_attn.out_proj.weight)
 
         self.apply(initialize_linear)
-        nn.init.zeros_(self.adaln_modulation.projection.weight)
         self.initialize_projections(self.timestep_embedder, self.target_t_embedder)
         nn.init.normal_(self.timestep_and_target_t_fusion.weight, std=WEIGHT_INIT_STD)
 

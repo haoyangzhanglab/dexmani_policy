@@ -8,7 +8,6 @@ from dexmani_policy.common.actions import action_window, validate_action_steps, 
 from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.common.observations import dexjoco_observation_processing
 from dexmani_policy.common.rotation import rebase_eef_rotvec
-from dexmani_policy.common.runtime import map_dict
 from dexmani_policy.common.validation import positive_float
 from dexmani_policy.datasets.episodes import EpisodeStore
 
@@ -25,11 +24,12 @@ class EpisodeWindowDataset(Dataset):
 
     Observations and actions both start at t - n_obs_steps + 1. Only actions
     extend to the full horizon. Pad with the first or last frame of this episode.
+    The loader indexes a whole batch with (window indices, epoch key).
     """
 
     sensor_modalities: list[str] | tuple[str, ...]
 
-    def __init__(self, store: EpisodeStore, cfg: dict, *, mask_action_padding=False, evaluation=False):
+    def __init__(self, store: EpisodeStore, cfg: dict, *, mask_action_padding=False):
         store.validate_task(cfg["task_name"])
         data = cfg["dataset"]
         min_frames = minimum_frames(cfg, mask_action_padding)
@@ -44,14 +44,11 @@ class EpisodeWindowDataset(Dataset):
             self.fields["action"] = self.action_key
         self.shape_meta = {key: list(store.frame_shapes[source]) for key, source in self.fields.items()}
         self.frame_offsets = np.arange(horizon) - (self.n_obs_steps - 1)
-        if evaluation:
-            self.episode_mask = store.episode_lengths >= min_frames
-        else:
-            self.episode_mask, self.train_ids, self.validation_ids = store.split(data, min_frames)
-            self.cache_keys = [key for key in store.data if key not in data["stream_fields"]]
-        self.starts = store.episode_starts[self.episode_mask]
+        self.episode_mask, self.train_ids, self.validation_ids = store.split(data, min_frames)
+        self.cache_keys = [key for key in store.data if key not in data["stream_fields"]]
+        self.starts = store.episode_offsets[:-1][self.episode_mask]
         self.lengths = store.episode_lengths[self.episode_mask]
-        self.packed_starts = self.lengths.cumsum() - self.lengths
+        self.packed_starts = self.lengths.cumsum() - self.lengths if self.cache_keys else None
         # Observation-only pretraining uses every frame in each eligible segment.
         counts = self.lengths if self.action_key is None else self.lengths - min_frames + 1
         self.window_offsets = np.r_[0, counts.cumsum()]
@@ -65,48 +62,25 @@ class EpisodeWindowDataset(Dataset):
     def __len__(self):
         return int(self.window_offsets[-1])
 
-    def __getitem__(self, index):
-        """The sampler supplies a batch. A scalar fetches one example for inspection."""
-        if isinstance(index, tuple):
-            return self.window_batch(*index)
-        indices = np.asarray(index, dtype=np.int64)
-        if (indices < 0).any():
-            raise IndexError("Negative window indices would silently pad the first episode")
-        result = self.window_batch(indices.reshape(-1), None)
-        return map_dict(result, lambda x: x[0]) if indices.ndim == 0 else result
-
-    def window_batch(self, indices, epoch_key):
-        raise NotImplementedError
-
     def prepare_training(self, cfg, *, resume):
         """Bind the training split to a new run or verify it before restoring cached frames."""
         store = self.episode_store
         cfg["zarr_path"] = store.path
-        attrs = store.attrs
-        windows: dict = {"episodes": store.episode_ranges(self.episode_mask), "num_windows": len(self)}
-        if store.source_ranges is not None:
-            windows.update(supervision=attrs["supervision"], holdout_ids=sorted(attrs.get("holdout_ids", ())))
-            selected = np.flatnonzero(self.episode_mask)
-            for name in {attrs["source_episodes"][i] for i in selected}:
-                source = attrs["source_metadata"][name]
-                used = {k: v for k, v in source.get("annotations", {}).items() if k in store.data}
-                if used:
-                    windows.setdefault("annotations", {})[source["episode_id"]] = used
-
-        metadata: dict = {
-            "training_windows": windows, "validation_ids": self.validation_ids, "shape_meta": self.shape_meta,
+        metadata = {
+            "training_windows": store.training_windows(self.episode_mask, len(self)),
+            "validation_ids": self.validation_ids,
+            "shape_meta": self.shape_meta,
         }
         if self.action_key is not None:
-            metadata["control_dt_s"] = positive_float(attrs["dt"], "dataset dt")
+            metadata["control_dt_s"] = positive_float(store.attrs["dt"], "dataset dt")
 
         if self.action_key == "action_rotvec":
-            metadata["data_processing"] = dexjoco_observation_processing(
-                attrs["data_processing"], self.sensor_modalities,
-            )
+            metadata["data_processing"] = dexjoco_observation_processing(store.processing, self.sensor_modalities)
             metadata["train_group"] = store.dexjoco_group
         else:
-            processing = attrs.get("data_processing") or {}
-            metadata["data_processing"] = {k: processing[k] for k in self.fields.values() if k in processing} or None
+            metadata["data_processing"] = {
+                k: store.processing[k] for k in self.fields.values() if k in store.processing
+            } or None
         if resume:
             for key, value in metadata.items():
                 if key == "control_dt_s":
@@ -132,7 +106,7 @@ class EpisodeWindowDataset(Dataset):
                 chunks = (self.cache[source],)
             else:
                 chunks = self.episode_store.iter_chunks(source, self.episode_mask)
-            values = (torch.as_tensor(chunk).reshape(-1, *field.scale.shape) for chunk in chunks)
+            values = (torch.from_numpy(chunk).flatten(0, -2) for chunk in chunks)
             fit = normalizer.fitters[key]
             scale, offset = fit(map(rebase_eef_rotvec, values) if key == "action" and center_rotvec else values)
             field.scale.copy_(scale)
@@ -151,15 +125,15 @@ class EpisodeWindowDataset(Dataset):
         lengths = self.lengths[episode]
         valid = (local >= 0) & (local < lengths) if self.mask_action_padding else None
         np.clip(local, 0, lengths - 1, out=local)
-        packed = self.packed_starts[episode] + local
+        packed = self.packed_starts[episode] + local if self.cache else None
+        store = self.episode_store
+        rows = self.starts[episode] + local if len(self.cache) < len(store.data) else None
         batch = {}
-        if keys is None:
-            keys = self.episode_store.data
-        for key in keys:
+        fields = store.data if keys is None else keys
+        for key in fields:
             length = None if key == self.action_key else self.n_obs_steps
             if key in self.cache:
                 batch[key] = self.cache[key][packed[:, :length]]
             else:
-                rows = self.starts[episode] + local[:, :length]
-                batch[key] = self.episode_store.read_rows(key, rows)
+                batch[key] = store.read_rows(key, rows[:, :length])
         return batch, local, valid

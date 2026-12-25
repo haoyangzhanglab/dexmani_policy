@@ -32,7 +32,6 @@ class EMAVectorQuantizer(nn.Module):
 
     def __init__(self, dim: int, codebook_size: int, decay: float, threshold_ema_dead_code: float) -> None:
         super().__init__()
-        self.codebook_size = codebook_size
         self.decay = decay
         self.threshold_ema_dead_code = threshold_ema_dead_code
 
@@ -50,7 +49,7 @@ class EMAVectorQuantizer(nn.Module):
         self.embedding_sum.lerp_(sums, 1 - self.decay)
         total = self.cluster_size.sum()
         eps = 1e-5
-        smoothed = (self.cluster_size + eps) / (total + self.codebook_size * eps) * total
+        smoothed = (self.cluster_size + eps) / (total + len(self.cluster_size) * eps) * total
         self.embed.copy_(self.embedding_sum / smoothed[:, None])
 
         threshold = self.threshold_ema_dead_code

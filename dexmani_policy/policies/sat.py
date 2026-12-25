@@ -1,37 +1,9 @@
 """SAT predicts one trajectory per action dimension with rectified flow."""
 
-import torch
-from torch import nn
-
 from dexmani_policy.models.action.backbones.sat import PANDA_EEF_ALLEGRO_JOINTS, XARM7_XHAND_JOINTS, SATBackbone
 from dexmani_policy.models.action.denoising.flow import RectifiedFlow
-from dexmani_policy.models.obs.fusion.semantic_point import SemanticPointObsEncoder
-from dexmani_policy.models.obs.pointcloud.pointnet import GlobalPointNetEncoder
+from dexmani_policy.models.obs.point_token import ProjectedPointTokenObsEncoder
 from dexmani_policy.policies.base import DenoisingPolicy
-
-
-class SATObsEncoder(nn.Module):
-    """Adapt frame-major RGB-3D tokens to SAT's observation context."""
-
-    def __init__(self, n_obs_steps, out_dim, global_scene_token, **semantic_point) -> None:
-        super().__init__()
-        self.encoder = SemanticPointObsEncoder(n_obs_steps=n_obs_steps, **semantic_point)
-        self.projection = nn.Linear(self.encoder.out_dim, out_dim)
-        self.frame_embedding = nn.Parameter(torch.zeros(1, n_obs_steps, 1, out_dim))
-        self.scene_pointnet = GlobalPointNetEncoder(3, out_dim) if global_scene_token else None
-
-    @property
-    def rgb_encoder(self):
-        return self.encoder.rgb_encoder
-
-    def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-        obs_tokens = self.projection(self.encoder.encode_frames(obs))
-        frame_embedding = self.frame_embedding.to(obs_tokens.dtype)
-        if self.scene_pointnet is not None:
-            scene = self.scene_pointnet(obs["point_cloud"][..., :3])
-            scene = scene.unflatten(0, obs_tokens.shape[:2])
-            obs_tokens = torch.cat((scene.unsqueeze(2), obs_tokens), dim=2)
-        return (obs_tokens + frame_embedding).flatten(1, 2)
 
 
 class SATPolicy(DenoisingPolicy):
@@ -47,6 +19,6 @@ class SATPolicy(DenoisingPolicy):
         if (horizon, action_dim) != (16, len(joints)):
             raise ValueError("SAT requires horizon=16 and actions matching the single-arm layout")
 
-        self.obs_encoder = SATObsEncoder(n_obs_steps=n_obs_steps, out_dim=backbone["hidden_dim"], **encoder)
+        self.obs_encoder = ProjectedPointTokenObsEncoder(n_obs_steps, backbone["hidden_dim"], **encoder)
         action_backbone = SATBackbone(horizon=horizon, joints=joints, **backbone)
         self.action_decoder = RectifiedFlow(action_backbone, **decoder)

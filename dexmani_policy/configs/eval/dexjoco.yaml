@@ -1,7 +1,7 @@
 # @package _global_
-task_name: water_plant
-zarr_path: robot_data/dexjoco/${task_name}.zarr
-action_key: action_rotvec
+defaults:
+  - /common/dexjoco
+  - _self_
 
 normalization:
   proprio: limits
@@ -18,4 +18,3 @@ policy:
 
 env_runner:
   _target_: dexmani_policy.evaluation.runners.dexjoco.DexJoCoRunner
-  env_kwargs: null

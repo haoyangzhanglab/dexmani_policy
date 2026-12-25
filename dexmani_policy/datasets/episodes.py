@@ -7,11 +7,13 @@ import zarr
 
 from dexmani_policy.common.observations import POINT_CLOUD_FIELDS, frame_dtype, validate_frame_array, validate_frames
 
+CORDVIP_FIELDS = ("hand_pointcloud", "object_pointcloud", "joint_state")
+
 
 class EpisodeStore:
     """Read selected fields from a local Zarr 2 demonstration store."""
 
-    def __init__(self, zarr_path, *, keys, pc_dim=None, point_cloud_key="point_cloud"):
+    def __init__(self, zarr_path, *, keys, pc_dim=None, point_cloud_key=None):
         if pc_dim not in (None, 3, 6):
             raise ValueError("Point clouds require XYZ or XYZRGB")
         self.path = str(Path(zarr_path).expanduser().resolve())
@@ -21,9 +23,8 @@ class EpisodeStore:
         ends = self.meta["episode_ends"][:]
         if ends.ndim != 1 or not ends.size or ends.dtype.kind not in "iu":
             raise ValueError("episode_ends must be a nonempty vector of integers")
-        self.episode_ends = ends.astype(np.int64, copy=False)
-        self.episode_starts = np.r_[0, self.episode_ends[:-1]]
-        self.episode_lengths = self.episode_ends - self.episode_starts
+        self.episode_offsets = np.r_[0, ends.astype(np.int64, copy=False)]
+        self.episode_lengths = np.diff(self.episode_offsets)
         if np.any(self.episode_lengths <= 0):
             raise ValueError("Episode boundaries must be positive and strictly increasing")
 
@@ -39,26 +40,27 @@ class EpisodeStore:
                     or not np.array_equal(ranges[:, 1] - ranges[:, 0], self.episode_lengths)):
                 raise ValueError("Raw row ranges disagree with episode lengths")
             self.source_ranges = ranges.tolist()
-            if set(self.episode_ids).intersection(self.attrs.get("holdout_ids", ())):
+            self.holdout_ids = sorted(self.attrs.get("holdout_ids", ()))
+            if set(self.episode_ids).intersection(self.holdout_ids):
                 raise ValueError("Training store contains a fixed holdout source")
         elif "episode_seeds" in self.meta:
             seeds = self.meta["episode_seeds"][:]
             if seeds.shape != ends.shape or seeds.dtype.kind not in "iu":
                 raise ValueError("episode_seeds must contain one integer per episode")
             self.episode_ids = seeds.tolist()
-        elif self.attrs.get("action_space") == "joint":
-            raise ValueError("DexManiSim requires meta/episode_seeds to identify training scenes")
-        else:
+        elif self.attrs["action_space"] == "eef_rotvec":
             self.episode_ids = list(range(len(ends)))  # DexJoCo preserves the original episode_index order.
+        else:
+            raise ValueError("DexManiSim requires meta/episode_seeds to identify training scenes")
 
         fields = group["data"]
+        self.processing = dict(self.attrs.get("data_processing") or {})
         self.data = {}
         self.frame_shapes = {}
         for key in keys:
-            source = point_cloud_key if key == "point_cloud" else key
+            source = point_cloud_key if key == "point_cloud" and point_cloud_key is not None else key
             if source != key:
-                processing = self.attrs["data_processing"]
-                processing[key] = processing[source]
+                self.processing[key] = self.processing[source]
             array = self.data[key] = fields[source]
             width = pc_dim if key in POINT_CLOUD_FIELDS else None
             validate_frame_array(key, array, width=width)
@@ -67,12 +69,9 @@ class EpisodeStore:
             self.frame_shapes[key] = array.shape[1:] if width is None else (array.shape[1], width)
 
         if "rgb" in self.data:
-            rgb = (self.attrs.get("data_processing") or {}).get("rgb", {})
-            if self.source_ranges is not None:
-                held = "object_pointcloud" in self.data and "point_cloud" not in self.data
-                expected = "hoi_camera_sequence" if held else "camera_sequence"
-                if rgb.get("source") != expected:
-                    raise ValueError(f"RGB source must be {expected}. Export the model's input fields together.")
+            rgb = self.processing.get("rgb", {})
+            if self.source_ranges is not None and rgb.get("source") != "camera_sequence":
+                raise ValueError("RGB source must be camera_sequence")
             size = rgb.get("size")
             if size is not None and tuple(size) != self.frame_shapes["rgb"][:2]:
                 raise ValueError(f"RGB shape {self.frame_shapes['rgb']} disagrees with camera size {size}")
@@ -87,12 +86,23 @@ class EpisodeStore:
 
     def episode_ranges(self, mask):
         """Keep each selected segment in storage order, including repeated source IDs."""
+        selected = np.flatnonzero(mask).tolist()
         if self.source_ranges is not None:
-            return [[self.episode_ids[i], *self.source_ranges[i]] for i in np.flatnonzero(mask)]
-        return [
-            [self.episode_ids[i], int(self.episode_starts[i]), int(self.episode_ends[i])]
-            for i in np.flatnonzero(mask).tolist()
-        ]
+            return [[self.episode_ids[i], *self.source_ranges[i]] for i in selected]
+        return [[self.episode_ids[i], *self.episode_offsets[i:i + 2].tolist()] for i in selected]
+
+    def training_windows(self, mask, count):
+        """Bind selected segments and their supervision to the checkpoint."""
+        windows = {"episodes": self.episode_ranges(mask), "num_windows": count}
+        if self.source_ranges is not None:
+            attrs = self.attrs
+            windows.update(supervision=attrs["supervision"], holdout_ids=self.holdout_ids)
+            for name in dict.fromkeys(attrs["source_episodes"][i] for i in np.flatnonzero(mask)):
+                source = attrs["source_metadata"][name]
+                used = {k: v for k, v in source.get("annotations", {}).items() if k in self.data}
+                if used:
+                    windows.setdefault("annotations", {})[source["episode_id"]] = used
+        return windows
 
     def split(self, data: dict, min_frames: int) -> tuple[np.ndarray, list, list]:
         """Split source demonstrations once and keep every segment of a source together."""
@@ -142,7 +152,7 @@ class EpisodeStore:
         chunks, offsets = np.divmod(flat, chunk_size)
         for chunk, positions in groupby(chunks.argsort(), key=chunks.__getitem__):
             start = chunk * chunk_size
-            block = array[start:start + chunk_size][..., :shape[-1]]
+            block = array[start:start + chunk_size, ..., :shape[-1]]
             for i in positions:
                 output[i] = block[offsets[i]]
         validate_frames(key, output)
@@ -158,7 +168,7 @@ class EpisodeStore:
         """Stream selected spans. Normalization consumes one storage chunk at a time."""
         step = self.data[key].chunks[0] * chunks_per_read
         edges = np.flatnonzero(np.diff(episode_mask, prepend=False, append=False))
-        spans = np.r_[0, self.episode_ends][edges].reshape(-1, 2)
+        spans = self.episode_offsets[edges].reshape(-1, 2)
         for start, end in spans.tolist():
             while start < end:
                 stop = min(end, (start // step + 1) * step)

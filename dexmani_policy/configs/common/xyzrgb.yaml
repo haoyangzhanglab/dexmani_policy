@@ -1,0 +1,25 @@
+# @package _global_
+defaults:
+  - policy
+  - _self_
+
+dataset:
+  sensor_modalities: ["${policy.encoder.state_key}", point_cloud]
+  augmentation_cfg:
+    pc:
+      coord_noise: {noise_std: 0.002, prob: 1.0}
+      color: {brightness: 0.0625, contrast: 0.1, saturation: 0.1, prob: 0.1}
+    state:
+      noise: {noise_std: 0.0002, prob: 1.0}
+
+normalization:
+  point_cloud: identity  # XYZ 保留物理坐标，RGB 保持 [0, 1]。
+
+policy:
+  encoder:
+    state_key: joint_state
+    state_out_dim: 64
+    pc_dim: 6
+
+training:
+  compile_mode: reduce-overhead

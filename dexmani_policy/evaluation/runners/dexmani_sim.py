@@ -2,6 +2,7 @@ import random
 
 from dexmani_policy.common.actions import validate_control_dt
 from dexmani_policy.evaluation.evaluator import validate_seeds
+from dexmani_policy.evaluation.recording import initial_scene_state
 from dexmani_policy.evaluation.runners.base import EpisodeRunner
 
 
@@ -17,29 +18,26 @@ class DexManiSimRunner(EpisodeRunner):
         if info.control_action_dim != width:
             raise ValueError(f"DexManiSim {control_mode} expects {width} actions, got {info.control_action_dim}")
 
-        from dexmani_sim import DATA_DIR
-
-        self.env_kwargs = {"render_mode": "rgb_array", **self.env_kwargs, "control_mode": control_mode}
+        self.env_kwargs.setdefault("render_mode", "rgb_array")
+        self.env_kwargs["control_mode"] = control_mode
         if "rgb" in info.observation_fields:
-            height, width = policy.config["shape_meta"]["rgb"][:2]
+            height, width = policy.observation_shapes["rgb"][:2]
             self.env_kwargs.setdefault("camera_height", height)
             self.env_kwargs.setdefault("camera_width", width)
-        pool = DATA_DIR / "eval_seeds" / f"{info.task_name}.txt"
-        self.episode_pool = sorted(map(int, pool.read_text().split()))
-        validate_seeds(self.episode_pool, "Episode seed pool")
-
-        # Contact forces are reset each control period. Only retained observations need them.
-        self.physics_kwargs["collect_tactile"] = False
 
     def episode_plan(self, eval_seeds, episodes_per_seed):
         """Draw disjoint groups from a single finite pool, in the requested order."""
+        from dexmani_sim import DATA_DIR
+
+        path = DATA_DIR / "eval_seeds" / f"{self.policy.info.task_name}.txt"
+        pool = sorted(map(int, path.read_text().split()))
+        validate_seeds(pool, "Episode seed pool")
         count = len(eval_seeds) * episodes_per_seed
-        if count > len(self.episode_pool):
-            raise ValueError(f"Requested {count} distinct scenes from a pool of {len(self.episode_pool)}")
+        if count > len(pool):
+            raise ValueError(f"Requested {count} distinct scenes from a pool of {len(pool)}")
         cfg = self.policy.config
         excluded = {episode[0] for episode in cfg["training_windows"]["episodes"]}
         excluded.update(cfg["validation_ids"])
-        pool = self.episode_pool.copy()
         groups = {}
         for seed in eval_seeds:
             random.Random(seed).shuffle(pool)
@@ -50,20 +48,19 @@ class DexManiSimRunner(EpisodeRunner):
             del pool[:episodes_per_seed]
         return groups
 
-    def episodes(self, _, episode_seeds, *, video, save_replay):
+    def episodes(self, _, episode_seeds):
         from dexmani_sim import resolve_env_class
         from dexmani_sim.envs.lifecycle import open_env
 
-        from dexmani_policy.evaluation.recording import initial_scene_state
-
-        env_class = resolve_env_class(self.policy.info.task_name)
-        env_kwargs = {**self.env_kwargs, "record_video": video, "observation_keys": self.policy.info.observation_fields}
+        info = self.policy.info
+        env_class = resolve_env_class(info.task_name)
+        env_kwargs = {**self.env_kwargs, "record_video": self.video, "observation_keys": info.observation_fields}
         for episode_seed in episode_seeds:
             # PhysX settling can depend on the previous rollout even when reset succeeds.
             with open_env(env_class, **env_kwargs) as env:
-                validate_control_dt(env.dt, self.policy.info.control_dt_s)
+                validate_control_dt(env.dt, info.control_dt_s)
                 observation, _ = env.reset(seed=episode_seed)
                 state = None
-                if save_replay:
+                if self.save_replay:
                     state = {"scene_info": env.scene_info, "initial_state": initial_scene_state(env)}
                 yield episode_seed, env, observation, state

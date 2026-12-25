@@ -6,14 +6,11 @@ from tempfile import TemporaryFile
 import imageio.v3 as iio
 import numpy as np
 
+from dexmani_policy.evaluation import CAMERA_MODALITIES
 from dexmani_policy.evaluation.recording import open_video
-
-CAMERA_MODALITIES = ("rgb", "depth", "point_cloud")
-EXPORT_MODALITIES = (*CAMERA_MODALITIES, "model_point_cloud")
 
 
 def camera_views(sim, task, cameras):
-    views: tuple[str, ...]
     if sim:
         views = ("single_view_camera",)
     elif task.startswith("bimanual_"):
@@ -69,23 +66,9 @@ def read_camera(env, camera, sim, fields, far):
 
 
 def save_points(directory, points, index, timestamp):
-    directory.mkdir(exist_ok=True, parents=True)
+    if index == 0:
+        directory.mkdir(parents=True)
     np.savez_compressed(directory / f"{index:06d}.npz", points=points, frame_index=index, timestamp=timestamp)
-
-
-def save_model_points(directory, env, index, timestamp):
-    clouds = env.get_observation(("hand_pointcloud", "object_pointcloud"))
-    for role in ("hand", "object"):
-        save_points(directory / "model_point_cloud" / role, clouds[f"{role}_pointcloud"], index, timestamp)
-
-
-def open_rgb_videos(resources, directory, views, fps, width, height):
-    writers = {}
-    for name in views:
-        (directory / "rgb" / name).mkdir(parents=True)
-        video = open_video(directory / "videos" / f"{name}.mp4", fps, width, height)
-        writers[name] = resources.enter_context(video)
-    return writers
 
 
 def depth_limits(env, sim, modalities):
@@ -124,7 +107,7 @@ def export_frames(directory, env, steps, *, num_actions, sim, dt, fps, width, he
     keyframes: list[int] = []
     keyframe_fields = frozenset(modalities.intersection(CAMERA_MODALITIES) | {"camera_extrinsic"})
     video_fields = frozenset({"rgb", "camera_extrinsic"})
-    calibration: dict[str, dict[str, list]] = {name: {"extrinsics": []} for name in views}
+    calibration = {name: {"extrinsics": []} for name in views}
     frames = {"keyframe_indices": keyframes, "modalities": sorted(modalities), "dt": dt, "timestamp_unit": "s"}
     if views:
         # Extrinsics follow video frames when RGB is exported and keyframes otherwise.
@@ -145,7 +128,10 @@ def export_frames(directory, env, steps, *, num_actions, sim, dt, fps, width, he
         writers = {}
         if "rgb" in modalities:
             frames["fps"] = fps
-            writers = open_rgb_videos(resources, directory, views, fps, width, height)
+            for name in views:
+                (directory / "rgb" / name).mkdir(parents=True)
+                video = open_video(directory / "videos" / f"{name}.mp4", fps, width, height)
+                writers[name] = resources.enter_context(video)
 
         for index, outcome in enumerate(steps):
             timestamp = index * dt
@@ -153,7 +139,10 @@ def export_frames(directory, env, steps, *, num_actions, sim, dt, fps, width, he
             if keyframe:
                 keyframes.append(index)
                 if "model_point_cloud" in modalities:
-                    save_model_points(directory, env, index, timestamp)
+                    clouds = env.get_observation(("hand_pointcloud", "object_pointcloud"))
+                    for role in ("hand", "object"):
+                        path = directory / "model_point_cloud" / role
+                        save_points(path, clouds[f"{role}_pointcloud"], index, timestamp)
             elif not writers:
                 continue
             fields = keyframe_fields if keyframe else video_fields
@@ -167,7 +156,7 @@ def export_frames(directory, env, steps, *, num_actions, sim, dt, fps, width, he
                         raise ValueError(f"{name} images do not match the requested calibration size")
                     camera_calibration["intrinsics"] = data["camera_intrinsic"].reshape(3, 3).tolist()
                 camera_calibration["extrinsics"].append(data["camera_extrinsic"].reshape(3, 4).tolist())
-                if name in writers:
+                if writers:
                     writers[name].write_frame(data["rgb"])
                     if keyframe:
                         iio.imwrite(directory / "rgb" / name / f"{index:06d}.png", data["rgb"])

@@ -1,12 +1,10 @@
 # @package _global_
 defaults:
   - vqvae
+  - /common/dexjoco
   - _self_
 
 policy_name: pretrain/vqvae_allegro
-task_name: water_plant
-zarr_path: robot_data/dexjoco/${task_name}.zarr
-action_key: action_rotvec
 
 model:
   # Allegro 食指、中指、无名指、拇指各 4 个关节，重建损失等权。

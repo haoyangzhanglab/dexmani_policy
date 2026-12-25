@@ -10,8 +10,9 @@ from pathlib import Path
 import numpy as np
 import torch
 import zarr
+from tqdm import trange
 
-from dexmani_policy.datasets.episodes import EpisodeStore
+from dexmani_policy.datasets.episodes import CORDVIP_FIELDS, EpisodeStore
 
 CHUNK_ROWS = 16
 
@@ -61,9 +62,8 @@ def generate_contact_labels(zarr_path, output=None, num_workers=1, *, device="cp
     output = source.parent / "cordvip" / source.name if output is None else Path(output).expanduser()
     if output.exists():
         raise FileExistsError(f"Contact output already exists: {output}")
-    fields = ("hand_pointcloud", "object_pointcloud", "joint_state")
-    buffer = EpisodeStore(source, keys=fields, pc_dim=3)
-    rows = int(buffer.episode_ends[-1])
+    buffer = EpisodeStore(source, keys=CORDVIP_FIELDS, pc_dim=3)
+    rows = int(buffer.episode_offsets[-1])
     shapes = {**buffer.frame_shapes, "contact_map": buffer.frame_shapes["object_pointcloud"][:1]}
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".contact-", dir=output.parent) as directory:
@@ -82,17 +82,17 @@ def generate_contact_labels(zarr_path, output=None, num_workers=1, *, device="cp
             initializer=torch.set_num_threads, initargs=(1,),
         )
         with pool or nullcontext():
-            for start in range(0, rows, CHUNK_ROWS):
+            map_normals = pool.map if pool else map
+            for start in trange(0, rows, CHUNK_ROWS, desc="Contact maps", mininterval=5):
                 stop = min(start + CHUNK_ROWS, rows)
-                batch = {key: buffer.read_chunk(key, start, stop) for key in fields}
+                batch = {key: buffer.read_chunk(key, start, stop) for key in CORDVIP_FIELDS}
                 objects = batch["object_pointcloud"]
-                normals = pool.map(estimate_normals, objects) if pool else map(estimate_normals, objects)
+                normals = np.stack(list(map_normals(estimate_normals, objects)))
                 batch["contact_map"] = compute_contact_maps(
-                    objects, np.stack(list(normals)), batch["hand_pointcloud"], device,
+                    objects, normals, batch["hand_pointcloud"], device,
                 )
                 for key, values in batch.items():
                     outputs[key][start:stop] = values
-                print(f"Contact rows {stop}/{rows}", flush=True)
         temporary.rename(output)
     print(f"Saved {output}")
 

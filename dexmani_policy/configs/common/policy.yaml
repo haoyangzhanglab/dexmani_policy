@@ -1,0 +1,15 @@
+# @package _global_
+defaults:
+  - train
+  - _self_
+
+optimizer:
+  obs_lr: 1.0e-4
+  obs_weight_decay: 1.0e-6
+
+ema:
+  update_after_step: 0
+  inv_gamma: 1.0
+  power: 0.75
+  min_value: 0.0
+  max_value: 0.9999

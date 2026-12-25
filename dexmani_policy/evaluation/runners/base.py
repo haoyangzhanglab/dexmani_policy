@@ -1,38 +1,31 @@
 """Run a policy against the shared DexManiSim and DexJoCo step interface."""
 
-from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from dexmani_policy.common.runtime import set_seed
 from dexmani_policy.evaluation import recording
 
-if TYPE_CHECKING:
-    from dexmani_policy.deployment import PolicyRuntime
-
 
 class EpisodeRunner:
     simulator: str
-    action_blender: Callable[[np.ndarray, np.ndarray], None] | None = None
+    action_blender = None
 
     def __init__(
-        self, policy: "PolicyRuntime", *, env_kwargs: dict[str, Any] | None = None,
-        skip_intermediate_observations: bool = False,
+        self, policy, *, env_kwargs=None, video=False, save_replay=False, skip_intermediate_observations=False,
     ):
         self.policy = policy
-        self.env_kwargs = env_kwargs or {}
-        info = policy.info
-        self.action_steps = info.n_action_steps
+        self.env_kwargs = dict(env_kwargs or {})
+        self.video = video
+        self.save_replay = save_replay
         self.skip_intermediate_observations = skip_intermediate_observations
-        self.history_start = max(0, self.action_steps - info.n_obs_steps)
-        self.physics_kwargs: dict[str, bool] = {}
 
     def rollout(self, env, initial_observation, episode_seed: int, actions: list[np.ndarray] | None):
         policy_info = self.policy.info
-        n_obs_steps = policy_info.n_obs_steps
+        n_obs_steps, action_steps = policy_info.n_obs_steps, policy_info.n_action_steps
+        history_start = action_steps - n_obs_steps
         # Pad once at reset. Environments may overwrite their arrays on the next step.
         history = {
             name: np.repeat(initial_observation[name][None], n_obs_steps, axis=0)
@@ -42,6 +35,8 @@ class EpisodeRunner:
 
         task_done_step = None
         sim = self.simulator == "dexmani_sim"
+        # DexManiSim resets contact forces every step, so skipped frames need no tactile samples.
+        physics_kwargs = {"collect_tactile": False} if sim else {}
         track_ik = sim and policy_info.action_mode == "eef"
         ik_failures = 0
         remaining = None
@@ -50,15 +45,15 @@ class EpisodeRunner:
             if self.action_blender is not None:
                 if remaining is not None:
                     self.action_blender(remaining, plan[:len(remaining)])
-                remaining = plan[self.action_steps:]
+                remaining = plan[action_steps:]
             # Short plans retain the tail of the previous history. Longer ones replace it entirely.
-            if self.action_steps < n_obs_steps:
+            if action_steps < n_obs_steps:
                 for frames in history.values():
-                    frames[:-self.action_steps] = frames[self.action_steps:]
-            for index, action in enumerate(plan[:self.action_steps]):
-                keep_frame = index >= self.history_start
+                    frames[:-action_steps] = frames[action_steps:]
+            for index, action in enumerate(plan[:action_steps]):
+                keep_frame = index >= history_start
                 if self.skip_intermediate_observations and not keep_frame:
-                    _, _, done, truncated, info = env.step_physics(action, **self.physics_kwargs)
+                    _, _, done, truncated, info = env.step_physics(action, **physics_kwargs)
                 else:
                     obs, _, done, truncated, info = env.step(action)
                     # Video may need all frames. Only the last n_obs_steps enter the next plan.
@@ -67,7 +62,7 @@ class EpisodeRunner:
                             frame = obs[name]
                             if frame.shape != frames.shape[1:]:
                                 raise ValueError(f"{name} changed shape from {frames.shape[1:]} to {frame.shape}")
-                            np.copyto(frames[index - self.action_steps], frame, casting="no")
+                            np.copyto(frames[index - action_steps], frame, casting="no")
                 if actions is not None:
                     actions.append(info["executed_joint_action"] if sim else action.copy())
                 if track_ik:
@@ -87,21 +82,17 @@ class EpisodeRunner:
                         result["ik_failures"] = ik_failures
                     return result
 
-    def episodes(self, eval_seed, episode_seeds, /, *, video, save_replay):
-        """Yield each seed, its environment, initial observation and optional replay state."""
-        raise NotImplementedError
-
-    def run(self, *, eval_dir: Path, eval_seed: int, episode_seeds, video=False, save_replay=False):
+    def run(self, eval_dir: Path, eval_seed: int, episode_seeds):
         """Each simulator owns reset and teardown. Both use the same rollout and recording loop."""
         set_seed(eval_seed)
-        with closing(self.episodes(eval_seed, episode_seeds, video=video, save_replay=save_replay)) as episodes:
+        with closing(self.episodes(eval_seed, episode_seeds)) as episodes:
             for index, (episode_seed, env, observation, state) in enumerate(episodes):
-                actions: list[np.ndarray] | None = [] if save_replay else None
+                actions = [] if self.save_replay else None
                 result = {
                     "episode_index": index, "episode_seed": episode_seed,
                     **self.rollout(env, observation, episode_seed, actions),
                 }
-                if video:
+                if self.video:
                     path = Path("videos") / f"seed_{eval_seed}" / f"episode_{index}.mp4"
                     fps = 1 / env.dt if self.simulator == "dexmani_sim" else env.metadata["render_fps"]
                     recording.save_episode_video(env.get_video(), fps, eval_dir / path)

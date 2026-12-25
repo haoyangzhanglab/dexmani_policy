@@ -17,13 +17,14 @@ for name, preset in VISION_PRESETS.items():
 def main(cfg):
     from dexmani_policy.common.runtime import set_seed
 
-    train = get_method(cfg._target_)
     cfg = OmegaConf.to_container(cfg, resolve=True, throw_on_missing=True)
     directory = Path(cfg["output_dir"]).expanduser().resolve()
     for name in ("config.yaml", "metrics.jsonl", "encoder.pt", "codebook.npz"):
-        if (directory / name).exists():
-            raise FileExistsError(f"Training output already exists: {directory / name}")
+        path = directory / name
+        if path.exists():
+            raise FileExistsError(f"Training output already exists: {path}")
     cfg["output_dir"] = str(directory)
+    train = get_method(cfg["_target_"])
     set_seed(cfg["training"]["seed"])
     train(cfg)
 

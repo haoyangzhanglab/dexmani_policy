@@ -3,6 +3,8 @@
 from torch import nn
 from torch.nn import functional as F
 
+from dexmani_policy.models.layers import split_projections
+
 
 class ActionTransformer(nn.Module):
     """Share the conditioning path across DiT-X and SAT."""
@@ -40,8 +42,7 @@ class CrossAttention(nn.Module):
         self.proj = nn.Linear(dim, dim)
 
     def prepare_kv(self, context):
-        kv = self.kv(context).unflatten(-1, (2, self.num_heads, self.head_dim))
-        k, v = kv.transpose(1, 3).unbind(2)
+        k, v = split_projections(self.kv(context), self.num_heads, count=2)
         return self.k_norm(k), v
 
     def forward(self, x, context_kv):

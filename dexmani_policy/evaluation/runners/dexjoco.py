@@ -4,6 +4,7 @@ import numpy as np
 
 from dexmani_policy.common.actions import validate_control_dt
 from dexmani_policy.common.observations import dexjoco_observation_processing
+from dexmani_policy.evaluation.recording import DEXJOCO_RNG_NAMES
 from dexmani_policy.evaluation.runners.base import EpisodeRunner
 
 
@@ -35,12 +36,12 @@ class DexJoCoRunner(EpisodeRunner):
         if info.action_mode != "eef_rotvec":
             raise ValueError("DexJoCo requires action_rotvec")
         if blend_actions:
-            if info.future_steps - self.action_steps < 2:
+            if info.future_steps - info.n_action_steps < 2:
                 raise ValueError("--blend-actions requires at least two overlapping actions")
             self.action_blender = blend_action_overlap
 
         # DexJoCo rand_obj samples the layout at reset with visual and dynamics randomization off.
-        self.env_kwargs = {**self.env_kwargs, "randomize": False, "randomize_dynamics": False}
+        self.env_kwargs.update(randomize=False, randomize_dynamics=False)
         if "rgb" in info.data_processing:
             rgb = info.data_processing["rgb"]
             height, width = rgb["size"]
@@ -57,22 +58,22 @@ class DexJoCoRunner(EpisodeRunner):
             for seed in eval_seeds
         }
 
-    def episodes(self, eval_seed, episode_seeds, *, video, save_replay):
+    def episodes(self, eval_seed, episode_seeds):
         from dexjoco.policy_env import DexJoCoEnv
-
-        from dexmani_policy.evaluation.recording import DEXJOCO_RNG_NAMES
 
         info = self.policy.info
         env_kwargs = {
             **self.env_kwargs, "sensor_modalities": info.observation_fields,
-            "action_format": "rotvec", "seed": eval_seed, "record_video": video,
-            "pc_dim": self.policy.observation_shapes.get("point_cloud", (6,))[-1],
+            "action_format": "rotvec", "seed": eval_seed, "record_video": self.video,
             "device": self.policy.generator.device,
         }
+        if "point_cloud" in info.observation_fields:
+            env_kwargs["pc_dim"] = self.policy.observation_shapes["point_cloud"][-1]
         with closing(DexJoCoEnv(info.task_name, **env_kwargs)) as env:
             validate_control_dt(env.dt, info.control_dt_s)
-            if env.action_space.shape != (info.control_action_dim,):
-                raise ValueError(f"DexJoCo expects action shape {env.action_space.shape}, got ({info.control_action_dim},)")
+            action_shape = (info.control_action_dim,)
+            if env.action_space.shape != action_shape:
+                raise ValueError(f"DexJoCo expects action shape {env.action_space.shape}, got {action_shape}")
             processing = dexjoco_observation_processing(env.data_processing, info.observation_fields)
             if processing != info.data_processing:
                 raise ValueError(
@@ -80,8 +81,11 @@ class DexJoCoRunner(EpisodeRunner):
                 )
 
             for episode_seed in episode_seeds:
-                if save_replay:
+                state = None
+                if self.save_replay:
                     rng = {name: getattr(env.unwrapped, name).get_state() for name in DEXJOCO_RNG_NAMES}
+                    state = {"rng_before_reset": rng}
                 observation, reset_info = env.reset()
-                state = {"rng_before_reset": rng, "initial_state": reset_info["initial_state"]} if save_replay else None
+                if state is not None:
+                    state["initial_state"] = reset_info["initial_state"]
                 yield episode_seed, env, observation, state

@@ -22,12 +22,6 @@ def build_mlp(
     return nn.Sequential(*layers)
 
 
-class StateEncoder(nn.Sequential):
-    def __init__(self, state_dim: int, out_dim: int):
-        super().__init__(nn.Linear(state_dim, 64), nn.ReLU(), nn.Linear(64, out_dim))
-        self.out_dim = out_dim
-
-
 def initialize_linear(module):
     if isinstance(module, nn.Linear):
         nn.init.xavier_uniform_(module.weight)
@@ -37,3 +31,8 @@ def initialize_linear(module):
 
 def modulate(x, shift, scale):
     return x * (1 + scale) + shift
+
+
+def split_projections(x, num_heads, count):
+    """Unpack [B, N, count * H * D] into count views of shape [B, H, N, D]."""
+    return x.unflatten(-1, (count, num_heads, -1)).transpose(1, 3).unbind(2)

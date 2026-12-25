@@ -1,5 +1,4 @@
 import json
-import os
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -7,9 +6,9 @@ from pathlib import Path
 
 
 @contextmanager
-def atomic_path(path: str | os.PathLike[str]) -> Iterator[Path]:
+def atomic_path(path: str | Path) -> Iterator[Path]:
     """Publish a temporary sibling path atomically after the writer succeeds."""
-    path = Path(path)
+    path = Path(path).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".dexmani-publish-", suffix=".tmp", delete=False) as file:
         temporary = Path(file.name)
@@ -22,9 +21,7 @@ def atomic_path(path: str | os.PathLike[str]) -> Iterator[Path]:
 
 def write_json(path, record):
     with atomic_path(path) as temporary:
-        temporary.write_text(
-            json.dumps(record, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
-        )
+        temporary.write_text(json.dumps(record, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
 
 
 def module_state(state, name):
@@ -36,7 +33,6 @@ def module_state(state, name):
 def save_checkpoint(path: str | Path, checkpoint: dict) -> None:
     import torch
 
-    path = Path(path).expanduser()
     with atomic_path(path) as temporary:
         torch.save(checkpoint, temporary)
 

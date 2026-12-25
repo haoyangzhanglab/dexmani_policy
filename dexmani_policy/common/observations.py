@@ -2,8 +2,7 @@
 
 import numpy as np
 import torch
-
-from dexmani_policy.common.camera import prepare_rgb
+import torch.nn.functional as F
 
 FIXED_OBSERVATION_SHAPES: dict[str, tuple[int, ...]] = {
     "joint_state": (19,),
@@ -11,7 +10,6 @@ FIXED_OBSERVATION_SHAPES: dict[str, tuple[int, ...]] = {
     "camera_extrinsic": (12,),
 }
 POINT_CLOUD_FIELDS = frozenset({"point_cloud", "hand_pointcloud", "object_pointcloud"})
-CALIBRATED_POINT_CLOUD_FIELDS = frozenset({"point_cloud", "rgb", "camera_intrinsic", "camera_extrinsic"})
 
 
 def frame_dtype(name):
@@ -22,11 +20,32 @@ def frame_dtype(name):
 def observation_tensors(
     batch: dict[str, np.ndarray], rgb_config: dict | None, *, color_aug=None, seeds=None,
 ) -> dict[str, torch.Tensor]:
-    """Keep calibrated frames at the resolution of their intrinsics until encoding."""
+    """Convert a sensor batch and fit RGB to the encoder before padding."""
     obs = {key: torch.from_numpy(values) for key, values in batch.items()}
-    if "rgb" in obs:
-        resize = None if "camera_intrinsic" in obs else rgb_config
-        obs["rgb"] = prepare_rgb(obs["rgb"], resize, color_aug, seeds)
+    if "rgb" not in obs:
+        return obs
+
+    rgb = obs["rgb"].movedim(-1, 2)
+    height, width = rgb_config["image_size"]
+    h, w = rgb.shape[-2:]
+    scale = min(height / h, width / w)
+    size = max(1, round(h * scale)), max(1, round(w * scale))
+    if size != (h, w):
+        rgb = F.interpolate(
+            rgb.flatten(0, 1), size=size, mode=rgb_config["interpolation"],
+            align_corners=False, antialias=rgb_config["antialias"],
+        ).unflatten(0, rgb.shape[:2])
+    if color_aug is not None:
+        # Share color jitter across a window and exclude padding from color statistics.
+        with torch.random.fork_rng(devices=[]):
+            for window, seed in zip(rgb, seeds, strict=True):
+                torch.default_generator.manual_seed(seed)
+                window.copy_(color_aug(window))
+    dh, dw = height - size[0], width - size[1]
+    if dh or dw:
+        top, left = dh // 2, dw // 2
+        rgb = F.pad(rgb, (left, dw - left, top, dh - top))
+    obs["rgb"] = rgb
     return obs
 
 
@@ -39,24 +58,22 @@ def dexjoco_observation_processing(data_processing, sensor_modalities):
 
 def validate_frame_array(name: str, array, *, width: int | None = None) -> None:
     """Check a Zarr array or live history without reading its frame data."""
-    if array.ndim < 2 or array.dtype.kind not in "uif":
-        raise ValueError(f"{name} requires numeric (T, ...) input, got {array.shape}, {array.dtype}")
+    if array.dtype.kind not in "uif":
+        raise ValueError(f"{name} requires numeric input, got {array.dtype}")
     shape = array.shape[1:]
-    if name in FIXED_OBSERVATION_SHAPES:
+    if name in POINT_CLOUD_FIELDS:
+        channels = width if width is not None else 3
+        if len(shape) != 2 or not shape[0] or shape[1] < channels:
+            raise ValueError(f"{name} requires frame shape (N>0, C>={channels}), got {shape}")
+    elif name in FIXED_OBSERVATION_SHAPES:
         expected = FIXED_OBSERVATION_SHAPES[name]
         if shape != expected:
             raise ValueError(f"{name} requires frame shape {expected}, got {shape}")
-    elif name in POINT_CLOUD_FIELDS:
-        channels = width or 3
-        if len(shape) != 2 or not shape[0] or shape[1] < channels:
-            raise ValueError(f"{name} requires frame shape (N>0, C>={channels}), got {shape}")
     elif name == "rgb":
         if array.dtype != np.uint8 or len(shape) != 3 or shape[2] != 3:
             raise ValueError(f"Expected uint8 RGB frames (H, W, 3), got {array.dtype} {shape}")
-    elif name in ("proprio", "action", "action_ee", "action_rotvec") and (len(shape) != 1 or not shape[0]):
-        raise ValueError(f"{name} requires one nonempty vector per frame, got {shape}")
-    elif width is not None and shape[-1] != width:
-        raise ValueError(f"{name} requires feature width {width}, got frame shape {shape}")
+    elif len(shape) != 1 or not shape[0] or (width is not None and shape[0] != width):
+        raise ValueError(f"{name} requires one feature vector per frame, got {shape}")
 
 
 def validate_frames(name: str, frames: np.ndarray) -> None:

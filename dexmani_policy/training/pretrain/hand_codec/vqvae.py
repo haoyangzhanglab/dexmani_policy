@@ -9,7 +9,7 @@ from tqdm import trange
 
 from dexmani_policy.common.actions import arm_hand_dims
 from dexmani_policy.common.io import save_checkpoint
-from dexmani_policy.common.normalizer import FieldNormalizer, fit_limits
+from dexmani_policy.common.normalizer import FieldNormalizer, limits_affine
 from dexmani_policy.common.validation import nonnegative_float, positive_int
 from dexmani_policy.datasets.episodes import EpisodeStore
 from dexmani_policy.datasets.loader import full_batches
@@ -39,21 +39,16 @@ def prepare_hand_data(cfg, selection_count):
         data["train_group"] = store.dexjoco_group
 
     arm_dim, _ = arm_hand_dims(store.frame_shapes[key][-1])
-
-    def read_hand(mask):
-        actions = store.read_episodes(key, mask)
-        return torch.from_numpy(actions[:, arm_dim:].copy())
-
     targets = None
     if selection_count:
         val = train & np.isin(store.episode_ids, data["selection_ids"])
-        targets = read_hand(val)
+        targets = torch.from_numpy(store.read_episodes(key, val)[:, arm_dim:].copy())
         train &= ~val
-    train_hand = read_hand(train)
-    bounds = torch.stack(torch.aminmax(train_hand, dim=0))
-    affine = FieldNormalizer(*fit_limits((bounds,)))
+    train_hand = torch.from_numpy(store.read_episodes(key, train)[:, arm_dim:])
+    low, high = torch.aminmax(train_hand, dim=0)
+    affine = FieldNormalizer(*limits_affine(low, high))
     affine.validate("hand")
-    return affine.normalize(train_hand), targets, affine, affine.normalize(bounds)
+    return affine.normalize(train_hand), targets, affine, affine.normalize(torch.stack((low, high)))
 
 
 def train_epoch(model, train_hand, indices, optimizer, scheduler, training):
@@ -63,9 +58,7 @@ def train_epoch(model, train_hand, indices, optimizer, scheduler, training):
     for ids in indices:
         recon, commitment = model(train_hand[ids])
         loss = recon_weight * recon + vq_weight * commitment
-        loss.backward()
-        lr = optimizer.param_groups[0]["lr"]
-        optimizer_step(optimizer, scheduler, loss, training["max_grad_norm"])
+        lr = optimizer_step(optimizer, scheduler, loss, training["max_grad_norm"])
         sums += torch.stack((recon.detach(), commitment.detach()))
 
     # EMA buffers are updated outside autograd, so gradient checks cannot catch a corrupt codebook.
@@ -119,8 +112,13 @@ def train_vqvae(config):
         "task_name": config["task_name"],
         "training_data": config["training_data"],
     }
-    last_path = checkpoint_dir / "last.pt"
-    source = checkpoint_dir / "best_export.pt" if selecting else last_path
+
+    def decode_poses():
+        vqvae.eval()
+        return ordered_hand_poses(
+            vqvae, hand_bounds, hand_affine.scale, hand_affine.offset, use_learned_weights=selecting,
+        )
+
     best_mae = float("inf")
     with (
         (output_dir / "metrics.jsonl").open("w", buffering=1) as log,
@@ -131,18 +129,18 @@ def train_vqvae(config):
             indices = order[:steps * batch_size].view(steps, batch_size)
             metrics = train_epoch(vqvae, train_hand, indices, optimizer, scheduler, training)
             if selecting and (epoch % interval == 0 or epoch == num_epochs):
-                vqvae.eval()
-                poses = ordered_hand_poses(
-                    vqvae, hand_bounds, hand_affine.scale, hand_affine.offset, use_learned_weights=True,
-                )
+                poses = decode_poses()
                 mae = metrics["val_mae_rad"] = xhand_mae_rad(poses, val_targets)
                 if mae < best_mae:
-                    best_mae = mae
-                    save_checkpoint(source, dict(checkpoint, epoch=epoch, model_state=vqvae.state_dict()))
+                    best_mae, export_poses, export_epoch = mae, poses, epoch
+                    snapshot = dict(checkpoint, epoch=epoch, model_state=vqvae.state_dict())
+                    save_checkpoint(checkpoint_dir / "best_export.pt", snapshot)
             epochs.set_postfix(loss=metrics["train_total"], refresh=False)
             print(json.dumps({"epoch": epoch, **metrics}, allow_nan=False), file=log)
 
-    save_checkpoint(last_path, dict(checkpoint, epoch=num_epochs, model_state=vqvae.state_dict()))
+    save_checkpoint(checkpoint_dir / "last.pt", dict(checkpoint, epoch=num_epochs, model_state=vqvae.state_dict()))
+    if not selecting:
+        export_poses, export_epoch = decode_poses(), num_epochs
     codebook_path = output_dir / "codebook.npz"
-    export_codebook(source, codebook_path)
-    print(f"Saved {codebook_path} from {source.name}")
+    export_codebook(codebook_path, export_poses, export_epoch, checkpoint)
+    print(f"Saved {codebook_path} from epoch {export_epoch}")

@@ -1,4 +1,4 @@
-"""RGB presets shared by Hydra and the weight downloader."""
+"""Hydra vision presets for the RGB diffusion policy."""
 
 IMAGE_INPUT = {
     "image_size": [224, 224],

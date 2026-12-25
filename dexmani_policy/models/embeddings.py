@@ -14,6 +14,10 @@ def add_frame_pos_emb(tokens, frame_embedding):
     return (tokens + frame_embedding.to(tokens.dtype).unsqueeze(2)).flatten(1, 2)
 
 
+def rotary_frequencies(axis_dim: int, base: float = POS_ENCODING_BASE) -> torch.Tensor:
+    return base ** (-torch.arange(0, axis_dim, 2, dtype=torch.float32) / axis_dim)
+
+
 class RotaryPosEmb3D(nn.Module):
     """Encode relative metric XYZ positions as rotary phases."""
 
@@ -23,13 +27,8 @@ class RotaryPosEmb3D(nn.Module):
             raise ValueError("head_dim must be positive and divisible by 6")
         if not (0 < scale < math.inf and 1 < base < math.inf):
             raise ValueError("RoPE requires finite scale > 0 and base > 1")
-        axis_dim = head_dim // 3
         self.scale = scale
-        self.register_buffer(
-            "inv_freq",
-            base ** (-torch.arange(0, axis_dim, 2, dtype=torch.float32) / axis_dim),
-            persistent=False,
-        )
+        self.register_buffer("inv_freq", rotary_frequencies(head_dim // 3, base), persistent=False)
 
     def forward(self, xyz: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         # A shared origin improves phase precision without changing pairwise offsets.

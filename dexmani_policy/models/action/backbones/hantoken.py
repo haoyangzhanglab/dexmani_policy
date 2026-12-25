@@ -3,7 +3,8 @@
 import torch
 from torch import nn
 
-from dexmani_policy.models.embeddings import apply_rotary_pos_emb
+from dexmani_policy.models.embeddings import apply_rotary_pos_emb, rotary_frequencies
+from dexmani_policy.models.layers import split_projections
 
 
 class HanTokenBlock(nn.Module):
@@ -23,11 +24,8 @@ class HanTokenBlock(nn.Module):
     def forward(
         self, actions: torch.Tensor, obs: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
     ) -> torch.Tensor:
-        # Group by projection, then expose [batch, heads, tokens, head_dim].
-        qkv = self.action_qkv(self.action_norm(actions)).unflatten(-1, (3, self.num_heads, -1))
-        kv = self.obs_kv(obs).unflatten(-1, (2, self.num_heads, -1))
-        q, k, v = qkv.transpose(1, 3).unbind(2)
-        obs_k, obs_v = kv.transpose(1, 3).unbind(2)
+        q, k, v = split_projections(self.action_qkv(self.action_norm(actions)), self.num_heads, count=3)
+        obs_k, obs_v = split_projections(self.obs_kv(obs), self.num_heads, count=2)
         # Only action pairs share anatomy and block coordinates. Both read paths
         # compete in a single softmax, with unrotated queries for observations.
         rotated_q = apply_rotary_pos_emb(q, cos, sin)
@@ -66,8 +64,7 @@ class HanTokenBackbone(nn.Module):
         block_index = torch.arange(self.num_blocks).repeat(17)
         positions = torch.cat((anatomy, block_index[:, None]), dim=-1)
         axis_dim = hidden_dim // num_heads // 3
-        frequency = 10000 ** (-torch.arange(0, axis_dim, 2).float() / axis_dim)
-        angles = (positions.unsqueeze(-1) * frequency).flatten(1)
+        angles = (positions.unsqueeze(-1) * rotary_frequencies(axis_dim)).flatten(1)
         # The learned attention depends on this exact joint layout and rotary basis.
         self.register_buffer("cos", angles.cos())
         self.register_buffer("sin", angles.sin())

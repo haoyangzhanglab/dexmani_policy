@@ -17,7 +17,7 @@ def build_pointnet_layers(input_channels: int, output_channels: int):
 
 
 class GlobalPointNetEncoder(nn.Module):
-    """Pool the point features into one global token before projection."""
+    """Reduce [..., points, channels] to one feature vector per frame."""
 
     def __init__(self, input_channels: int, output_channels: int):
         super().__init__()
@@ -25,7 +25,7 @@ class GlobalPointNetEncoder(nn.Module):
         self.mlp, self.output_projection = build_pointnet_layers(input_channels, output_channels)
 
     def forward(self, pointcloud: torch.Tensor) -> torch.Tensor:
-        return self.output_projection(self.mlp(pointcloud).max(dim=1).values)
+        return self.output_projection(self.mlp(pointcloud).max(dim=-2).values)
 
 
 class PointNetTokenEncoder(nn.Sequential):

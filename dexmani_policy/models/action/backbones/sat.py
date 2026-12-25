@@ -10,7 +10,7 @@ from torch.nn import functional as F
 from dexmani_policy.common.validation import positive_int
 from dexmani_policy.models.action.backbones.transformer import ActionTransformer
 from dexmani_policy.models.embeddings import POS_ENCODING_BASE
-from dexmani_policy.models.layers import initialize_linear, modulate
+from dexmani_policy.models.layers import initialize_linear, modulate, split_projections
 
 # (robot type, joint role) in simulator action order. Roles 57–64 extend SAT.
 XARM7_XHAND_JOINTS = (
@@ -61,7 +61,6 @@ class GatedJointAttention(nn.Module):
         super().__init__()
         self.scale = dim_head ** -0.5
         self.heads = heads
-        self.dim_head = dim_head
         self.softclamp_value = softclamp_value
         dim_inner = dim_head * heads
 
@@ -70,14 +69,11 @@ class GatedJointAttention(nn.Module):
         self.to_actions_qkvg = nn.Linear(dim, 4 * dim_inner, bias=False)
         self.to_actions_out = nn.Linear(dim_inner, dim, bias=False)
 
-    def split_projections(self, x):
-        # [batch, tokens, projections * heads * width] -> one [batch, heads, tokens, width] per projection.
-        return x.unflatten(-1, (-1, self.heads, self.dim_head)).permute(2, 0, 3, 1, 4).unbind(0)
-
     def prepare_kv(self, context):
-        return self.split_projections(self.to_kv(self.rmsnorm(context)))
+        return split_projections(self.to_kv(self.rmsnorm(context)), self.heads, count=2)
 
-    def join_context(self, memory, action):
+    @staticmethod
+    def join_context(memory, action):
         if memory.shape[0] == action.shape[0]:
             return torch.cat((memory, action), dim=-2)
         # Each repeat sees the same observation tokens and only its own joint tokens.
@@ -86,17 +82,14 @@ class GatedJointAttention(nn.Module):
         return torch.cat((memory, action), dim=-2).flatten(0, 1)
 
     def forward(self, actions, context_kv):
-        mk, mv = context_kv
-        aq, ak, av, ag = self.split_projections(self.to_actions_qkvg(actions))
-        # These are the action rows of the upstream block-causal mask, all unmasked.
-        k = self.join_context(mk, ak)
-        v = self.join_context(mv, av)
-        sim = (aq * self.scale) @ k.transpose(-2, -1)
+        obs_k, obs_v = context_kv
+        q, k, v, gate = split_projections(self.to_actions_qkvg(actions), self.heads, count=4)
+        k = self.join_context(obs_k, k)
+        v = self.join_context(obs_v, v)
+        logits = (q * self.scale) @ k.transpose(-2, -1)
         if self.softclamp_value > 0:
-            sim = (sim / self.softclamp_value).tanh() * self.softclamp_value
-        attn = sim.softmax(dim=-1)
-        out = attn @ v
-        out = out * ag.sigmoid()
+            logits = (logits / self.softclamp_value).tanh() * self.softclamp_value
+        out = (logits.softmax(dim=-1) @ v) * gate.sigmoid()
         return self.to_actions_out(out.transpose(1, 2).flatten(2))
 
 
@@ -161,7 +154,8 @@ class SATBackbone(ActionTransformer):
         for block in self.blocks:
             # Preserve the Xavier scale of the original observation QKV projection.
             kv = block.attn.to_kv
-            bound = math.sqrt(6 / (kv.in_features + 3 * block.attn.heads * block.attn.dim_head))
+            dim_inner = kv.out_features // 2
+            bound = math.sqrt(6 / (kv.in_features + 3 * dim_inner))
             nn.init.uniform_(kv.weight, -bound, bound)
             nn.init.zeros_(block.adaLN_modulation[-1].weight)
         nn.init.zeros_(self.final_layer.adaLN_modulation[-1].weight)

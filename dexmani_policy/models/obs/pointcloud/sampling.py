@@ -39,15 +39,18 @@ def gather_points(points: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
     return points.gather(1, expanded).reshape(*index.shape, channels)
 
 
-@torch.no_grad()
-def sample_knn_patches(
-    xyz: torch.Tensor, num_patches: int, group_size: int, *, random_start: bool,
+def sample_point_patches(
+    pointcloud: torch.Tensor, num_points: int, num_patches: int, group_size: int, *, random_start: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return FPS centers and kNN member indices."""
-    if not 1 <= group_size <= xyz.size(1):
-        raise ValueError(f"Cannot sample {group_size} neighbors from {xyz.size(1)} points")
+    """Find patch neighborhoods in XYZ, then gather all channels with the same indices."""
     from pytorch3d.ops import knn_points
 
-    centers = sample_farthest_points(xyz, num_patches, random_start=random_start)
-    neighbors = knn_points(p1=centers, p2=xyz, K=group_size, return_sorted=False).idx
-    return centers, neighbors
+    with torch.autocast(device_type=pointcloud.device.type, enabled=False):
+        points = subsample_points(pointcloud, num_points, random_start=random_start)
+        xyz = points[..., :3]
+        if not 1 <= group_size <= xyz.size(1):
+            raise ValueError(f"Cannot sample {group_size} neighbors from {xyz.size(1)} points")
+        with torch.no_grad():
+            centers = sample_farthest_points(xyz, num_patches, random_start=random_start)
+            neighbors = knn_points(p1=centers, p2=xyz, K=group_size, return_sorted=False).idx
+        return gather_points(points, neighbors), centers

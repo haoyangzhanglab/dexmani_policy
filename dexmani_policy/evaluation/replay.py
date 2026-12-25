@@ -11,8 +11,9 @@ import numpy as np
 
 from dexmani_policy.common.actions import validate_control_dt
 from dexmani_policy.common.io import write_json
-from dexmani_policy.evaluation.frames import CAMERA_MODALITIES, EXPORT_MODALITIES, camera_views, export_frames
-from dexmani_policy.evaluation.recording import DEXJOCO_RNG_NAMES, initial_scene_state, load_replay
+from dexmani_policy.evaluation import CAMERA_MODALITIES, EXPORT_MODALITIES
+from dexmani_policy.evaluation.frames import camera_views, export_frames
+from dexmani_policy.evaluation.recording import DEXJOCO_RNG_NAMES, initial_scene_state, load_replay, output_path
 
 
 def load_episode(directory, eval_seed, episode_index):
@@ -87,22 +88,6 @@ def replay_steps(env, actions, sim):
     yield outcome
 
 
-def replay_metadata(protocol, episode, eval_seed, outcome, frames):
-    if any(episode[key] != value for key, value in outcome.items()):
-        warnings.warn("Replay outcome differs from evaluation", stacklevel=3)
-    sim = protocol["simulator"] == "dexmani_sim"
-    metadata = {
-        "replay_artifact": episode["replay_artifact"],
-        "simulator": protocol["simulator"], "task_name": protocol["task_name"],
-        "eval_seed": eval_seed, "episode_index": episode["episode_index"],
-        "action_space": "joint" if sim else "rotvec",
-        **outcome, **frames,
-    }
-    if sim:
-        metadata["episode_seed"] = episode["episode_seed"]
-    return metadata
-
-
 def replay_episode(
     eval_dir: str | Path, eval_seed: int, episode_index: int, *, width: int = 640, height: int = 480,
     cameras: Sequence[str] = ("all",), modalities: Sequence[str] = CAMERA_MODALITIES,
@@ -129,21 +114,27 @@ def replay_episode(
 
     if output_dir is None:
         output_dir = directory / "exports" / f"seed_{eval_seed}" / f"episode_{episode_index:03d}_{width}x{height}"
-    output = Path(output_dir).expanduser().resolve()
-    if output.exists() and any(output.iterdir()):
-        raise FileExistsError(f"Export directory must be empty: {output}")
-    output.parent.mkdir(parents=True, exist_ok=True)
+    output = output_path(output_dir)
     with TemporaryDirectory(dir=output.parent, prefix=f".{output.name}-") as temporary:
         staging = Path(temporary)
         with replay_environment(protocol, state, eval_seed=eval_seed, episode_seed=episode_seed,
                                 width=width, height=height, model_point_cloud=model_point_cloud) as (env, dt):
             validate_control_dt(dt, protocol["control_dt_s"])
-            if fps is None:
+            if "rgb" in selected and fps is None:
                 fps = 1 / dt if sim else env.metadata["render_fps"]
             frames, outcome = export_frames(
                 staging, env, replay_steps(env, actions, sim), num_actions=len(actions), sim=sim, dt=dt, fps=fps,
                 width=width, height=height, views=views, modalities=selected, stride=frame_stride,
             )
-        write_json(staging / "metadata.json", replay_metadata(protocol, episode, eval_seed, outcome, frames))
+        if any(episode[key] != value for key, value in outcome.items()):
+            warnings.warn("Replay outcome differs from evaluation", stacklevel=2)
+        metadata = {
+            "replay_artifact": episode["replay_artifact"], "simulator": simulator, "task_name": task,
+            "eval_seed": eval_seed, "episode_index": episode_index, "action_space": "joint" if sim else "rotvec",
+            **outcome, **frames,
+        }
+        if sim:
+            metadata["episode_seed"] = episode_seed
+        write_json(staging / "metadata.json", metadata)
         staging.rename(output)
     return output

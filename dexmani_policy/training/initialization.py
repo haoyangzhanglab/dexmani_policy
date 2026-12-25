@@ -20,7 +20,7 @@ def weights_sha256(*states):
 def initialize_policy(cfg, dataset, *, inherited=None):
     """Fit new fields on the training split, preserving the coordinates of any prior."""
     source = cfg["initialization"].get("rgb")
-    if "rgb" in cfg["policy"]["encoder"]:
+    if "rgb" in cfg["initialization"]:
         from dexmani_policy.models.obs.rgb.base import resolve_rgb_architecture
 
         resolve_rgb_architecture(cfg["policy"]["encoder"]["rgb"], source)

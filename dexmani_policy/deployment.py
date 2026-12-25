@@ -48,9 +48,10 @@ def load_policy(
     action_steps=None, device="cuda:0", seed=0, compile_mode=None,
 ):
     """Restore the policy and its effective settings for inference or evaluation."""
-    path = Path(path).expanduser().resolve()
+    path = Path(path).expanduser()
     if path.is_dir():
-        path = (path / "checkpoints/latest.pt").resolve()
+        path = path / "checkpoints/latest.pt"
+    path = path.resolve()
     checkpoint = load_checkpoint(path)
     cfg = checkpoint["effective_config"]
     step = checkpoint["global_step"]
@@ -62,8 +63,9 @@ def load_policy(
         raise ValueError("Requested EMA weights are absent; select raw explicitly")
     del checkpoint
 
-    # Keep the checkpoint's training recipe intact when overriding the sampling protocol.
-    decoder = cfg["policy"]["decoder"].copy()
+    # Override only the decoder. The recorded training recipe stays unchanged.
+    policy_cfg = cfg["policy"].copy()
+    decoder = policy_cfg.get("decoder", {}).copy()
     for key, value in (
         ("num_inference_steps", inference_steps), ("sampler", sampler),
         ("timestep_spacing", timestep_spacing), ("inference_init", inference_init),
@@ -72,24 +74,25 @@ def load_policy(
             if key not in decoder:
                 raise ValueError(f"{cfg['policy_name']} does not support overriding {key}")
             decoder[key] = value
+    if decoder:
+        policy_cfg["decoder"] = decoder
 
-    inference_cfg = dict(cfg, policy=dict(cfg["policy"], decoder=decoder))
     with torch.random.fork_rng(devices=[]):
-        model = build_policy(inference_cfg, state_dict=state)
+        model = build_policy(dict(cfg, policy=policy_cfg), state_dict=state)
     model.to(device=device, dtype=torch.float32).eval()
-    if "rgb" in cfg["policy"]["encoder"] and model.obs_encoder.rgb_encoder.tune_mode == "lora":
+    if "rgb" in policy_cfg["encoder"]:
         rgb_encoder = model.obs_encoder.rgb_encoder
-        rgb_encoder.backbone = rgb_encoder.backbone.merge_and_unload(safe_merge=True)
+        if rgb_encoder.tune_mode == "lora":
+            rgb_encoder.backbone = rgb_encoder.backbone.merge_and_unload(safe_merge=True)
     # RTC only differentiates the noisy action, never the deployed weights.
     model.requires_grad_(False)
     if compile_mode is not None:
         model.compile_backbone(mode=compile_mode)
-    if action_steps is None:
-        action_steps = cfg["n_action_steps"]
+    steps = cfg["n_action_steps"] if action_steps is None else action_steps
     info = PolicyInfo(
         checkpoint_path=str(path),
         weights=weights,
-        inference_steps=decoder["num_inference_steps"],
+        inference_steps=decoder.get("num_inference_steps", 1),
         sampler=decoder.get("sampler"),
         timestep_spacing=decoder.get("timestep_spacing"),
         inference_init=decoder.get("inference_init"),
@@ -98,7 +101,7 @@ def load_policy(
         task_name=cfg["task_name"],
         observation_fields=tuple(cfg["dataset"]["sensor_modalities"]),
         n_obs_steps=cfg["n_obs_steps"],
-        n_action_steps=validate_action_steps(action_steps, model.future_steps),
+        n_action_steps=validate_action_steps(steps, model.future_steps),
         future_steps=model.future_steps,
         control_action_dim=cfg["shape_meta"]["action"][-1],
         action_mode={"action": "joint", "action_ee": "eef", "action_rotvec": "eef_rotvec"}[cfg["action_key"]],
@@ -131,14 +134,6 @@ class PolicyRuntime:
             if min(available, patch["num_points"]) < required:
                 raise ValueError(f"point_cloud: encoder requires at least {required} points")
 
-    def evaluation_dataset(self, path):
-        """Read unaugmented windows with training-time alignment, regardless of execution overrides."""
-        from dexmani_policy.datasets.demonstrations import DemonstrationDataset
-
-        return DemonstrationDataset(
-            self.config, mask_action_padding=self.model.mask_action_padding, evaluation_path=path,
-        )
-
     def reset_episode(self, *, seed=None):
         self.generator.manual_seed(self.generator.initial_seed() if seed is None else seed)
 
@@ -154,11 +149,11 @@ class PolicyRuntime:
             value = value[-n_obs_steps:]
             if name in POINT_CLOUD_FIELDS:
                 value = value[..., :width]
+            elif name == "rgb" and self.calibrated_rgb_hw is not None and value.shape[1:3] != self.calibrated_rgb_hw:
+                raise ValueError(f"Calibrated RGB requires resolution {self.calibrated_rgb_hw}")
             value = np.ascontiguousarray(value, dtype=frame_dtype(name))
             validate_frames(name, value)
             batch[name] = value[None]
-        if self.calibrated_rgb_hw is not None and batch["rgb"].shape[2:4] != self.calibrated_rgb_hw:
-            raise ValueError(f"Calibrated RGB requires resolution {self.calibrated_rgb_hw}")
         tensors = observation_tensors(batch, self.config["policy"]["encoder"].get("rgb"))
         return {name: tensor.to(self.generator.device, non_blocking=True) for name, tensor in tensors.items()}
 

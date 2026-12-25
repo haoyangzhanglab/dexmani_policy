@@ -1,0 +1,32 @@
+defaults:
+  - common/xyzrgb
+  - common/consistency_flow
+  - _self_
+  - eval: dexmani_sim
+
+policy_name: semgeoflow
+
+dataset:
+  max_train_episodes: 80
+
+policy:
+  _target_: dexmani_policy.policies.semgeoflow.SemGeoFlowPolicy
+  encoder:
+    patch:
+      num_points: 1024
+      num_patches: 128
+      group_size: 32
+      fps_random_start: true
+      geometry_scale: 0.10
+      local_hidden_dim: 32
+      channels: 192
+    appearance:
+      rgb_hidden_dim: 16
+      rgb_feature_dim: 32
+    appearance_dropout_prob: 0.1
+    spatial:
+      depth: 2
+      num_heads: 8
+      mlp_ratio: 2.0
+      rope_scale: 0.05
+      rope_base: 100.0

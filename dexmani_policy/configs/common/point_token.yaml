@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+  - xyzrgb
+  - _self_
+
+policy:
+  encoder:
+    num_points: 256
+    fps_random_start: true
+    pc_out_dim: 128

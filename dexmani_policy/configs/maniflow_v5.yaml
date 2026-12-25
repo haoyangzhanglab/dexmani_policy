@@ -1,9 +1,0 @@
-defaults:
-  - common/maniflow_patch
-  - _self_
-  - eval: dexmani_sim
-
-policy_name: maniflow_v5
-
-policy:
-  state_fusion: token

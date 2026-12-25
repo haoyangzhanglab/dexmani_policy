@@ -32,8 +32,10 @@ def training_run(cfg: dict, *, resume_step=0):
                     metrics.truncate(metrics.tell() - len(line))
                     break
 
-        def log(data, step):
-            line = json.dumps({"step": step, **data}, ensure_ascii=False, allow_nan=False)
+        def log(step, scalars):
+            record = {"step": step}
+            record.update((f"train/{key}", value) for key, value in scalars.items())
+            line = json.dumps(record, ensure_ascii=False, allow_nan=False)
             metrics.write((line + "\n").encode())
             metrics.flush()
 
@@ -49,4 +51,4 @@ def training_run(cfg: dict, *, resume_step=0):
         for sig in (signal.SIGINT, signal.SIGTERM):
             previous = signal.signal(sig, request_stop)
             resources.callback(signal.signal, sig, previous)
-        yield log, lambda: received
+        yield directory / "checkpoints/latest.pt", log, lambda: received

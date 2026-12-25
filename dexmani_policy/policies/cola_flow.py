@@ -7,7 +7,7 @@ from dexmani_policy.common.normalizer import FieldNormalizer
 from dexmani_policy.models.action.backbones.ditx import DiTX
 from dexmani_policy.models.action.denoising.flow import RectifiedFlow
 from dexmani_policy.models.action.hand_codec.temporal_vae import TemporalActionVAE
-from dexmani_policy.models.obs.fusion.semantic_point import SemanticPointObsEncoder
+from dexmani_policy.models.obs.point_token import PointTokenObsEncoder
 from dexmani_policy.policies.base import DenoisingPolicy
 
 
@@ -21,7 +21,7 @@ class CoLAFlowPolicy(DenoisingPolicy):
         super().__init__(horizon, n_obs_steps, center_rotvec=center_rotvec)
         validate_single_arm_dexjoco(action_dim, encoder)
 
-        self.obs_encoder = SemanticPointObsEncoder(n_obs_steps=n_obs_steps, **encoder)
+        self.obs_encoder = PointTokenObsEncoder(n_obs_steps=n_obs_steps, **encoder)
         action_vae = TemporalActionVAE(action_dim=action_dim, horizon=horizon, **vae)
         action_backbone = DiTX(
             horizon=action_vae.num_segments, action_dim=action_vae.latent_dim, n_obs_steps=n_obs_steps,

@@ -1,5 +1,5 @@
 defaults:
-  - common/semantic_point
+  - common/point_token
   - common/dit_flow
   - _self_
   - eval: dexjoco

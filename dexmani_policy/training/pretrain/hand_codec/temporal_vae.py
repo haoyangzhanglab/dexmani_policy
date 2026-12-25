@@ -2,7 +2,6 @@
 
 import numpy as np
 import torch
-from torch import nn
 from torch.nn import functional as F
 
 from dexmani_policy.common.io import load_checkpoint, module_state
@@ -23,7 +22,6 @@ class CoLAVAEPretraining(BasePolicy):
         super().__init__(horizon, n_obs_steps, center_rotvec=center_rotvec)
         if action_dim != 22:
             raise ValueError("Temporal VAE requires single-arm DexJoCo actions (22 dimensions)")
-        self.obs_encoder = nn.Identity()
         self.action_decoder = TemporalActionVAE(action_dim, horizon=horizon, **vae)
         self.kl_weight = kl_weight
         self.smooth_weight = smooth_weight if self.action_decoder.num_segments > 1 else 0.0

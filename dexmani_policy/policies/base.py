@@ -30,7 +30,7 @@ class BasePolicy(nn.Module):
         self.action_start_index, self.future_steps = action_window(horizon, n_obs_steps)
         self.center_rotvec = center_rotvec
 
-    def preprocess_obs(self, obs_dict: dict) -> dict:
+    def encode_obs(self, obs_dict: dict) -> torch.Tensor:
         # Flattening without checking the history can mix frames from different samples.
         frames = self.normalizer.normalize(obs_dict)
         expected = (next(iter(frames.values())).shape[0], self.n_obs_steps)
@@ -38,10 +38,7 @@ class BasePolicy(nn.Module):
             if value.shape[:2] != expected:
                 raise ValueError(f"{key} requires [B,T]={expected}, got {tuple(value.shape[:2])}")
             frames[key] = value.flatten(0, 1)
-        return frames
-
-    def encode_obs(self, obs_dict: dict) -> torch.Tensor:
-        return self.obs_encoder(self.preprocess_obs(obs_dict))
+        return self.obs_encoder(frames)
 
     def encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
         """Continuous policies use normalized actions directly as training targets."""

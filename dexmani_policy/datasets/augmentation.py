@@ -1,17 +1,13 @@
-from collections.abc import Callable
 from functools import partial
 
 import numpy as np
 import torch
 
-from dexmani_policy.common.observations import CALIBRATED_POINT_CLOUD_FIELDS
-
 BT601_LUMA = (0.299, 0.587, 0.114)
 
 
-def jitter_point_colors(points, rng, *, brightness, contrast, saturation):
+def jitter_point_colors(rgb, rng, *, brightness, contrast, saturation):
     """Apply one set of color factors across the observation window."""
-    rgb = points[..., -3:].copy()
     if brightness:
         rgb += rng.uniform(-brightness, brightness)
     if contrast:
@@ -26,23 +22,20 @@ def jitter_point_colors(points, rng, *, brightness, contrast, saturation):
         gray *= 1 - factor
         rgb *= factor
         rgb += gray[..., None]
-    np.clip(rgb, 0, 1, out=points[..., -3:])
+    np.clip(rgb, 0, 1, out=rgb)
 
 
 def add_noise(values, rng, *, noise_std):
     """Add Gaussian noise clipped at two standard deviations in raw observation units."""
+    if not noise_std:
+        return
     limit = 2 * noise_std
     noise = rng.normal(0, noise_std, values.shape)
     np.clip(noise, -limit, limit, out=noise)
     values += noise.astype(values.dtype, copy=False)
 
 
-def jitter_xyz(points, rng, *, noise_std):
-    if noise_std:
-        add_noise(points[..., :3], rng, noise_std=noise_std)
-
-
-def build_rgb_augmentation(brightness, contrast, saturation, hue, grayscale_prob, prob) -> Callable | None:
+def build_rgb_augmentation(brightness, contrast, saturation, hue, grayscale_prob, prob):
     """Bind one torchvision transform for all batches of uint8 RGB windows."""
     jitter = any((brightness, contrast, saturation, hue))
     if not prob or not (jitter or grayscale_prob):
@@ -56,16 +49,7 @@ def build_rgb_augmentation(brightness, contrast, saturation, hue, grayscale_prob
     if grayscale_prob:
         operations.append(v2.RandomGrayscale(p=grayscale_prob))
     operations.append(v2.ToDtype(torch.uint8, scale=True))
-    transform = v2.Compose(operations) if prob == 1 else v2.RandomApply(operations, p=prob)
-    return partial(augment_rgb_windows, transform)
-
-
-def augment_rgb_windows(transform, rgb, seeds):
-    """Draw one set of color factors per TCHW window."""
-    with torch.random.fork_rng(devices=[]):
-        for window, seed in zip(rgb, seeds, strict=True):
-            torch.default_generator.manual_seed(seed)
-            window.copy_(transform(window))
+    return v2.Compose(operations) if prob == 1 else v2.RandomApply(operations, p=prob)
 
 
 def build_augmentations(frame_shapes, *, pc=None, state=None):
@@ -73,12 +57,12 @@ def build_augmentations(frame_shapes, *, pc=None, state=None):
     pc = pc or {}
     state = state or {}
     operations = (
-        ("point_cloud", jitter_xyz, pc.get("coord_noise")),
-        ("point_cloud", jitter_point_colors, pc.get("color")),
-        ("joint_state", add_noise, state.get("noise")),
+        ("point_cloud", slice(3), add_noise, pc.get("coord_noise")),
+        ("point_cloud", slice(-3, None), jitter_point_colors, pc.get("color")),
+        ("joint_state", slice(None), add_noise, state.get("noise")),
     )
     augmentations = []
-    for field, transform, options in operations:
+    for field, channels, transform, options in operations:
         if not options:
             continue
         kwargs = options.copy()
@@ -89,17 +73,16 @@ def build_augmentations(frame_shapes, *, pc=None, state=None):
             raise ValueError("Augmentation probability must be in [0,1]")
         if transform is jitter_point_colors and frame_shapes[field][-1] < 6:
             raise ValueError("Point color augmentation requires XYZRGB channels")
-        if transform is jitter_xyz and kwargs["noise_std"] and CALIBRATED_POINT_CLOUD_FIELDS.issubset(frame_shapes):
-            raise ValueError("Calibrated RGB/point clouds cannot use independent XYZ coordinate noise")
-        augmentations.append((field, prob, partial(transform, **kwargs)))
+        augmentations.append((field, channels, prob, partial(transform, **kwargs)))
     return augmentations
 
 
 def augment_windows(batch, augmentations, seeds):
     """Each gathered window is writable and has its own RNG stream, even after resume."""
     rng = np.random.RandomState(0)
+    views = [(batch[key][..., channels], p, fn) for key, channels, p, fn in augmentations]
     for i, seed in enumerate(seeds):
         rng.seed([seed & 0xFFFFFFFF, seed >> 32])
-        for field, probability, transform in augmentations:
+        for values, probability, transform in views:
             if rng.random() < probability:
-                transform(batch[field][i], rng)
+                transform(values[i], rng)

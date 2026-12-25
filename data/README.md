@@ -10,8 +10,8 @@
 [安装依赖](../README.md#安装与数据准备)后，在仓库根目录按需运行[下载脚本](../scripts/download_pretrained.sh)。
 
 ```bash
-./scripts/download_pretrained.sh dinov3  # 语义点云配方默认使用
-./scripts/download_pretrained.sh dinov2  # 配合 vision=dinov2
+./scripts/download_pretrained.sh dinov3  # 配合 dp vision=dinov3
+./scripts/download_pretrained.sh dinov2  # 配合 dp vision=dinov2
 ```
 
 已有权重时，选择对应的 `vision`，用 `initialization.rgb=/path/to/model` 指向包含 `config.json` 和 `model.safetensors` 的目录。

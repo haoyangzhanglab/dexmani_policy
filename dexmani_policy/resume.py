@@ -3,6 +3,8 @@
 import argparse
 from pathlib import Path
 
+from dexmani_policy.common.io import load_checkpoint
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -13,13 +15,16 @@ def main(argv=None):
     parser.add_argument("--num-workers", type=int)
     args = parser.parse_args(argv)
 
-    from hydra.utils import get_method
-
-    from dexmani_policy.common.io import load_checkpoint
-
     directory = args.run.expanduser().resolve()
     checkpoint = load_checkpoint(directory / "checkpoints/latest.pt")
     cfg = checkpoint["effective_config"]
+    step = checkpoint["global_step"]
+    if step >= cfg["training"]["total_steps"]:
+        print(f"Training already complete at step {step}")
+        return
+
+    from hydra.utils import get_method
+
     cfg["output_dir"] = str(directory)
     if args.device is not None:
         cfg["training"]["device"] = args.device
@@ -27,10 +32,8 @@ def main(argv=None):
         cfg["zarr_path"] = args.zarr_path
     if args.num_workers is not None:
         cfg["dataloader"]["num_workers"] = args.num_workers
-    cfg["max_updates"] = args.max_updates
-    if checkpoint["global_step"] >= cfg["training"]["total_steps"]:
-        print(f"Training already complete at step {checkpoint['global_step']}")
-        return
+    if args.max_updates is not None:
+        cfg["max_updates"] = args.max_updates
 
     get_method(cfg["_target_"])(cfg, checkpoint=checkpoint)
 

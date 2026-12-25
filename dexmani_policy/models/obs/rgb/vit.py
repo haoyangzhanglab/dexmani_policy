@@ -31,11 +31,10 @@ class ViTEncoder(RGBEncoder):
     def __init__(
         self, kind: Literal["dinov2", "dinov3"], *, architecture: dict,
         tune_mode: Literal["freeze", "full", "lora"],
-        readout: Literal["avg", "cls", "patches"],
-        out_dim: int | None = None, **preprocess,
+        readout: Literal["avg", "cls"], out_dim: int | None, **preprocess,
     ):
         super().__init__(**preprocess)
-        if readout not in ("avg", "cls", "patches"):
+        if readout not in ("avg", "cls"):
             raise ValueError(f"Unsupported ViT readout: {readout}")
 
         self.kind = kind
@@ -59,8 +58,7 @@ class ViTEncoder(RGBEncoder):
         height, width = self.image_size
         if height % patch_h or width % patch_w:
             raise ValueError(f"RGB image_size {self.image_size} must be divisible by patch size {(patch_h, patch_w)}")
-        self.patch_grid = (height // patch_h, width // patch_w)
-        self.out_dim = hidden_dim if out_dim is None else int(out_dim)
+        self.out_dim = hidden_dim if out_dim is None else out_dim
         self.proj = nn.Identity() if self.out_dim == hidden_dim else nn.Linear(hidden_dim, self.out_dim)
 
         if tune_mode == "lora":
@@ -80,27 +78,11 @@ class ViTEncoder(RGBEncoder):
             }
             backbone.load_state_dict(state)
 
-    def forward_intermediates(self, rgb: torch.Tensor, layer_indices: list[int]) -> list[torch.Tensor]:
-        """Return unnormalized DINOv3 patch tokens [BT, P, D] in block order."""
-        if self.kind != "dinov3":
-            raise ValueError("Intermediate patch features require DINOv3")
-        # EVA already strips the CLS and register tokens from each intermediate.
-        return self.backbone.forward_intermediates(
-            self.preprocess(rgb), indices=layer_indices, output_fmt="NLC",
-            norm=False, stop_early=True, intermediates_only=True,
-        )
-
     def forward(self, rgb: torch.Tensor) -> torch.Tensor:
-        """Read a global vector or a BCHW feature grid from the final normalized tokens."""
         rgb = self.preprocess(rgb)
         if self.kind == "dinov3":
             tokens = self.backbone.forward_features(rgb)
         else:
             tokens = self.backbone(pixel_values=rgb, return_dict=True).last_hidden_state
-        if self.readout == "cls":
-            return self.proj(tokens[:, 0])
-        # Only spatial tokens have image coordinates. Skip CLS and any registers.
-        patches = tokens[:, self.num_prefix_tokens:]
-        if self.readout == "avg":
-            return self.proj(patches.mean(dim=1))
-        return self.proj(patches).transpose(1, 2).unflatten(-1, self.patch_grid)
+        pooled = tokens[:, 0] if self.readout == "cls" else tokens[:, self.num_prefix_tokens:].mean(dim=1)
+        return self.proj(pooled)

@@ -2,7 +2,7 @@
 
 import argparse
 
-from dexmani_policy.evaluation.evaluator import DEFAULT_EPISODES_PER_SEED, DEFAULT_EVAL_SEEDS, evaluate_policy
+from dexmani_policy.evaluation import DEFAULT_EPISODES_PER_SEED, DEFAULT_EVAL_SEEDS
 
 
 def main(argv=None):
@@ -30,7 +30,11 @@ def main(argv=None):
     parser.add_argument("--save-replay", action="store_true", help="Save controls and reset state for replay")
     parser.add_argument("--skip-intermediate-observations", action=argparse.BooleanOptionalAction,
                         help="Only read frames used for inference (default when not recording video)")
-    evaluate_policy(**vars(parser.parse_args(argv)))
+    args = parser.parse_args(argv)
+
+    from dexmani_policy.evaluation.evaluator import evaluate_policy
+
+    evaluate_policy(**vars(args))
 
 
 if __name__ == "__main__":

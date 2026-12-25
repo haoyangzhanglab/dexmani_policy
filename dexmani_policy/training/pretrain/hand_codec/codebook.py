@@ -5,43 +5,31 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from dexmani_policy.common.io import atomic_path, load_checkpoint
+from dexmani_policy.common.io import atomic_path
 from dexmani_policy.common.normalizer import FieldNormalizer
 from dexmani_policy.models.action.hand_codec.codebook import LEARNED_RVQ_WEIGHTS
-from dexmani_policy.models.action.hand_codec.reindex import ordered_hand_poses
-from dexmani_policy.models.action.hand_codec.vqvae import HandVQVAE
 from dexmani_policy.training.initialization import initialize_policy, weights_sha256
 
 
-@torch.no_grad()
-def export_codebook(checkpoint_path: str | Path, output_path: str | Path, *, overwrite: bool = False) -> int:
-    output = Path(output_path)
-    if output.exists() and not overwrite:
-        raise FileExistsError(f"Codebook already exists at {output}. Pass overwrite=True to replace it.")
+def export_codebook(output: Path, poses, epoch, checkpoint):
+    if output.exists():
+        raise FileExistsError(f"Codebook already exists at {output}")
 
-    checkpoint = load_checkpoint(checkpoint_path)
     export = checkpoint["codebook_export"]
     learned = LEARNED_RVQ_WEIGHTS[export]
-    # The checkpoint supplies every parameter and EMA buffer for this read-only export.
-    with torch.device("meta"):
-        model = HandVQVAE(**checkpoint["model_config"])
-    model.load_state_dict(checkpoint["model_state"], assign=True)
-    model.float().eval()
     state = checkpoint["normalizer_state"]
     scale, offset = state["scale"], state["offset"]
-    poses = ordered_hand_poses(model, checkpoint["hand_bounds"], scale, offset, use_learned_weights=learned)
     table = dict(
         hand_prototypes=poses,
         hand_normalizer_scale=torch.ones_like(scale) if learned else scale,
         hand_normalizer_offset=torch.zeros_like(offset) if learned else offset,
         codebook_export=export,
         task_name=checkpoint["task_name"],
-        epoch=checkpoint["epoch"],
+        epoch=epoch,
         **checkpoint["training_data"],
     )
     with atomic_path(output) as temporary, temporary.open("wb") as file:
         np.savez(file, **table)
-    return len(poses)
 
 
 def initialize_dqrise(cfg, dataset):

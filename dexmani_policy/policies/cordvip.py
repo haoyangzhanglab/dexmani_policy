@@ -1,6 +1,6 @@
 """CordViP diffusion conditioned on hand-object interactions."""
 
-from dexmani_policy.models.obs.intermediate.cordvip import CordViPEncoder
+from dexmani_policy.models.obs.correspondence.cordvip import CordViPEncoder
 from dexmani_policy.policies.dp import DiffusionPolicy
 
 

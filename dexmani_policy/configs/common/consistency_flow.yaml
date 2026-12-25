@@ -1,0 +1,19 @@
+# @package _global_
+defaults:
+  - ditx
+  - _self_
+
+policy:
+  backbone:
+    n_layers: 12
+    target_t_embed_dim: 128
+
+  decoder:
+    action_repeat: 1
+    denoise_timesteps: 10
+    num_inference_steps: 10
+    flow_batch_ratio: 0.75
+    t_sample_mode_for_flow: beta
+    t_sample_mode_for_consistency: discrete
+    dt_sample_mode_for_consistency: uniform
+    target_t_sample_mode: relative
