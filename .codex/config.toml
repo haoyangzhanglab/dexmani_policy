@@ -3,17 +3,12 @@
 model_verbosity = "low"
 web_search = "live"
 
-developer_instructions = """
-本地验证优先使用已激活的项目环境。若当前 Python 缺少依赖，可用 `conda run -n policy python ...`。
-仅核对单个 Hydra 训练配方时，在训练命令末尾加 `--cfg job --resolve`，避免启动训练。
-"""
-
 approval_policy = "on-request"
 approvals_reviewer = "auto_review"
 sandbox_mode = "workspace-write"
 
 [sandbox_workspace_write]
-network_access = false
+network_access = true
 
 [agents]
-max_concurrent_threads_per_session = 2
+max_concurrent_threads_per_session = 8
