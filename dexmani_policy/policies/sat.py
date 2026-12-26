@@ -4,7 +4,7 @@ from typing import Any
 
 from dexmani_policy.models.action.backbones.sat import PANDA_EEF_ALLEGRO_JOINTS, XARM7_XHAND_JOINTS, SATBackbone
 from dexmani_policy.models.action.denoising.flow import RectifiedFlow
-from dexmani_policy.models.obs.encoders.point_tokens import ProjectedPointTokenizer
+from dexmani_policy.models.obs.point_tokens import ProjectedPointTokenizer
 from dexmani_policy.policies.base import DenoisingPolicy
 
 
@@ -26,8 +26,8 @@ class SATPolicy(DenoisingPolicy):
     ) -> None:
         super().__init__(horizon, n_obs_steps, center_rotvec=center_rotvec)
         joints = PANDA_EEF_ALLEGRO_JOINTS if encoder["state_key"] == "proprio" else XARM7_XHAND_JOINTS
-        if (horizon, action_dim) != (16, len(joints)):
-            raise ValueError("SAT requires horizon=16 and actions matching the single-arm layout")
+        if action_dim != len(joints):
+            raise ValueError("SAT actions must match the single-arm joint layout")
 
         self.obs_encoder = ProjectedPointTokenizer(n_obs_steps, backbone["hidden_dim"], **encoder)
         action_backbone = SATBackbone(horizon=horizon, joints=joints, **backbone)

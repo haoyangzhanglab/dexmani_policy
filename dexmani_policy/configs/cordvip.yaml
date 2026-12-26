@@ -1,30 +1,65 @@
 defaults:
-  - common/diffusion
+  - common/train
   - _self_
   - platform: dexmani_sim
 
 policy_name: cordvip
+horizon: 16  # U-Net 要求 horizon 能被 2 ** (len(down_dims) - 1) 整除。
 n_obs_steps: 3
+n_action_steps: 8  # 默认执行步数，训练窗口末尾最多填充 n_action_steps - 1 帧。
 
 initialization:
-  _target_: dexmani_policy.training.pretrain.obs.cordvip.initialize_cordvip
-  encoder: null  # 可指定预训练导出的 encoder.pt。
+  _target_: dexmani_policy.policies.cordvip.initialize_cordvip
+  encoder: null  # 从头训练。指定 encoder.pt 时一并加载点云和关节状态的归一化方式与统计量。
 
 dataset:
-  sensor_modalities: [hand_pointcloud, object_pointcloud, joint_state]
+  sensor_modalities: [hand_pointcloud, object_pointcloud, joint_state]  # 手和物体点云只使用 XYZ。
 
 normalization:
+  action: limits  # 动作始终在策略的训练示教上拟合。
+  # 以下点云设置和平台的 joint_state 设置仅在从头训练时生效。
   hand_pointcloud: limits
   object_pointcloud: limits
 
 policy:
   _target_: dexmani_policy.policies.cordvip.CordViPPolicy
-  encoder:
-    pc_dim: 3
-
   backbone:
     diffusion_step_embed_dim: 64
     down_dims: [512, 1024, 2048]
+    kernel_size: 5
+    n_groups: 8
+    cond_predict_scale: true
+
+  decoder:
+    action_repeat: 1  # 每条动作轨迹独立加噪的次数，复用观测特征。
+    clip_sample: true
+    num_training_steps: 100
+    num_inference_steps: 10
+    prediction_type: sample
+    sampler: ddim  # ddim 或 ddpm，仅影响推理。
+    timestep_spacing: leading  # trailing 从最后一个训练噪声级开始。
+
+dataloader:
+  batch_size: 128
+
+optimizer:
+  lr: 1.0e-4
+  weight_decay: 1.0e-6
+  betas: [0.95, 0.999]
+  obs_lr: 1.0e-4  # 设为 0 冻结整个观测编码器。
+  obs_weight_decay: 1.0e-6
+
+ema:
+  update_after_step: 0
+  inv_gamma: 1.0
+  power: 0.75
+  min_value: 0.0
+  max_value: 0.9999
 
 training:
+  total_steps: 50000
+  lr_warmup_steps: 500
+  lr_min_ratio: 0.0
   max_grad_norm: 0
+  use_bfloat16: false
+  compile_mode: null

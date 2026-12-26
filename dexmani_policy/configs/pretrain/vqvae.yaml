@@ -11,6 +11,14 @@ zarr_path: robot_data/dexmani_sim/${task_name}.zarr
 action_key: action
 codebook_export: equal_weight_pc1_radians
 
+# 与下游策略使用相同的窗口筛选示教。
+horizon: 16
+n_obs_steps: 2
+n_action_steps: 8
+
+dataloader:
+  batch_size: 128
+
 model:
   latent_dim: 256
   hidden_dim: 512
@@ -25,11 +33,15 @@ model:
 
 optimizer:
   lr: 3.0e-4
+  weight_decay: 1.0e-6
+  betas: [0.95, 0.999]
 
 training:
   seed: 233
   device: cuda
   num_epochs: 1500
   lr_warmup_steps: 150
+  lr_min_ratio: 0.0
+  max_grad_norm: 0.0
   enc_loss_weight: 3.0  # L1 重建损失权重。
   vq_loss_weight: 5.0  # commitment loss 权重。

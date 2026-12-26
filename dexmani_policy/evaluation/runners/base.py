@@ -32,14 +32,14 @@ class EpisodeRunner:
         self,
         policy: PolicyRuntime,
         *,
-        env_kwargs: dict[str, Any] | None = None,
+        env_kwargs: dict[str, Any],
         video: bool = False,
         save_replay: bool = False,
         skip_intermediate_observations: bool = False,
     ) -> None:
         self.policy = policy
         self.protocol_options: dict[str, Any] = {}
-        self.env_kwargs = dict(env_kwargs or {})
+        self.env_kwargs = env_kwargs.copy()
         self.video = video
         self.save_replay = save_replay
         self.skip_intermediate_observations = skip_intermediate_observations
@@ -119,11 +119,7 @@ class EpisodeRunner:
         with closing(self.episodes(eval_seed, episode_seeds)) as episodes:
             for index, (episode_seed, env, observation, state) in enumerate(episodes):
                 actions: list[NDArray[Any]] | None = [] if self.save_replay else None
-                result = {
-                    "episode_index": index,
-                    "episode_seed": episode_seed,
-                    **self.rollout(env, observation, episode_seed, actions),
-                }
+                result = {"episode_seed": episode_seed, **self.rollout(env, observation, episode_seed, actions)}
                 if self.video:
                     path = Path("videos") / f"seed_{eval_seed}" / f"episode_{index}.mp4"
                     fps = self.video_fps(env)

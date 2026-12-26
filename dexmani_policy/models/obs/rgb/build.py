@@ -1,4 +1,4 @@
-"""Resolve and build the RGB backbone selected by a vision recipe."""
+"""Resolve and build the RGB backbone for Diffusion Policy."""
 
 from collections.abc import Sequence
 from os.path import expanduser
@@ -11,7 +11,7 @@ def resolve_rgb_architecture(rgb: dict[str, Any], source: str | None) -> None:
     """Record the backbone architecture for checkpoint loading without the original weights."""
     if source is None and rgb["tune_mode"] != "full":
         raise ValueError("Frozen and LoRA backbones require initialization.rgb")
-    if rgb["name"] == "dinov2" and "architecture" not in rgb:
+    if rgb["name"] == "dinov2" and rgb["architecture"] is None:
         if source is None:
             raise ValueError("Set initialization.rgb or provide a DINOv2 architecture to train from scratch")
         from transformers import AutoConfig
@@ -20,14 +20,14 @@ def resolve_rgb_architecture(rgb: dict[str, Any], source: str | None) -> None:
 
 
 def build_rgb_encoder(
-    name: Literal["resnet", "dinov2", "dinov3"], image_size: Sequence[int], **config: Any
+    name: Literal["resnet", "dinov2", "dinov3"], architecture: dict[str, Any], image_size: Sequence[int], **config: Any
 ) -> RGBEncoder:
     # The observation loader resizes uint8 frames before color augmentation.
     del config["interpolation"], config["antialias"]
     if name == "resnet":
         from .resnet import ResNetEncoder
 
-        return ResNetEncoder(**config)
+        return ResNetEncoder(**architecture, **config)
     from .vit import ViTEncoder
 
-    return ViTEncoder(name, image_size=image_size, **config)
+    return ViTEncoder(name, architecture=architecture, image_size=image_size, **config)

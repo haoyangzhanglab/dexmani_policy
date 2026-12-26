@@ -84,7 +84,10 @@ class EpisodeStore:
             if source != key:
                 self.processing[key] = self.processing[source]
             array = self.data[key] = fields[source]
-            width = pc_dim if key in POINT_CLOUD_FIELDS else None
+            width = None
+            if key in POINT_CLOUD_FIELDS:
+                # Hand and object geometry always uses XYZ, including contact pretraining.
+                width = pc_dim if key == "point_cloud" else 3
             validate_frame_array(key, array, width=width)
             if array.shape[0] != num_frames:
                 raise ValueError(f"{key} must have {num_frames} frames, got {array.shape[0]}")

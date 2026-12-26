@@ -8,7 +8,7 @@ from dexmani_policy.common.actions import validate_single_arm_dexjoco
 from dexmani_policy.common.observations import PolicyBatch
 from dexmani_policy.common.rotation import quaternion_to_rotvec
 from dexmani_policy.models.action.backbones.hantoken import HanTokenBackbone
-from dexmani_policy.models.obs.encoders.point_tokens import ProjectedPointTokenizer
+from dexmani_policy.models.obs.point_tokens import ProjectedPointTokenizer
 from dexmani_policy.policies.base import BasePolicy
 
 
@@ -17,7 +17,6 @@ class HanTokenPolicy(BasePolicy):
 
     supported_action_keys = ("action_rotvec",)
     mask_action_padding = True
-    noise_shape = None
 
     def __init__(
         self,
@@ -26,7 +25,7 @@ class HanTokenPolicy(BasePolicy):
         action_dim: int,
         encoder: dict[str, Any],
         backbone: dict[str, Any],
-        center_rotvec: bool = False,
+        center_rotvec: bool,
     ) -> None:
         super().__init__(horizon, n_obs_steps, center_rotvec=center_rotvec)
         validate_single_arm_dexjoco(action_dim, state_key=encoder["state_key"], state_dim=encoder["state_dim"])

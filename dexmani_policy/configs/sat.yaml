@@ -1,13 +1,35 @@
 defaults:
-  - common/point_token
+  - common/train
   - _self_
   - platform: dexmani_sim
 
 policy_name: sat
+horizon: 16
+n_obs_steps: 2
+n_action_steps: 8  # 默认执行步数，训练窗口末尾最多填充 n_action_steps - 1 帧。
+
+dataset:
+  sensor_modalities: ["${policy.encoder.state_key}", point_cloud]
+  augmentation_cfg:
+    pc:
+      coord_noise: {noise_std: 0.002, prob: 1.0}
+      color: {brightness: 0.0625, contrast: 0.1, saturation: 0.1, prob: 0.1}
+    state:
+      noise: {noise_std: 0.0002, prob: 1.0}
+
+normalization:
+  action: limits
+  point_cloud: identity
 
 policy:
   _target_: dexmani_policy.policies.sat.SATPolicy
   encoder:
+    state_key: joint_state  # DexJoCo 使用 proprio，并关闭关节噪声。
+    state_out_dim: 64
+    pc_dim: 6
+    num_points: 256
+    fps_random_start: true
+    pc_out_dim: 128
     global_scene_token: false
 
   backbone:
@@ -21,5 +43,30 @@ policy:
   decoder:
     num_inference_steps: 10
     time_sample_mode: uniform
-    action_repeat: 1
+    action_repeat: 1  # 每条动作轨迹独立加噪的次数，复用观测特征。
     inference_init: zeros
+
+dataloader:
+  batch_size: 128
+
+optimizer:
+  lr: 1.0e-4
+  weight_decay: 1.0e-6
+  betas: [0.95, 0.999]
+  obs_lr: 1.0e-4  # 设为 0 冻结整个观测编码器。
+  obs_weight_decay: 1.0e-6
+
+ema:
+  update_after_step: 0
+  inv_gamma: 1.0
+  power: 0.75
+  min_value: 0.0
+  max_value: 0.9999
+
+training:
+  total_steps: 50000
+  lr_warmup_steps: 500
+  lr_min_ratio: 0.0
+  max_grad_norm: 1.0
+  use_bfloat16: false
+  compile_mode: reduce-overhead

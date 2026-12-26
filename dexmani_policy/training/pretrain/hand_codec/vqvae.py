@@ -1,10 +1,10 @@
-"""Train the hand state VQ-VAE, export its codebook and initialize DQ-RISE."""
+"""Train the hand state VQ-VAE and export its codebook."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 import torch
@@ -23,12 +23,8 @@ from dexmani_policy.models.action.representations.hand_codebook import (
     reindex_hand_states,
 )
 from dexmani_policy.training.data import min_episode_len
-from dexmani_policy.training.initialization import initialize_policy
 from dexmani_policy.training.optim import build_lr_scheduler, optimizer_step
 from dexmani_policy.training.run import init_run_dir
-
-if TYPE_CHECKING:
-    from dexmani_policy.datasets.demo import DemoDataset
 
 LEARNED_RVQ_WEIGHTS = {"equal_weight_pc1_radians": False, "xhand_learned_rvq_pc1": True}
 
@@ -42,18 +38,17 @@ def prepare_hand_data(
     store.validate_task(cfg["task_name"])
     cfg["zarr_path"] = store.path
     train, ids, _ = store.split(cfg["dataset"], min_episode_len(cfg))
-    cut = len(ids) - selection_count
-    if cut <= 0:
+    if selection_count >= len(ids):
         raise ValueError("XHand selection must leave at least one fitting demonstration")
-    data = cfg["training_data"] = {"train_episode_ids": ids[:cut], "selection_ids": ids[cut:]}
-    if store.source_ranges is not None:
-        data["episodes"] = store.episode_ranges(train)
+    # Both fitting and codebook selection consume the downstream policy's demonstration budget.
+    data = cfg["training_data"] = {"episodes": store.episode_ranges(train)}
     if key == "action_rotvec":
         data["train_group"] = store.dexjoco_group
 
     arm_dim, _ = arm_hand_dims(store.frame_shapes[key][-1])
     targets = None
     if selection_count:
+        data["selection_ids"] = ids[-selection_count:]
         val = train & np.isin(store.episode_ids, data["selection_ids"])
         targets = torch.from_numpy(store.read_episodes(key, val)[:, arm_dim:].copy())
         train &= ~val
@@ -178,35 +173,3 @@ def train_vqvae(config: dict[str, Any]) -> None:
     codebook_path = output_dir / "codebook.npz"
     export_codebook(codebook_path, export_poses, export_epoch, checkpoint)
     print(f"Saved {codebook_path} from epoch {export_epoch}")
-
-
-def initialize_dqrise(cfg: dict[str, Any], dataset: DemoDataset) -> torch.nn.Module:
-    """Fit arm coordinates on demonstrations and keep the exported hand coordinates."""
-    if cfg["normalization"]["action"] != "limits":
-        raise ValueError("DQ-RISE requires the codebook's limits normalization")
-    with np.load(Path(cfg["initialization"]["codebook"]).expanduser()) as data:
-        if cfg["action_key"] == "action_rotvec" and data["train_group"].item() != cfg["train_group"]:
-            raise ValueError("Codebook and policy use different DexJoCo randomization groups")
-        dataset.check_sources(
-            data["task_name"].item(),
-            data["train_episode_ids"].tolist(),
-            selection_ids=data["selection_ids"].tolist(),
-            episodes=data.get("episodes", ()),
-        )
-        cfg["codebook_export"] = data["codebook_export"].item()
-        poses = torch.from_numpy(data["hand_prototypes"])
-        hand = FieldNormalizer(
-            torch.from_numpy(data["hand_normalizer_scale"]), torch.from_numpy(data["hand_normalizer_offset"])
-        )
-    if not len(poses) or not torch.isfinite(poses).all():
-        raise ValueError("Hand prototypes must be nonempty and finite")
-    hand.validate("hand")
-    hand.check_width(poses)
-    cfg["policy"]["num_codes"] = len(poses)
-    model = initialize_policy(cfg, dataset)
-    model.hand_codebook.load_state_dict({"hand_prototypes": poses})
-    # Keep the arm in the policy's reference frame and the hand in the codebook's coordinates.
-    action = model.normalizer["action"]
-    action.scale[model.arm_dim :].copy_(hand.scale)
-    action.offset[model.arm_dim :].copy_(hand.offset)
-    return model

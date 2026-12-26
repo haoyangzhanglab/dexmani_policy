@@ -79,7 +79,7 @@ def build_augmentations(
         if not options:
             continue
         kwargs = options.copy()
-        prob = kwargs.pop("prob", 1.0)
+        prob = kwargs.pop("prob")
         if not prob:
             continue
         if not 0 <= prob <= 1:

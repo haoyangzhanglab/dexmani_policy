@@ -27,7 +27,9 @@ def load_episode(
     """Load the recorded controls and reset state for one evaluation episode."""
     result = json.loads((directory / "result_details.json").read_text())
     seeds = {row["eval_seed"]: row["episodes"] for row in result["seed_results"]}
-    episode = {row["episode_index"]: row for row in seeds[eval_seed]}[episode_index]
+    if episode_index < 0:
+        raise IndexError("Replay episode indices start at zero")
+    episode = seeds[eval_seed][episode_index]
     actions, state = load_replay(directory / episode["replay_artifact"])
     return result["protocol"], episode, actions, state
 

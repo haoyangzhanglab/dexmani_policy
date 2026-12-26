@@ -1,6 +1,6 @@
 # 第三方模型权重
 
-`data/pretrained/` 仅存放第三方公开发布的模型权重、配套配置和许可文件。当前[视觉配方](../dexmani_policy/models/obs/rgb/presets.py)支持以下两种 DINO 权重。
+`data/pretrained/` 仅存放第三方公开发布的模型权重、配套配置和许可文件。下载脚本与训练入口共用 [dp.yaml](../dexmani_policy/configs/dp.yaml) 中由 `vision` 选定的权重路径。
 
 | 权重来源 | 视觉配方 | 本地目录 |
 | --- | --- | --- |

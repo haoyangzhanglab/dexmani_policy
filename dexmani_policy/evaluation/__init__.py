@@ -11,5 +11,3 @@ EXPORT_MODALITIES = (*CAMERA_MODALITIES, "model_point_cloud")
 def validate_seeds(seeds: Sequence[int], name: str) -> None:
     if not seeds or len(set(seeds)) != len(seeds):
         raise ValueError(f"{name} must contain at least one seed and no duplicates")
-    if any(not 0 <= seed < 2**32 for seed in seeds):
-        raise ValueError(f"{name} must lie in [0, 2**32)")

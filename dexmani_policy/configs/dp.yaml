@@ -1,10 +1,40 @@
 defaults:
-  - common/diffusion
-  - vision: resnet18
+  - common/train
   - _self_
   - platform: dexmani_sim
 
 policy_name: dp
+horizon: 16  # U-Net 要求 horizon 能被 2 ** (len(down_dims) - 1) 整除。
+n_obs_steps: 2
+n_action_steps: 8  # 默认执行步数，训练窗口末尾最多填充 n_action_steps - 1 帧。
+
+# 用 vision=dinov2 等切换骨干。图像预处理和读出方式在 policy.encoder.rgb 中调整。
+vision: resnet18
+vision_options:
+  resnet18:
+    name: resnet
+    weights: null
+    tune_mode: full
+    architecture: {model_name: resnet18, norm_mode: group_norm, num_keypoints: 32}
+  resnet18_imagenet:
+    name: resnet
+    weights: DEFAULT
+    tune_mode: freeze
+    architecture: {model_name: resnet18, norm_mode: frozen_bn, num_keypoints: 32}
+  dinov2:
+    name: dinov2
+    weights: data/pretrained/dinov2-small
+    tune_mode: freeze
+    architecture: null  # 从权重目录的 config.json 读取。
+  dinov3:
+    name: dinov3
+    weights: data/pretrained/dinov3-small
+    tune_mode: freeze
+    architecture: {model_name: vit_small_patch16_dinov3}
+
+initialization:
+  _target_: dexmani_policy.policies.dp.initialize_dp
+  rgb: ${vision_options.${vision}.weights}
 
 dataset:
   stream_fields: [rgb]  # 图像按需解压。
@@ -21,17 +51,62 @@ dataset:
     prob: 0.1
 
 normalization:
-  rgb: identity
+  action: limits
 
 policy:
   _target_: dexmani_policy.policies.dp.DiffusionPolicy
   encoder:
-    state_key: joint_state
+    state_key: joint_state  # DexJoCo 使用 proprio，并关闭关节噪声。
     state_out_dim: 64
     rgb:
-      antialias: true  # Resize the full frame before color augmentation and padding.
-      readout: avg
+      name: ${vision_options.${vision}.name}
+      architecture: ${vision_options.${vision}.architecture}
+      tune_mode: ${vision_options.${vision}.tune_mode}
+      image_size: [224, 224]
+      image_mean: [0.485, 0.456, 0.406]
+      image_std: [0.229, 0.224, 0.225]
+      interpolation: bilinear
+      antialias: true  # 整帧缩放后再做颜色增强和填充。
+      readout: avg  # ResNet 还可选 spatial_softmax，DINO 可选 cls。
       out_dim: 512
 
+  backbone:
+    diffusion_step_embed_dim: 128
+    down_dims: [256, 512, 1024]
+    kernel_size: 5
+    n_groups: 8
+    cond_predict_scale: true
+
+  decoder:
+    action_repeat: 1  # 每条动作轨迹独立加噪的次数，复用观测特征。
+    clip_sample: true
+    num_training_steps: 100
+    num_inference_steps: 10
+    prediction_type: sample
+    sampler: ddim  # ddim 或 ddpm，仅影响推理。
+    timestep_spacing: leading  # trailing 从最后一个训练噪声级开始。
+
+dataloader:
+  batch_size: 128
+
+optimizer:
+  lr: 1.0e-4
+  weight_decay: 1.0e-6
+  betas: [0.95, 0.999]
+  obs_lr: 1.0e-4  # 设为 0 冻结整个观测编码器，含投影层和状态分支。
+  obs_weight_decay: 1.0e-6
+
+ema:
+  update_after_step: 0
+  inv_gamma: 1.0
+  power: 0.75
+  min_value: 0.0
+  max_value: 0.9999
+
 training:
+  total_steps: 50000
+  lr_warmup_steps: 500
+  lr_min_ratio: 0.0
+  max_grad_norm: 1.0
+  use_bfloat16: false
   compile_mode: reduce-overhead

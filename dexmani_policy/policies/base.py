@@ -24,6 +24,11 @@ class BasePolicy(ActionModel):
         self.n_obs_steps = n_obs_steps
         self.action_start_index, self.future_steps = action_window(horizon, n_obs_steps)
 
+    @property
+    def noise_shape(self) -> tuple[int, int] | None:
+        """Direct predictors only take observations. Samplers provide their noise shape."""
+        return None
+
     def prepare_for_inference(self) -> None:
         """Apply model-specific optimizations after restoring evaluation weights."""
 

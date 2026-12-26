@@ -1,29 +1,62 @@
 defaults:
-  - common/point_token
+  - common/train
   - _self_
   - platform: dexjoco
 
 policy_name: hantoken
+# 33 帧含 1 帧历史，预测从最后一帧观测开始的 32 步。
 horizon: 33
-n_action_steps: 16
+n_obs_steps: 2
+n_action_steps: 16  # 每次默认执行的步数。训练时按有效帧掩码忽略填充动作。
+
+dataset:
+  sensor_modalities: ["${policy.encoder.state_key}", point_cloud]
+  augmentation_cfg:
+    pc:
+      coord_noise: {noise_std: 0.002, prob: 1.0}
+      color: {brightness: 0.0625, contrast: 0.1, saturation: 0.1, prob: 0.1}
 
 normalization:
   action: mean_std
+  point_cloud: identity
 
 policy:
   _target_: dexmani_policy.policies.hantoken.HanTokenPolicy
+  encoder:
+    state_out_dim: 64
+    pc_dim: 6
+    num_points: 256
+    fps_random_start: true
+    pc_out_dim: 128
+
   backbone:
-    block_size: 4
+    block_size: 4  # 须整除预测长度 horizon - n_obs_steps + 1。
     hidden_dim: 768
     depth: 6
     num_heads: 8
     mlp_ratio: 4.0
 
+dataloader:
+  batch_size: 128
+
 optimizer:
+  lr: 1.0e-4
   weight_decay: 1.0e-3
   betas: [0.9, 0.95]
+  obs_lr: 1.0e-4  # 设为 0 冻结整个观测编码器。
+  obs_weight_decay: 1.0e-6
+
+ema:
+  update_after_step: 0
+  inv_gamma: 1.0
+  power: 0.75
+  min_value: 0.0
+  max_value: 0.9999
 
 training:
-  lr_min_ratio: 0.005
+  total_steps: 50000
   lr_warmup_steps: 5000
+  lr_min_ratio: 0.005
+  max_grad_norm: 1.0
+  use_bfloat16: false
   compile_mode: default

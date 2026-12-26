@@ -1,27 +1,23 @@
-"""Train, export and load the CordViP observation encoder."""
+"""Train and export the CordViP observation encoder."""
 
 from __future__ import annotations
 
 from math import inf
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
-from dexmani_policy.common.io import load_checkpoint, module_state, save_checkpoint
+from dexmani_policy.common.io import save_checkpoint
 from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.common.observations import CordViPBatch
 from dexmani_policy.datasets.variants.cordvip import CordViPDataset
 from dexmani_policy.models.layers import build_mlp
-from dexmani_policy.models.obs.encoders.cordvip import ARM_DIM, HAND_DIM, CordViPEncoder
+from dexmani_policy.models.obs.cordvip import ARM_DIM, HAND_DIM, CordViPEncoder
 from dexmani_policy.training.data import bind_dataset, min_episode_len
-from dexmani_policy.training.initialization import initialize_policy
 from dexmani_policy.training.trainer import train_precision, train_steps
-
-if TYPE_CHECKING:
-    from dexmani_policy.datasets.demo import DemoDataset
 
 
 class ContactHead(nn.Module):
@@ -55,7 +51,7 @@ class CordViPPretraining(nn.Module):
         weights = (contact_loss_weight, arm_loss_weight, hand_loss_weight)
         if not all(0 <= weight < inf for weight in weights) or not any(weights):
             raise ValueError("Loss weights must be finite, nonnegative, and at least one positive")
-        self.encoder = CordViPEncoder(n_obs_steps, pc_dim=shape_meta["hand_pointcloud"][-1])
+        self.encoder = CordViPEncoder(n_obs_steps)
         self.normalizer = LinearNormalizer(shape_meta, normalization)
 
         robot_dim, object_dim, hand_dim, arm_dim = self.encoder.output_dims
@@ -107,10 +103,10 @@ def export_encoder(model: CordViPPretraining, cfg: dict[str, Any]) -> None:
     save_checkpoint(
         Path(cfg["output_dir"]) / "encoder.pt",
         {
-            "encoder_state": {key: value.cpu() for key, value in model.encoder.state_dict().items()},
-            "normalizer_state": {key: value.cpu() for key, value in model.normalizer.state_dict().items()},
+            "encoder_state": model.encoder.state_dict(),
+            "normalizer_state": model.normalizer.state_dict(),
             "normalization": cfg["normalization"],
-            "data_processing": cfg["data_processing"] or {},
+            "data_processing": cfg["data_processing"],
             "task_name": cfg["task_name"],
             "episodes": windows["episodes"],
             "annotations": windows.get("annotations", {}),
@@ -145,24 +141,3 @@ def train_cordvip(cfg: dict[str, Any], *, checkpoint: dict[str, Any] | None = No
         step = train_steps(cfg, dataset, model, optimizer, checkpoint=checkpoint)
         if step == training["total_steps"]:
             export_encoder(model, cfg)
-
-
-def initialize_cordvip(cfg: dict[str, Any], dataset: DemoDataset) -> nn.Module:
-    source = cfg["initialization"]["encoder"]
-    if source is None:
-        return initialize_policy(cfg, dataset)
-    prior = load_checkpoint(source)
-    episodes = prior["episodes"]
-    dataset.check_sources(prior["task_name"], (row[0] for row in episodes), episodes=episodes)
-    if prior["annotations"] != cfg["training_windows"].get("annotations", {}):
-        raise ValueError("CordViP object annotations changed. Use the same Zarr for both stages.")
-    processing = cfg["data_processing"] or {}
-    inherited = {}
-    for key in dataset.sensor_modalities:
-        if prior["data_processing"].get(key) != processing.get(key):
-            raise ValueError(f"CordViP encoder and policy dataset differ in {key} preprocessing")
-        cfg["normalization"][key] = prior["normalization"][key]
-        inherited[key] = module_state(prior["normalizer_state"], key)
-    model = initialize_policy(cfg, dataset, inherited=inherited)
-    model.obs_encoder.load_state_dict(prior["encoder_state"])
-    return model

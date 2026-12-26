@@ -4,14 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import torch
 
 from dexmani_policy.common.normalizer import LinearNormalizer
-
-if TYPE_CHECKING:
-    from dexmani_policy.models.action.denoising.flow import RectifiedFlow
 
 
 def build_policy(cfg: dict[str, Any], *, state_dict: Mapping[str, torch.Tensor] | None = None) -> torch.nn.Module:
@@ -28,11 +25,11 @@ def build_policy(cfg: dict[str, Any], *, state_dict: Mapping[str, torch.Tensor] 
 
     shapes = cfg["shape_meta"]
     policy_cfg = dict(cfg["policy"], horizon=cfg["horizon"], action_dim=shapes["action"][-1])
-    if "encoder" in policy_cfg:
+    if cfg["dataset"]["sensor_modalities"]:
         policy_cfg["n_obs_steps"] = cfg["n_obs_steps"]
-        encoder = policy_cfg["encoder"]
-        if "state_key" in encoder:
-            policy_cfg["encoder"] = dict(encoder, state_dim=shapes[encoder["state_key"]][-1])
+    encoder = policy_cfg.get("encoder", {})
+    if "state_key" in encoder:
+        policy_cfg["encoder"] = dict(encoder, state_dim=shapes[encoder["state_key"]][-1])
     if policy_cfg.get("center_rotvec") and (
         cfg["action_key"] != "action_rotvec" or policy_cfg["action_dim"] not in (22, 44)
     ):
@@ -54,28 +51,3 @@ def build_policy(cfg: dict[str, Any], *, state_dict: Mapping[str, torch.Tensor] 
         policy.load_state_dict(state_dict, assign=True)
         policy.normalizer.validate()
     return policy
-
-
-def build_ditx_flow(
-    backbone: dict[str, Any],
-    decoder: dict[str, Any],
-    *,
-    horizon: int,
-    action_dim: int,
-    n_obs_steps: int,
-    obs_token_dim: int,
-    arm_dim: int | None = None,
-) -> RectifiedFlow:
-    """Build DiT-X in continuous, hand-rank or segment-latent coordinates."""
-    from dexmani_policy.common.actions import arm_hand_dims
-    from dexmani_policy.models.action.backbones.ditx import DiTX
-    from dexmani_policy.models.action.denoising.flow import RectifiedFlow
-
-    options = backbone.copy()
-    if options.pop("factorized", False):
-        # A hand rank replaces the whole hand, so DQ-RISE supplies the physical arm width.
-        options["arm_dim"] = arm_dim if arm_dim is not None else arm_hand_dims(action_dim)[0]
-    model = DiTX(
-        horizon=horizon, action_dim=action_dim, n_obs_steps=n_obs_steps, obs_token_dim=obs_token_dim, **options
-    )
-    return RectifiedFlow(model, **decoder)

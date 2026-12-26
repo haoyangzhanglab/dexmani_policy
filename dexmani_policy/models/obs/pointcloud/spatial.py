@@ -4,7 +4,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from dexmani_policy.common.validation import positive_int
 from dexmani_policy.models.embeddings import RotaryPosEmb3D, apply_rotary_pos_emb
 from dexmani_policy.models.layers import build_mlp, merge_heads, split_projections
 
@@ -46,7 +45,6 @@ class SpatialTransformer(nn.Module):
     ) -> None:
         super().__init__()
         self.out_dim = channels
-        positive_int(depth, "depth")
         self.rope = RotaryPosEmb3D(channels // num_heads, rope_scale, rope_base)
         self.blocks = nn.ModuleList(SpatialBlock(channels, num_heads, mlp_ratio) for _ in range(depth))
         self.norm = nn.LayerNorm(channels)

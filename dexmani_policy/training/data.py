@@ -3,7 +3,6 @@
 from typing import Any
 
 from dexmani_policy.common.actions import action_window, validate_action_steps, validate_control_dt
-from dexmani_policy.common.observations import rgb_preprocessing
 from dexmani_policy.datasets.demo import DemoDataset
 from dexmani_policy.datasets.sequence import SequenceDataset
 
@@ -30,7 +29,7 @@ def build_dataset(cfg: dict[str, Any], *, mask_action_padding: bool) -> DemoData
         n_obs_steps=cfg["n_obs_steps"],
         min_frames=min_episode_len(cfg),
         pc_dim=encoder.get("pc_dim"),
-        rgb_config=rgb_preprocessing(encoder),
+        rgb_config=encoder.get("rgb"),
         mask_action_padding=mask_action_padding,
     )
 
@@ -43,7 +42,6 @@ def bind_dataset(cfg: dict[str, Any], dataset: SequenceDataset[Any], *, resume: 
     metadata = dataset.get_metadata()
     if not resume:
         cfg.update(metadata)
-        cfg["normalization"] = {key: cfg["normalization"][key] for key in dataset.shape_meta}
         return
 
     for key, value in metadata.items():

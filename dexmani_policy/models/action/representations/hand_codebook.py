@@ -8,7 +8,6 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from dexmani_policy.common.normalizer import FieldNormalizer
-from dexmani_policy.common.validation import positive_int
 from dexmani_policy.models.layers import build_mlp
 
 
@@ -124,7 +123,6 @@ class HandStateVQVAE(nn.Module):
         super().__init__()
         if len(loss_weight) != hand_dim:
             raise ValueError("loss_weight must contain one weight per hand joint")
-        positive_int(num_layers, "num_layers")
 
         self.register_buffer("loss_weight", torch.tensor(loss_weight, dtype=torch.float32))
         self.quantizer = ResidualVQ(

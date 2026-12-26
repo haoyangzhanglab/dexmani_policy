@@ -1,4 +1,4 @@
-"""CordViP hand-object and arm-hand features."""
+"""Hand-object and arm-hand features shared by CordViP pretraining and diffusion."""
 
 from copy import deepcopy
 
@@ -76,11 +76,11 @@ class CordViPAttention(nn.Module):
 class CordViPEncoder(nn.Module):
     """Encode robot-object interaction and arm-hand coordination across the history."""
 
-    def __init__(self, n_obs_steps: int, pc_dim: int) -> None:
+    def __init__(self, n_obs_steps: int) -> None:
         super().__init__()
         self.n_obs_steps = n_obs_steps
-        self.encoder_robot = GlobalPointNetEncoder(pc_dim, 1024)
-        self.encoder_object = GlobalPointNetEncoder(pc_dim, 1024)
+        self.encoder_robot = GlobalPointNetEncoder(3, 1024)
+        self.encoder_object = GlobalPointNetEncoder(3, 1024)
         self.transformer_robot = CrossAttentionTransformer(emb_dim=1024)
         self.transformer_object = CrossAttentionTransformer(emb_dim=1024)
         self.hand_projection = nn.Linear(HAND_DIM, 64)

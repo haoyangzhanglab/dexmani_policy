@@ -112,7 +112,7 @@ class DexJoCoReplay:
                 seed=eval_seed,
                 render_width=width,
                 render_height=height,
-                offsamples=options.get("offsamples", 0),
+                offsamples=options["offsamples"],
                 randomize=options["randomize"],
                 randomize_dynamics=options["randomize_dynamics"],
             )

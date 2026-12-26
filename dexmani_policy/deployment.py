@@ -17,7 +17,6 @@ from dexmani_policy.common.observations import (
     POINT_CLOUD_FIELDS,
     frame_dtype,
     observation_tensors,
-    rgb_preprocessing,
     validate_frame_array,
     validate_frames,
 )
@@ -45,12 +44,12 @@ class PolicyInfo:
     action_mode: str
     supports_rtc: bool
     control_dt_s: float
-    data_processing: dict[str, Any] | None
-    sampler: str | None = None
-    timestep_spacing: str | None = None
-    inference_init: str | None = None
-    noise_shape: tuple[int, int] | None = None
-    compile_mode: str | None = None
+    data_processing: dict[str, Any]
+    sampler: str | None
+    timestep_spacing: str | None
+    inference_init: str | None
+    noise_shape: tuple[int, int] | None
+    compile_mode: str | None
 
 
 def select_weights(checkpoint: dict[str, Any], weights: str | None) -> tuple[str, Mapping[str, torch.Tensor]]:
@@ -92,7 +91,7 @@ def build_policy_info(
     return PolicyInfo(
         checkpoint_path=str(path),
         weights=weights,
-        inference_steps=decoder.get("num_inference_steps", 1),
+        inference_steps=decoder["num_inference_steps"] if model.noise_shape is not None else 1,
         sampler=decoder.get("sampler"),
         timestep_spacing=decoder.get("timestep_spacing"),
         inference_init=decoder.get("inference_init"),
@@ -187,7 +186,7 @@ class PolicyRuntime:
         self.action_key = config["action_key"]
         self.training_action_steps = config["n_action_steps"]
         self.observation_shapes = {key: tuple(config["shape_meta"][key]) for key in info.observation_fields}
-        self.rgb_preprocessing = rgb_preprocessing(config["policy"]["encoder"])
+        self.rgb_config = config["policy"]["encoder"]["rgb"] if "rgb" in self.observation_shapes else None
         self.calibrated_rgb_hw = (
             self.observation_shapes["rgb"][:2] if "camera_intrinsic" in self.observation_shapes else None
         )
@@ -216,7 +215,7 @@ class PolicyRuntime:
             value = np.ascontiguousarray(value, dtype=frame_dtype(name))
             validate_frames(name, value)
             batch[name] = value[None]
-        tensors = observation_tensors(batch, self.rgb_preprocessing)
+        tensors = observation_tensors(batch, self.rgb_config)
         return {name: tensor.to(self.generator.device, non_blocking=True) for name, tensor in tensors.items()}
 
     def predict(

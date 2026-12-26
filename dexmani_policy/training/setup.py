@@ -18,6 +18,8 @@ def train_policy(cfg: dict[str, Any], *, checkpoint: dict[str, Any] | None = Non
     action_key = cfg["action_key"]
     if action_key not in policy_cls.supported_action_keys:
         raise ValueError(f"{policy_cls.__name__} does not support {action_key=}")
+    if ema_cfg is None and policy_cls.teacher_inputs is not None:
+        raise ValueError(f"{policy_cls.__name__} requires an EMA teacher for training")
 
     dataset = build_dataset(cfg, mask_action_padding=policy_cls.mask_action_padding)
     bind_dataset(cfg, dataset, resume=checkpoint is not None)

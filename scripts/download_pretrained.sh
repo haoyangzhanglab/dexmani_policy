@@ -21,8 +21,10 @@ CDPATH= cd -- "$(dirname -- "$0")/.."
 directory=$(python -c '
 import sys
 from pathlib import Path
-from dexmani_policy.models.obs.rgb.presets import VISION_PRESETS
-print(Path(VISION_PRESETS[sys.argv[1]]["initialization"]["rgb"]).resolve())
+from omegaconf import OmegaConf
+cfg = OmegaConf.load("dexmani_policy/configs/dp.yaml")
+cfg.vision = sys.argv[1]
+print(Path(cfg.initialization.rgb).resolve())
 ' "$vision")
 
 for file in "${files[@]}"; do

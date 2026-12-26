@@ -1,16 +1,21 @@
 # @package _global_
 defaults:
-  - windows
+  - run
   - _self_
 
 _target_: dexmani_policy.training.setup.train_policy
 initialization:
   _target_: dexmani_policy.training.initialization.initialize_policy
 
-normalization:
-  action: limits
+dataset:
+  stream_fields: []  # 选中的示教默认驻留内存。
+
+dataloader:
+  num_workers: 8
+  pin_memory: true
 
 training:
-  compile_mode: null
-  max_grad_norm: 1.0
+  cudnn_benchmark: true
+  cudnn_deterministic: false
+  log_interval_steps: 100
   save_interval_steps: 20000

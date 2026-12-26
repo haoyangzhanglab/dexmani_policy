@@ -1,4 +1,4 @@
-"""Per-point PointNet tokens conditioned on the robot state of the same frame."""
+"""PointNet tokens with per-frame robot state for DiT-X, SAT and HanToken."""
 
 from typing import Any
 

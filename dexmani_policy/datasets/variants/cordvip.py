@@ -16,7 +16,7 @@ class CordViPDataset(SequenceDataset[CordViPBatch]):
 
     def __init__(self, zarr_path: str, data: dict[str, Any], *, min_frames: int, contact: bool) -> None:
         keys = self.sensor_modalities + (("contact_map",) if contact else ())
-        store = EpisodeStore(zarr_path, keys=keys, pc_dim=3)
+        store = EpisodeStore(zarr_path, keys=keys)
         if contact:
             labels = store.data["contact_map"]
             if labels.dtype.kind != "f" or labels.shape != store.data["object_pointcloud"].shape[:2]:

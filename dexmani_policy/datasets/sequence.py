@@ -86,7 +86,7 @@ class SequenceDataset(Dataset[Batch]):
             metadata["train_group"] = store.dexjoco_group
         else:
             sources = self.field_sources.values()
-            metadata["data_processing"] = {k: store.processing[k] for k in sources if k in store.processing} or None
+            metadata["data_processing"] = {k: store.processing[k] for k in sources if k in store.processing}
         return metadata
 
     def fit_normalizer(

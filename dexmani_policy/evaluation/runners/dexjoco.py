@@ -54,9 +54,6 @@ class DexJoCoRunner(EpisodeRunner):
                 raise ValueError("--blend-actions requires at least two overlapping actions")
             self.action_blender = blend_action_overlap
 
-        # DexJoCo rand_obj samples the layout at reset with visual and dynamics randomization off.
-        self.env_kwargs.update(randomize=False, randomize_dynamics=False)
-        assert info.data_processing is not None
         if "rgb" in info.data_processing:
             rgb = info.data_processing["rgb"]
             height, width = rgb["size"]

@@ -1,14 +1,75 @@
 defaults:
-  - common/point_token
-  - common/dit_flow
+  - common/train
   - _self_
   - platform: dexjoco
 
 policy_name: cola_flow
+# 三个窗口参数须与时序 VAE 的训练配置一致。
+horizon: 16
+n_obs_steps: 2
+n_action_steps: 8  # 默认执行步数，训练窗口末尾最多填充 n_action_steps - 1 帧。
 
 initialization:
-  _target_: dexmani_policy.training.pretrain.hand_codec.temporal_vae.initialize_latent_flow
-  action_vae: ???  # 第一阶段时序 VAE 的 checkpoint。
+  _target_: dexmani_policy.policies.cola_flow.initialize_latent_flow
+  action_vae: ???  # 第一阶段训练完成的 checkpoint，提供冻结的 VAE 和动作归一化统计量。
+
+dataset:
+  sensor_modalities: ["${policy.encoder.state_key}", point_cloud]
+  augmentation_cfg:
+    pc:
+      coord_noise: {noise_std: 0.002, prob: 1.0}
+      color: {brightness: 0.0625, contrast: 0.1, saturation: 0.1, prob: 0.1}
+
+normalization:
+  # 动作归一化在 pretrain/temporal_vae.yaml 中设置，潜变量按训练集后验均值的分布标准化。
+  point_cloud: identity
 
 policy:
   _target_: dexmani_policy.policies.cola_flow.CoLAFlowPolicy
+  encoder:
+    state_out_dim: 64
+    pc_dim: 6
+    num_points: 256
+    fps_random_start: true
+    pc_out_dim: 128
+
+  backbone:
+    hidden_dim: 768
+    n_head: 8
+    mlp_ratio: 4.0
+    p_drop_attn: 0.1
+    qkv_bias: false  # qkv_bias 和 qk_norm 仅作用于交叉注意力。
+    qk_norm: true
+    timestep_embed_dim: 128
+    n_layers: 6
+
+  decoder:
+    action_repeat: 4  # 每条潜变量轨迹独立加噪的次数，复用观测特征。
+    num_inference_steps: 10
+    time_sample_mode: beta
+    time_shift_alpha: 3.0  # 仅用于 shifted_uniform。
+
+dataloader:
+  batch_size: 128
+
+optimizer:
+  lr: 1.0e-4
+  weight_decay: 1.0e-3
+  betas: [0.9, 0.95]
+  obs_lr: 1.0e-4  # 设为 0 冻结整个观测编码器。
+  obs_weight_decay: 1.0e-6
+
+ema:
+  update_after_step: 0
+  inv_gamma: 1.0
+  power: 0.75
+  min_value: 0.0
+  max_value: 0.9999
+
+training:
+  total_steps: 50000
+  lr_warmup_steps: 5000
+  lr_min_ratio: 0.005
+  max_grad_norm: 1.0
+  use_bfloat16: false
+  compile_mode: reduce-overhead

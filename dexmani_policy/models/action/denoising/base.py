@@ -16,7 +16,7 @@ class ActionDenoiser(nn.Module):
         self.model = model
         self.noise_shape: tuple[int, int] = model.action_shape
         self.num_inference_steps = positive_int(num_inference_steps, "num_inference_steps")
-        self.action_repeat = positive_int(action_repeat, "action_repeat")
+        self.action_repeat = action_repeat
 
     def repeat_actions(self, cond: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
         """Draw independent noise per repeat while keeping one context per observation."""

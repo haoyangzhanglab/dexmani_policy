@@ -16,6 +16,6 @@ def nonnegative_float(value: float, name: str) -> float:
 
 
 def positive_int(value: int, name: str) -> int:
-    if type(value) is not int or value <= 0:
-        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    if value <= 0:
+        raise ValueError(f"{name} must be positive, got {value!r}")
     return value

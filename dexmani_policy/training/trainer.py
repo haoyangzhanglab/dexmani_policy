@@ -55,12 +55,13 @@ def train_steps(
     training = cfg["training"]
     device = torch.device(training["device"])
     per_epoch = steps_per_epoch(len(dataset), cfg["dataloader"]["batch_size"])
-    if training["total_steps"] is None:
-        training["total_steps"] = training["num_epochs"] * per_epoch
+    # Resolve epoch-based pretraining schedules once. Checkpoints use optimizer steps.
+    if "num_epochs" in training:
+        training["total_steps"] = training.pop("num_epochs") * per_epoch
+    if "save_every_epochs" in training:
+        training["save_interval_steps"] = training.pop("save_every_epochs") * per_epoch
     total = training["total_steps"]
-    save_interval = training.get("save_interval_steps")
-    if save_interval is None:
-        save_interval = training["save_every_epochs"] * per_epoch
+    save_interval = training["save_interval_steps"]
     # A partial run stops early but retains the full learning-rate schedule.
     initial = checkpoint["global_step"] if checkpoint is not None else 0
     limit = cfg.pop("max_updates", None)

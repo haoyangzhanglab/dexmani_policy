@@ -2,13 +2,11 @@
 
 import numpy as np
 
-from dexmani_policy.common.validation import positive_int
-
 
 def validate_action_steps(action_steps: int, future_steps: int) -> int:
     """An execution prefix starts at the current action and must fit in the prediction."""
-    if positive_int(action_steps, "action_steps") > future_steps:
-        raise ValueError(f"action_steps must not exceed future_steps ({future_steps})")
+    if type(action_steps) is not int or not 1 <= action_steps <= future_steps:
+        raise ValueError(f"action_steps must be an integer from 1 to {future_steps}")
     return action_steps
 
 

@@ -1,14 +1,17 @@
 # @package _global_
 defaults:
-  - /common/windows
+  - /common/run
   - _self_
 
 _target_: dexmani_policy.training.pretrain.obs.cordvip.train_cordvip
 policy_name: pretrain/cordvip
 task_name: pick_apple_messy
 zarr_path: robot_data/dexmani_sim/cordvip/${task_name}.zarr
+horizon: 16
 n_obs_steps: 3
+n_action_steps: 8
 
+# encoder.pt 保存三种观测的归一化方式和统计量，供下游策略复用。
 normalization:
   hand_pointcloud: limits
   object_pointcloud: limits
@@ -20,8 +23,26 @@ model:
   hand_loss_weight: 1.0
 
 dataset:
+  stream_fields: []
   history_steps: 4  # 编码器预训练的历史长度，独立于策略窗口。
+
+dataloader:
+  batch_size: 128
+  num_workers: 8
+  pin_memory: true
+
+optimizer:
+  lr: 1.0e-4
+  weight_decay: 1.0e-6
+  betas: [0.95, 0.999]
 
 training:
   num_epochs: 1000
   save_every_epochs: 100
+  lr_warmup_steps: 500
+  lr_min_ratio: 0.0
+  max_grad_norm: 0.0
+  cudnn_benchmark: true
+  cudnn_deterministic: false
+  use_bfloat16: false
+  log_interval_steps: 100

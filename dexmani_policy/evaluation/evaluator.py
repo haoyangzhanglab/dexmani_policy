@@ -20,24 +20,17 @@ if TYPE_CHECKING:
     from dexmani_policy.evaluation.runners.base import EpisodeRunner
 
 
-def episode_statistics(episodes: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    steps = [row["steps"] for row in episodes if row["success"]]
-    return {
-        "avg_steps": sum(steps) / len(steps) if steps else None,
-        "n_success": len(steps),
-        "n_episodes": len(episodes),
-    }
-
-
 def summarize_seed_results(seed_results: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    rates = [seed["statistics"]["success_rate"] for seed in seed_results]
     # Pool episode counts and step lengths, but give every seed equal weight for success.
-    episodes = [ep for seed in seed_results for ep in seed["episodes"]]
+    rates = [seed["success_rate"] for seed in seed_results]
+    steps = [ep["steps"] for seed in seed_results for ep in seed["episodes"] if ep["success"]]
     return {
         "success_rate_mean": mean(rates),
         "success_rate_std": stdev(rates) if len(rates) > 1 else None,
         "n_seeds": len(rates),
-        **episode_statistics(episodes),
+        "n_episodes": sum(len(seed["episodes"]) for seed in seed_results),
+        "n_success": len(steps),
+        "avg_steps": sum(steps) / len(steps) if steps else None,
     }
 
 
@@ -66,7 +59,6 @@ def build_eval_protocol(runner: EpisodeRunner) -> dict[str, Any]:
     protocol = {
         "simulator": runner.simulator,
         "task_name": info.task_name,
-        "action_key": runner.policy.action_key,
         "control_dt_s": info.control_dt_s,
         "action_steps": info.n_action_steps,
         "inference_steps": info.inference_steps,
@@ -141,18 +133,15 @@ def evaluate_policy(
         results.append(group)
         try:
             episodes.extend(runner.run(directory, eval_seed, episode_seeds))
-            stats = group["statistics"] = episode_statistics(episodes)
-            stats["success_rate"] = stats["n_success"] / len(episodes)
+            successes = sum(ep["success"] for ep in episodes)
+            rate = group["success_rate"] = successes / len(episodes)
             if len(results) == len(groups):
                 record["statistics"] = summarize_seed_results(results)
         finally:
             # On interruption, keep completed episodes without publishing aggregate statistics.
             if episodes:
                 write_json(path, record)
-        print(
-            f"Seed {eval_seed}: {stats['n_success']}/{stats['n_episodes']} successful ({stats['success_rate']:.2%})",
-            flush=True,
-        )
+        print(f"Seed {eval_seed}: {successes}/{len(episodes)} successful ({rate:.2%})", flush=True)
 
     stats = record["statistics"]
     if stats["n_seeds"] > 1:

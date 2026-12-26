@@ -84,13 +84,13 @@ class LinearNormalizer(nn.ModuleDict):
         super().__init__()
         self.fitters = {}
         for key, shape in shape_meta.items():
+            if key == "rgb":
+                continue  # The RGB encoder normalizes uint8 images with its own mean and std.
             mode = modes[key]
             if mode == "identity":
                 if key == "action":
                     raise ValueError("action must use limits or mean_std")
                 continue
-            if key == "rgb":
-                raise ValueError("rgb must use identity")
             self.fitters[key] = FITTERS[mode]
             # State, actions and clouds all share one affine transform per channel.
             width = shape[-1]

@@ -43,14 +43,6 @@ def frame_dtype(name: str) -> type[np.uint8] | type[np.float32]:
     return np.uint8 if name == "rgb" else np.float32
 
 
-def rgb_preprocessing(encoder: dict[str, Any]) -> dict[str, Any] | None:
-    """Select the image resize parameters shared by offline and live observations."""
-    rgb = encoder.get("rgb")
-    if rgb is None:
-        return None
-    return {key: rgb[key] for key in ("image_size", "interpolation", "antialias")}
-
-
 def observation_tensors(
     batch: dict[str, NDArray[Any]],
     rgb_config: dict[str, Any] | None,

@@ -1,1 +1,1 @@
-"""Sensor features, learned correspondences and observation encoders."""
+"""Sensor features and encoders shared across policies or training stages."""

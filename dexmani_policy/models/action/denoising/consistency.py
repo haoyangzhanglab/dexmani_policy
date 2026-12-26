@@ -106,7 +106,7 @@ class ConsistencyFlow(FlowDecoder):
             target_t=torch.cat((target_t_flow, target_t_cons)),
             context=cond,
         )
-        # Average the two groups separately, regardless of the sampling ratio.
+        # Keep both group means differentiable so a policy can weight them independently.
         loss_flow = F.mse_loss(v_pred[:split].float(), v_flow.float())
         loss_consistency = F.mse_loss(v_pred[split:].float(), v_cons.float())
         return loss_flow + loss_consistency, {"loss_flow": loss_flow, "loss_consistency": loss_consistency}

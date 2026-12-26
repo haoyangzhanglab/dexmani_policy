@@ -102,7 +102,7 @@ def generate_contact_labels(
     output = source.parent / "cordvip" / source.name if output is None else Path(output).expanduser()
     if output.exists():
         raise FileExistsError(f"Contact output already exists: {output}")
-    buffer = EpisodeStore(source, keys=CORDVIP_FIELDS, pc_dim=3)
+    buffer = EpisodeStore(source, keys=CORDVIP_FIELDS)
     device = torch.device(device)
     if device.type == "cuda":
         # Fuse the pairwise computation and reduction without storing a dense distance matrix.

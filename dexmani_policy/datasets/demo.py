@@ -1,6 +1,6 @@
 """Policy observations and aligned action chunks from demonstration windows."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -44,9 +44,9 @@ class DemoDataset(SequenceDataset[PolicyBatch]):
             raise ValueError(f"Dataset action_space must be {action_space} for {self.action_key}")
         # Only DexManiSim has implicit pre-action timing. Real and DexJoCo exports declare it.
         dexmani_sim = action_space == "joint" and store.source_ranges is None
-        timing = store.attrs.get("observation_timing", "before_action" if dexmani_sim else None)
-        if timing != "before_action":
-            raise ValueError(f"Expected observation_timing='before_action', got {timing!r}")
+        if not dexmani_sim or "observation_timing" in store.attrs:
+            if store.attrs["observation_timing"] != "before_action":
+                raise ValueError("Demonstrations must record observations before each action")
 
         super().__init__(
             store,
@@ -60,24 +60,18 @@ class DemoDataset(SequenceDataset[PolicyBatch]):
         self.rgb_color_aug = build_rgb_augmentation(**color) if color else None
         self.augmentations = build_augmentations(store.frame_shapes, **(data.get("augmentation_cfg") or {}))
 
-    def check_sources(
-        self,
-        task_name: str,
-        fit_ids: Iterable[str | int],
-        *,
-        selection_ids: Iterable[str | int] = (),
-        episodes: Iterable[Sequence[Any]] = (),
-    ) -> None:
+    def check_sources(self, task_name: str, episodes: Sequence[Sequence[str | int]]) -> None:
         """Simulator seeds identify scenes. Real demonstrations can contain disjoint Raw segments."""
         store = self.episode_store
         store.validate_task(task_name)
-        fit, selection = set(fit_ids), set(selection_ids)
-        if not fit or fit & selection or (fit | selection) != set(self.train_ids):
-            raise ValueError("Pretraining fit and selection must partition the policy demonstrations")
-        if store.source_ranges is not None:
-            spans = sorted([uid, int(start), int(stop)] for uid, start, stop in episodes)
-            if spans != sorted(store.episode_ranges(self.episode_mask)):
-                raise ValueError("Pretraining and policy must use the same Raw rows")
+        if store.source_ranges is None:
+            if {row[0] for row in episodes} != set(self.train_ids):
+                raise ValueError("Pretraining and policy must use the same demonstrations")
+            return
+        # NumPy stores the mixed UUID and row indices in a single string array.
+        spans = sorted([uid, int(start), int(stop)] for uid, start, stop in episodes)
+        if spans != sorted(store.episode_ranges(self.episode_mask)):
+            raise ValueError("Pretraining and policy must use the same Raw rows")
 
     def __getitem__(self, index: BatchIndex) -> PolicyBatch:
         indices, epoch_key = index
