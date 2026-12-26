@@ -1,7 +1,7 @@
 defaults:
   - common/point_token
   - _self_
-  - eval: dexmani_sim
+  - platform: dexmani_sim
 
 policy_name: sat
 

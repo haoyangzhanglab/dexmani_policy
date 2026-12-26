@@ -1,37 +1,28 @@
 """Shared action coordinates, observation history and denoising-based prediction."""
 
-from collections.abc import Callable
-
 import torch
 from torch import nn
 
 from dexmani_policy.common.actions import action_window
-from dexmani_policy.common.normalizer import LinearNormalizer, normalize_actions
 from dexmani_policy.common.observations import PolicyBatch
 from dexmani_policy.common.rotation import rebase_eef_rotvec
 from dexmani_policy.common.validation import nonnegative_float
+from dexmani_policy.models.action.base import ActionModel
 from dexmani_policy.models.action.denoising.base import ActionDenoiser
 from dexmani_policy.models.action.denoising.rtc import RTCGuidance
 
 
-class BasePolicy(nn.Module):
-    """In a training window, the last observation and current action share index n_obs_steps - 1."""
+class BasePolicy(ActionModel):
+    """The last observation and current action share index n_obs_steps - 1."""
 
     obs_encoder: nn.Module
-    action_decoder: nn.Module
-    normalizer: LinearNormalizer
-    supported_action_keys: tuple[str, ...]
     supports_rtc = False
-    mask_action_padding = False
-    teacher_inputs: Callable[[], dict[str, nn.Module]] | None = None
-    decay_all_decoder_params = False
     decay_all_encoder_params = False
 
     def __init__(self, horizon: int, n_obs_steps: int, *, center_rotvec: bool = False) -> None:
-        super().__init__()
+        super().__init__(center_rotvec=center_rotvec)
         self.n_obs_steps = n_obs_steps
         self.action_start_index, self.future_steps = action_window(horizon, n_obs_steps)
-        self.center_rotvec = center_rotvec
 
     def prepare_for_inference(self) -> None:
         """Apply model-specific optimizations after restoring evaluation weights."""
@@ -53,10 +44,6 @@ class BasePolicy(nn.Module):
                 raise ValueError(f"{key} requires [B,T]={expected}, got {tuple(value.shape[:2])}")
             frames[key] = value.flatten(0, 1)
         return self.obs_encoder(frames)
-
-    def encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
-        """Continuous policies use normalized actions directly as training targets."""
-        return normalize_actions(actions, self.normalizer["action"], center_rotvec=self.center_rotvec)
 
     def decode_actions(self, actions: torch.Tensor) -> torch.Tensor:
         """Restore physical units and the robot's rotation reference."""

@@ -18,7 +18,6 @@ from dexmani_policy.datasets.episodes import EpisodeStore
 
 CHUNK_ROWS = 16
 NORMAL_NEIGHBORS = 30
-CPU_PAIRS_PER_TILE = 1 << 17  # 3 MiB of FP64 XYZ offsets.
 
 
 def estimate_open3d_normals(points: NDArray[np.float32]) -> NDArray[np.float64]:
@@ -42,13 +41,6 @@ def estimate_batch_normals(points: torch.Tensor) -> torch.Tensor:
     )
 
 
-def contact_from_distances(projection: torch.Tensor, distance: torch.Tensor) -> torch.Tensor:
-    """Reduce normal-weighted distances over the hand, reusing the projection workspace."""
-    cosine = projection.abs_().div_(distance + 1e-8)
-    minimum = (1 - cosine).exp_().mul_(distance).amin(dim=-1)
-    return (2 * torch.sigmoid(-10 * minimum)).float()
-
-
 def compute_contact_scores(points: torch.Tensor, normals: torch.Tensor, hand: torch.Tensor) -> torch.Tensor:
     """Score each object point by its minimum normal-weighted distance to the hand.
 
@@ -58,22 +50,9 @@ def compute_contact_scores(points: torch.Tensor, normals: torch.Tensor, hand: to
     delta = hand[:, None, :, :] - points[:, :, None, :]
     projection = (delta * normals[:, :, None, :]).sum(dim=-1)
     distance = torch.linalg.vector_norm(delta, dim=-1)
-    return contact_from_distances(projection, distance)
-
-
-def tiled_contact_scores(points: torch.Tensor, normals: torch.Tensor, hand: torch.Tensor) -> torch.Tensor:
-    """Bound CPU pairwise storage while comparing each object point with the entire hand."""
-    # Contiguous coordinate planes let CPU kernels vectorize across hand points.
-    points, normals, hand = (x.transpose(1, 2).contiguous() for x in (points, normals, hand))
-    tile = max(1, CPU_PAIRS_PER_TILE // (hand.shape[0] * hand.shape[2]))
-    scores = []
-    for objects, directions in zip(points.split(tile, dim=2), normals.split(tile, dim=2)):
-        dx, dy, dz = (hand[:, :, None] - objects[..., None]).unbind(dim=1)
-        nx, ny, nz = directions[..., None].unbind(dim=1)
-        projection = (dx * nx).addcmul_(dy, ny).addcmul_(dz, nz)
-        distance = dx.square_().addcmul_(dy, dy).addcmul_(dz, dz).sqrt_()
-        scores.append(contact_from_distances(projection, distance))
-    return torch.cat(scores, dim=1)
+    cosine = projection.abs() / (distance + 1e-8)
+    minimum = (distance * (1 - cosine).exp()).amin(dim=-1)
+    return (2 * torch.sigmoid(-10 * minimum)).float()
 
 
 def generate_contact_labels(
@@ -90,8 +69,11 @@ def generate_contact_labels(
         raise FileExistsError(f"Contact output already exists: {output}")
     buffer = EpisodeStore(source, keys=CORDVIP_FIELDS, pc_dim=3)
     device = torch.device(device)
-    # Fuse the pairwise computation and reduction without storing a dense distance matrix.
-    score = torch.compile(compute_contact_scores, fullgraph=True) if device.type == "cuda" else tiled_contact_scores
+    if device.type == "cuda":
+        # Fuse the pairwise computation and reduction without storing a dense distance matrix.
+        gpu_scores = torch.compile(compute_contact_scores, fullgraph=True)
+    else:
+        from dexmani_policy.datasets.preprocess.contact_cpu import cpu_scores
     rows = int(buffer.episode_offsets[-1])
     shapes = {**buffer.frame_shapes, "contact_map": buffer.frame_shapes["object_pointcloud"][:1]}
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -128,7 +110,10 @@ def generate_contact_labels(
                     estimates = map_normals(estimate_open3d_normals, batch["object_pointcloud"])
                     normals = torch.as_tensor(np.stack(list(estimates)), device=device)
                 hand = torch.as_tensor(batch["hand_pointcloud"], dtype=torch.float64, device=device)
-                batch["contact_map"] = score(objects.double(), normals.double(), hand).cpu().numpy()
+                if device.type == "cuda":
+                    batch["contact_map"] = gpu_scores(objects.double(), normals.double(), hand).cpu().numpy()
+                else:
+                    batch["contact_map"] = cpu_scores(objects.double().numpy(), normals.double().numpy(), hand.numpy())
                 for key, values in batch.items():
                     outputs[key][start:stop] = values
         temporary.rename(output)

@@ -8,7 +8,7 @@ from dexmani_policy.common.actions import validate_single_arm_dexjoco
 from dexmani_policy.common.observations import PolicyBatch
 from dexmani_policy.common.rotation import quaternion_to_rotvec
 from dexmani_policy.models.action.backbones.hantoken import HanTokenBackbone
-from dexmani_policy.models.obs.point_token import ProjectedPointTokenObsEncoder
+from dexmani_policy.models.obs.encoders.point_tokens import ProjectedPointTokenizer
 from dexmani_policy.policies.base import BasePolicy
 
 
@@ -30,7 +30,7 @@ class HanTokenPolicy(BasePolicy):
     ) -> None:
         super().__init__(horizon, n_obs_steps, center_rotvec=center_rotvec)
         validate_single_arm_dexjoco(action_dim, state_key=encoder["state_key"], state_dim=encoder["state_dim"])
-        self.obs_encoder = ProjectedPointTokenObsEncoder(n_obs_steps, backbone["hidden_dim"], **encoder)
+        self.obs_encoder = ProjectedPointTokenizer(n_obs_steps, backbone["hidden_dim"], **encoder)
         self.action_decoder = HanTokenBackbone(self.future_steps, **backbone)
 
     def predict_normalized(self, obs_dict: dict[str, torch.Tensor]) -> torch.Tensor:

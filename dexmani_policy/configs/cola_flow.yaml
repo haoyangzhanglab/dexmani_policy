@@ -2,7 +2,7 @@ defaults:
   - common/point_token
   - common/dit_flow
   - _self_
-  - eval: dexjoco
+  - platform: dexjoco
 
 policy_name: cola_flow
 

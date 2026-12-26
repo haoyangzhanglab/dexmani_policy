@@ -53,6 +53,17 @@ class PolicyInfo:
     compile_mode: str | None = None
 
 
+def select_weights(checkpoint: dict[str, Any], weights: str | None) -> tuple[str, Mapping[str, torch.Tensor]]:
+    """Default to the EMA teacher when the training recipe includes one."""
+    if weights is None:
+        weights = "ema" if checkpoint["effective_config"]["ema"] is not None else "raw"
+    state_key = {"ema": "ema_model_state", "raw": "model_state"}[weights]
+    state = checkpoint[state_key]
+    if state is None:
+        raise ValueError("Requested EMA weights are absent; select raw explicitly")
+    return weights, state
+
+
 def inference_config(cfg: dict[str, Any], **options: str | int | None) -> dict[str, Any]:
     """Apply sampler overrides without changing the checkpoint recipe in PolicyRuntime.config."""
     overrides = {key: value for key, value in options.items() if value is not None}
@@ -64,6 +75,40 @@ def inference_config(cfg: dict[str, Any], **options: str | int | None) -> dict[s
         if key not in decoder:
             raise ValueError(f"{cfg['policy_name']} does not support overriding {key}")
     return dict(cfg, policy=dict(policy, decoder=decoder | overrides))
+
+
+def build_policy_info(
+    cfg: dict[str, Any],
+    model: BasePolicy,
+    path: Path,
+    *,
+    weights: str,
+    action_steps: int | None,
+    compile_mode: str | None,
+) -> PolicyInfo:
+    """Describe the effective sampler, sensor history and physical action layout for this deployment."""
+    decoder = cfg["policy"].get("decoder", {})
+    steps = cfg["n_action_steps"] if action_steps is None else action_steps
+    return PolicyInfo(
+        checkpoint_path=str(path),
+        weights=weights,
+        inference_steps=decoder.get("num_inference_steps", 1),
+        sampler=decoder.get("sampler"),
+        timestep_spacing=decoder.get("timestep_spacing"),
+        inference_init=decoder.get("inference_init"),
+        compile_mode=compile_mode,
+        noise_shape=model.noise_shape,
+        task_name=cfg["task_name"],
+        observation_fields=tuple(cfg["dataset"]["sensor_modalities"]),
+        n_obs_steps=cfg["n_obs_steps"],
+        n_action_steps=validate_action_steps(steps, model.future_steps),
+        future_steps=model.future_steps,
+        control_action_dim=cfg["shape_meta"]["action"][-1],
+        action_mode={"action": "joint", "action_ee": "eef", "action_rotvec": "eef_rotvec"}[cfg["action_key"]],
+        supports_rtc=model.supports_rtc,
+        control_dt_s=cfg["control_dt_s"],
+        data_processing=cfg["data_processing"],
+    )
 
 
 @torch.inference_mode(False)  # RTC needs ordinary weights even when the caller is in inference mode.
@@ -104,12 +149,7 @@ def load_policy(
     checkpoint = load_checkpoint(path)
     cfg = checkpoint["effective_config"]
     step = checkpoint["global_step"]
-    if weights is None:
-        weights = "ema" if cfg.get("ema") is not None else "raw"
-    state_key = {"ema": "ema_model_state", "raw": "model_state"}[weights]
-    state = checkpoint[state_key]
-    if state is None:
-        raise ValueError("Requested EMA weights are absent; select raw explicitly")
+    weights, state = select_weights(checkpoint, weights)
     del checkpoint
 
     inference = inference_config(
@@ -119,7 +159,6 @@ def load_policy(
         timestep_spacing=timestep_spacing,
         inference_init=inference_init,
     )
-    decoder = inference["policy"].get("decoder", {})
     with torch.random.fork_rng(devices=[]):
         model = cast("BasePolicy", build_policy(inference, state_dict=state))
     model.to(device=device, dtype=torch.float32).eval()
@@ -128,26 +167,8 @@ def load_policy(
     model.requires_grad_(False)
     if compile_mode is not None:
         model.compile_backbone(mode=compile_mode)
-    steps = cfg["n_action_steps"] if action_steps is None else action_steps
-    info = PolicyInfo(
-        checkpoint_path=str(path),
-        weights=weights,
-        inference_steps=decoder.get("num_inference_steps", 1),
-        sampler=decoder.get("sampler"),
-        timestep_spacing=decoder.get("timestep_spacing"),
-        inference_init=decoder.get("inference_init"),
-        compile_mode=compile_mode,
-        noise_shape=model.noise_shape,
-        task_name=cfg["task_name"],
-        observation_fields=tuple(cfg["dataset"]["sensor_modalities"]),
-        n_obs_steps=cfg["n_obs_steps"],
-        n_action_steps=validate_action_steps(steps, model.future_steps),
-        future_steps=model.future_steps,
-        control_action_dim=cfg["shape_meta"]["action"][-1],
-        action_mode={"action": "joint", "action_ee": "eef", "action_rotvec": "eef_rotvec"}[cfg["action_key"]],
-        supports_rtc=model.supports_rtc,
-        control_dt_s=cfg["control_dt_s"],
-        data_processing=cfg["data_processing"],
+    info = build_policy_info(
+        inference, model, path, weights=weights, action_steps=action_steps, compile_mode=compile_mode
     )
     return PolicyRuntime(model, info, config=cfg, global_step=step, seed=seed)
 

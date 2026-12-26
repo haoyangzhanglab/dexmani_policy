@@ -2,12 +2,9 @@ defaults:
   - common/xyzrgb
   - common/consistency_flow
   - _self_
-  - eval: dexmani_sim
+  - platform: dexmani_sim
 
 policy_name: semgeoflow
-
-dataset:
-  max_train_episodes: 80
 
 policy:
   _target_: dexmani_policy.policies.semgeoflow.SemGeoFlowPolicy

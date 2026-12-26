@@ -27,7 +27,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-preprocess = ["open3d"]
+preprocess = ["open3d", "numba"]
+replay = ["rerun-sdk==0.23.1"]
 dev = ["ruff", "mypy"]
 
 [tool.setuptools.packages.find]
@@ -64,7 +65,7 @@ warn_unused_ignores = true
 [[tool.mypy.overrides]]
 # Optional simulator packages and dependencies without type information.
 module = [
-    "accelerate.*", "dexjoco.*", "dexmani_sim.*", "mujoco.*", "open3d.*",
-    "pytorch3d.*", "scipy.*", "torchvision.*", "tqdm.*", "transformers.*", "zarr.*",
+    "accelerate.*", "dexjoco.*", "dexmani_sim.*", "mujoco.*", "numba.*", "open3d.*",
+    "pytorch3d.*", "rerun.*", "scipy.*", "torchvision.*", "tqdm.*", "transformers.*", "zarr.*",
 ]
 ignore_missing_imports = true

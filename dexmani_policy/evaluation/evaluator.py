@@ -16,6 +16,7 @@ from dexmani_policy.evaluation import DEFAULT_EPISODES_PER_SEED, DEFAULT_EVAL_SE
 from dexmani_policy.evaluation.recording import output_path
 
 if TYPE_CHECKING:
+    from dexmani_policy.deployment import PolicyRuntime
     from dexmani_policy.evaluation.runners.base import EpisodeRunner
 
 
@@ -50,6 +51,15 @@ def experiment_config(cfg: dict[str, Any]) -> dict[str, Any]:
     return saved
 
 
+def build_runner(policy: PolicyRuntime, **options: Any) -> EpisodeRunner:
+    """Combine the platform saved at training time with this evaluation's rollout options."""
+    from hydra.utils import get_class
+
+    env = policy.config["env_runner"].copy()
+    runner_cls = get_class(env.pop("_target_"))
+    return runner_cls(policy, **env, **options)
+
+
 def build_eval_protocol(runner: EpisodeRunner) -> dict[str, Any]:
     """Record the settings used by this rollout, including inference overrides."""
     info = runner.policy.info
@@ -72,6 +82,17 @@ def build_eval_protocol(runner: EpisodeRunner) -> dict[str, Any]:
     return protocol
 
 
+def evaluate_seed(
+    runner: EpisodeRunner, directory: Path, group: dict[str, Any], episode_seeds: Sequence[int]
+) -> dict[str, Any]:
+    """Append trials as they finish so an interrupted seed retains completed episodes."""
+    episodes = group["episodes"]
+    episodes.extend(runner.run(directory, group["eval_seed"], episode_seeds))
+    stats = episode_statistics(episodes)
+    stats["success_rate"] = stats["n_success"] / stats["n_episodes"]
+    return stats
+
+
 @torch_precision(enabled=True, benchmark=False, deterministic=True, allow_tf32=True)
 def evaluate_policy(
     run_dir: str | Path,
@@ -87,8 +108,6 @@ def evaluate_policy(
     **policy_options: Any,
 ) -> tuple[dict[str, Any], Path]:
     """Run the paired evaluation plan with inference options accepted by load_policy."""
-    from hydra.utils import get_class
-
     from dexmani_policy.deployment import load_policy
 
     validate_seeds(eval_seeds, "eval_seeds")
@@ -102,11 +121,8 @@ def evaluate_policy(
     source = run_dir if checkpoint is None else run_dir / Path(checkpoint).expanduser()
     policy = load_policy(source, **policy_options)
     checkpoint = Path(policy.info.checkpoint_path)
-    env = policy.config["env_runner"].copy()
-    runner_class = get_class(env.pop("_target_"))
-    runner: EpisodeRunner = runner_class(
+    runner = build_runner(
         policy,
-        **env,
         blend_actions=blend_actions,
         video=video,
         save_replay=save_replay,
@@ -134,9 +150,7 @@ def evaluate_policy(
         group: dict[str, Any] = {"eval_seed": eval_seed, "episodes": []}
         results.append(group)
         try:
-            group["episodes"].extend(runner.run(directory, eval_seed, episode_seeds))
-            stats = group["statistics"] = episode_statistics(group["episodes"])
-            stats["success_rate"] = stats["n_success"] / stats["n_episodes"]
+            stats = group["statistics"] = evaluate_seed(runner, directory, group, episode_seeds)
             if len(results) == len(groups):
                 record["statistics"] = summarize_seed_results(results)
         finally:

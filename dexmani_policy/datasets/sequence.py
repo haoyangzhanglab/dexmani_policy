@@ -1,4 +1,4 @@
-"""Fixed-length windows with episode-local padding and aligned observation prefixes."""
+"""Fixed-length sequences with episode-local padding and aligned observation prefixes."""
 
 from collections.abc import Iterable, Mapping
 from typing import Any, TypeVar
@@ -15,15 +15,15 @@ from dexmani_policy.common.validation import positive_float
 from dexmani_policy.datasets.episodes import EpisodeStore
 
 Batch = TypeVar("Batch")
-WindowIndex = tuple[NDArray[np.int64], np.uint64]
+BatchIndex = tuple[NDArray[np.int64], np.uint64]  # Flat sequence indices and the epoch's augmentation key.
 
 
-class EpisodeWindowDataset(Dataset[Batch]):
+class SequenceDataset(Dataset[Batch]):
     """Split by source and align each window at the last observation, time t.
 
     Observations and actions both start at t - n_obs_steps + 1. Only actions
     extend to the full horizon. Pad with the first or last frame of this episode.
-    The loader indexes a whole batch with (window indices, epoch key).
+    The loader indexes a batch of sequences in one call to share Zarr reads.
     """
 
     sensor_modalities: list[str] | tuple[str, ...]
@@ -70,7 +70,7 @@ class EpisodeWindowDataset(Dataset[Batch]):
     def __len__(self) -> int:
         return int(self.window_offsets[-1])
 
-    def training_metadata(self) -> dict[str, Any]:
+    def get_metadata(self) -> dict[str, Any]:
         """Describe the selected demonstrations, window layout and sensor coordinates."""
         store = self.episode_store
         metadata: dict[str, Any] = {
@@ -121,7 +121,7 @@ class EpisodeWindowDataset(Dataset[Batch]):
                 field.offset[3:9] = 0
         normalizer.validate()
 
-    def read_windows(
+    def read_sequences(
         self, indices: NDArray[np.int64], keys: Iterable[str] | None = None
     ) -> tuple[dict[str, NDArray[Any]], NDArray[np.int64], NDArray[np.bool_] | None]:
         """Gather windows without crossing episode boundaries.
@@ -131,9 +131,9 @@ class EpisodeWindowDataset(Dataset[Batch]):
             keys: Subset of stored fields. Latent scaling only needs the actions.
 
         Returns:
-            Field arrays, clipped frame indices within each episode, and the
-            optional validity mask computed before padding. Observations stop
-            at the current frame while actions span the full horizon.
+            Observations [B, n_obs_steps, ...] and actions [B, horizon, A],
+            clipped episode-local indices and the optional action validity
+            mask computed before padding.
         """
         indices = indices[:, None]
         episode = np.searchsorted(self.window_offsets[1:], indices, side="right")

@@ -11,8 +11,12 @@ from dexmani_policy.models.obs.pointcloud.sampling import subsample_points
 from dexmani_policy.models.obs.proprio import StateEncoder, fuse_frame_tokens
 
 
-class PointTokenObsEncoder(nn.Module):
-    """Condition each point on its frame state, preserving [B, T*N, D] tokens."""
+class PointTokenizer(nn.Module):
+    """Fuse [B*T, N, C] point clouds with the robot state of each frame.
+
+    Each of the K retained points gets a copy of the same-frame state
+    embedding. Tokens are returned in frame-major order [B, T*K, D].
+    """
 
     def __init__(
         self,
@@ -42,7 +46,7 @@ class PointTokenObsEncoder(nn.Module):
         return self.encode_frames(obs).flatten(1, 2)
 
 
-class ProjectedPointTokenObsEncoder(PointTokenObsEncoder):
+class ProjectedPointTokenizer(PointTokenizer):
     """SAT and HanToken need the projection and frame embeddings that DiT-X adds internally."""
 
     def __init__(self, n_obs_steps: int, hidden_dim: int, *, global_scene_token: bool = False, **encoder: Any) -> None:

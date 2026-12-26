@@ -13,14 +13,14 @@ from dexmani_policy.common.io import save_checkpoint
 from dexmani_policy.common.normalizer import FieldNormalizer, limits_affine
 from dexmani_policy.common.validation import nonnegative_float, positive_int
 from dexmani_policy.datasets.episodes import EpisodeStore
-from dexmani_policy.datasets.loader import full_batches
+from dexmani_policy.datasets.loader import steps_per_epoch
 from dexmani_policy.models.action.representations.codebook import codebook_distances
 from dexmani_policy.models.action.representations.reindex import ordered_hand_poses
 from dexmani_policy.models.action.representations.vqvae import HandVQVAE
-from dexmani_policy.training.data import minimum_frames
-from dexmani_policy.training.optimization import build_lr_scheduler, optimizer_step
+from dexmani_policy.training.data import min_episode_len
+from dexmani_policy.training.optim import build_lr_scheduler, optimizer_step
 from dexmani_policy.training.pretrain.hand_codec.codebook import LEARNED_RVQ_WEIGHTS, export_codebook
-from dexmani_policy.training.run import init_run_output
+from dexmani_policy.training.run import init_run_dir
 
 
 def prepare_hand_data(
@@ -31,7 +31,7 @@ def prepare_hand_data(
     store = EpisodeStore(cfg["zarr_path"], keys=[key])
     store.validate_task(cfg["task_name"])
     cfg["zarr_path"] = store.path
-    train, ids, _ = store.split(cfg["dataset"], minimum_frames(cfg))
+    train, ids, _ = store.split(cfg["dataset"], min_episode_len(cfg))
     cut = len(ids) - selection_count
     if cut <= 0:
         raise ValueError("XHand selection must leave at least one fitting demonstration")
@@ -97,7 +97,7 @@ def train_vqvae(config: dict[str, Any]) -> None:
     selecting = LEARNED_RVQ_WEIGHTS[export]
     training = config["training"]
     device = torch.device(training["device"])
-    num_epochs = positive_int(training["num_epochs"], "num_epochs")
+    num_epochs = training["num_epochs"]
     selection_count = 0
     if selecting:
         selection_count = positive_int(training["selection_episodes"], "selection_episodes")
@@ -106,14 +106,14 @@ def train_vqvae(config: dict[str, Any]) -> None:
 
     train_hand, val_targets, hand_affine, hand_bounds = prepare_hand_data(config, selection_count)
     batch_size = config["dataloader"]["batch_size"]
-    steps = full_batches(len(train_hand), batch_size)
+    steps = steps_per_epoch(len(train_hand), batch_size)
     train_hand = train_hand.to(device)
     model_config = dict(config["model"], hand_dim=train_hand.shape[1])
     vqvae = HandVQVAE(**model_config).to(device)
     optimizer = torch.optim.AdamW(vqvae.parameters(), **config["optimizer"], fused=device.type == "cuda")
     scheduler = build_lr_scheduler(optimizer, training, steps * num_epochs)
 
-    output_dir = init_run_output(config)
+    output_dir = init_run_dir(config)
     checkpoint_dir = output_dir / "checkpoints"
     checkpoint = {
         "normalizer_state": hand_affine.state_dict(),

@@ -16,8 +16,8 @@ from dexmani_policy.evaluation import CAMERA_MODALITIES
 from dexmani_policy.evaluation.recording import open_video
 
 if TYPE_CHECKING:
-    from dexmani_policy.evaluation.runners.dexjoco import DexJoCoReplay
-    from dexmani_policy.evaluation.runners.dexmani_sim import DexManiSimReplay
+    from .dexjoco import DexJoCoReplay
+    from .dexmani_sim import DexManiSimReplay
 
 DepthBuffers = dict[str, tuple[NDArray[Any], NDArray[np.bool_]]]
 
@@ -76,8 +76,9 @@ def export_frames(
     views: Sequence[str],
     modalities: set[str],
     stride: int,
+    rrd: bool,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Stream the video at every step. Save sensor arrays at the chosen stride and final step."""
+    """Export synchronized keyframes and the final state, with full-rate video for file exports."""
     dt = scene.dt
     keyframes: list[int] = []
     keyframe_fields = frozenset(modalities.intersection(CAMERA_MODALITIES) | {"camera_extrinsic"})
@@ -85,7 +86,7 @@ def export_frames(
     calibration: dict[str, dict[str, Any]] = {name: {"extrinsics": []} for name in views}
     frames = {"keyframe_indices": keyframes, "modalities": sorted(modalities), "dt": dt, "timestamp_unit": "s"}
     if views:
-        # Extrinsics follow video frames when RGB is exported and keyframes otherwise.
+        # Extrinsics follow video frames for MP4 exports and keyframes otherwise.
         frames.update(
             width=width,
             height=height,
@@ -100,12 +101,21 @@ def export_frames(
     depths = {}
     if "depth" in modalities:
         frames["depth_unit"] = scene.depth_unit
-        max_keyframes = (len(actions) + stride - 1) // stride + 1
-        shape = (max_keyframes, height, width)
-        depths = depth_buffers(directory, views, shape, scene.depth_dtype)
+        if rrd:
+            frames["depth_limits"] = scene.depth_limits
+        else:
+            max_keyframes = (len(actions) + stride - 1) // stride + 1
+            shape = (max_keyframes, height, width)
+            depths = depth_buffers(directory, views, shape, scene.depth_dtype)
     with ExitStack() as resources:
         writers = {}
-        if "rgb" in modalities:
+        if rrd:
+            from . import rerun_log
+
+            path = directory / "frames.rrd"
+            frames["recording"] = path.name
+            resources.enter_context(rerun_log.recording(path))
+        elif "rgb" in modalities:
             fps = scene.fps if fps is None else fps
             frames["fps"] = fps
             for name in views:
@@ -113,38 +123,49 @@ def export_frames(
                 video = open_video(directory / "videos" / f"{name}.mp4", fps, width, height)
                 writers[name] = resources.enter_context(video)
 
+        def save_camera(name: str, index: int, fields: frozenset[str], *, keyframe: bool) -> None:
+            # Reuse the camera data for video and keyframe exports at the same simulation step.
+            data = scene.read_camera(name, fields)
+            camera = calibration[name]
+            if index == 0:
+                if any(data[key].shape[:2] != (height, width) for key in fields & {"rgb", "depth"}):
+                    raise ValueError(f"{name} images do not match the requested calibration size")
+                camera["intrinsics"] = data["camera_intrinsic"].reshape(3, 3).tolist()
+            camera["extrinsics"].append(data["camera_extrinsic"].reshape(3, 4).tolist())
+            if rrd:
+                rerun_log.log_camera(name, data, fields, width, height, scene.depth_unit)
+                return
+            if writers:
+                writers[name].write_frame(data["rgb"])
+                if keyframe:
+                    iio.imwrite(directory / "rgb" / name / f"{index:06d}.png", data["rgb"], plugin="opencv")
+            if "depth" in fields:
+                values, masks = depths[name]
+                row = len(keyframes) - 1
+                np.copyto(values[row], data["depth"], casting="no")
+                masks[row] = data["valid_mask"]
+            if "point_cloud" in fields:
+                save_points(directory / "point_cloud" / name, data["point_cloud"], index, index * dt)
+
         def capture(index: int, *, final: bool = False) -> None:
-            timestamp = index * dt
             keyframe = final or index % stride == 0
             if keyframe:
                 keyframes.append(index)
+                if rrd:
+                    rerun_log.set_time(index, dt)
                 if model_clouds is not None:
                     for role, cloud in model_clouds().items():
-                        save_points(directory / "model_point_cloud" / role, cloud, index, timestamp)
+                        if rrd:
+                            rerun_log.log_points(f"world/model/{role}", cloud)
+                        else:
+                            save_points(directory / "model_point_cloud" / role, cloud, index, index * dt)
             elif not writers:
                 return
             fields = keyframe_fields if keyframe else video_fields
             if index == 0:
                 fields = fields | {"camera_intrinsic"}
             for name in views:
-                data = scene.read_camera(name, fields)
-                camera_calibration = calibration[name]
-                if index == 0:
-                    if any(data[key].shape[:2] != (height, width) for key in fields & {"rgb", "depth"}):
-                        raise ValueError(f"{name} images do not match the requested calibration size")
-                    camera_calibration["intrinsics"] = data["camera_intrinsic"].reshape(3, 3).tolist()
-                camera_calibration["extrinsics"].append(data["camera_extrinsic"].reshape(3, 4).tolist())
-                if writers:
-                    writers[name].write_frame(data["rgb"])
-                    if keyframe:
-                        iio.imwrite(directory / "rgb" / name / f"{index:06d}.png", data["rgb"])
-                if "depth" in fields:
-                    values, masks = depths[name]
-                    row = len(keyframes) - 1
-                    np.copyto(values[row], data["depth"], casting="no")
-                    masks[row] = data["valid_mask"]
-                if "point_cloud" in fields:
-                    save_points(directory / "point_cloud" / name, data["point_cloud"], index, timestamp)
+                save_camera(name, index, fields, keyframe=keyframe)
 
         for step, action in enumerate(actions, start=1):
             capture(step - 1)

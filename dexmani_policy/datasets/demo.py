@@ -6,13 +6,13 @@ from typing import Any
 import numpy as np
 import torch
 
-from dexmani_policy.common.observations import CORDVIP_FIELDS, CordViPBatch, PolicyBatch, observation_tensors
+from dexmani_policy.common.observations import PolicyBatch, observation_tensors
 from dexmani_policy.datasets.augmentation import augment_windows, build_augmentations, build_rgb_augmentation
 from dexmani_policy.datasets.episodes import EpisodeStore
-from dexmani_policy.datasets.windows import EpisodeWindowDataset, WindowIndex
+from dexmani_policy.datasets.sequence import BatchIndex, SequenceDataset
 
 
-class DemonstrationDataset(EpisodeWindowDataset[PolicyBatch]):
+class DemoDataset(SequenceDataset[PolicyBatch]):
     """Assemble policy windows or action-only windows for temporal VAE training."""
 
     action_key: str
@@ -79,9 +79,9 @@ class DemonstrationDataset(EpisodeWindowDataset[PolicyBatch]):
             if spans != sorted(store.episode_ranges(self.episode_mask)):
                 raise ValueError("Pretraining and policy must use the same Raw rows")
 
-    def __getitem__(self, index: WindowIndex) -> PolicyBatch:
+    def __getitem__(self, index: BatchIndex) -> PolicyBatch:
         indices, epoch_key = index
-        batch, _, valid = self.read_windows(indices)
+        batch, _, valid = self.read_sequences(indices)
         actions = torch.from_numpy(batch.pop(self.action_key))
         # Tie augmentation to the window, independent of batching and worker assignment.
         seeds = (indices.astype(np.uint64) ^ epoch_key).tolist() if self.augmentations or self.rgb_color_aug else ()
@@ -91,30 +91,4 @@ class DemonstrationDataset(EpisodeWindowDataset[PolicyBatch]):
         result: PolicyBatch = {"obs": obs, "action": actions}
         if valid is not None:
             result["action_valid"] = torch.from_numpy(valid)
-        return result
-
-
-class CordViPPretrainDataset(EpisodeWindowDataset[CordViPBatch]):
-    """Read past joint states with optional object contact labels."""
-
-    sensor_modalities = CORDVIP_FIELDS
-
-    def __init__(self, zarr_path: str, data: dict[str, Any], *, min_frames: int, contact: bool) -> None:
-        keys = self.sensor_modalities + (("contact_map",) if contact else ())
-        store = EpisodeStore(zarr_path, keys=keys, pc_dim=3)
-        if contact:
-            labels = store.data["contact_map"]
-            if labels.dtype.kind != "f" or labels.shape != store.data["object_pointcloud"].shape[:2]:
-                raise ValueError("Contact supervision needs one floating-point score per object point")
-        # Match eligible policy episodes, but supervise every frame with the pretraining history.
-        history = data["history_steps"]
-        super().__init__(store, data, horizon=history, n_obs_steps=history, min_frames=min_frames)
-
-    def __getitem__(self, index: WindowIndex) -> CordViPBatch:
-        indices, _ = index
-        batch, local, _ = self.read_windows(indices)
-        obs = {key: torch.from_numpy(batch[key]) for key in self.sensor_modalities}
-        result: CordViPBatch = {"obs": obs, "joint_history_mask": torch.from_numpy(local < local[:, -1:])}
-        if "contact_map" in batch:
-            result["contact_map"] = torch.from_numpy(batch["contact_map"])
         return result

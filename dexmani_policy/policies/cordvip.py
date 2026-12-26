@@ -2,8 +2,8 @@
 
 from typing import Any
 
-from dexmani_policy.models.obs.correspondence.cordvip import CordViPEncoder
-from dexmani_policy.policies.components import UNetDiffusionPolicy
+from dexmani_policy.models.obs.encoders.cordvip import CordViPEncoder
+from dexmani_policy.policies.families import UNetDiffusionPolicy
 
 
 class CordViPPolicy(UNetDiffusionPolicy):

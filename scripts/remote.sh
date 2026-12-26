@@ -33,7 +33,7 @@ sync_code() {
     # Mirror only code directories to protect data and runs.
     rsync -azcs --relative --delete --itemize-changes --omit-dir-times --no-implied-dirs \
         --filter='hide __pycache__/' -- dexmani_policy/ scripts/ pyproject.toml requirements.txt \
-        README.md data/README.md SSH服务器训练部署.md "$HOST:$REPO/"
+        README.md UPGRADE.md data/README.md SSH服务器训练部署.md "$HOST:$REPO/"
     printf 'Synced %s -> %s:%s\n' "$PWD" "$HOST" "$REPO"
 }
 

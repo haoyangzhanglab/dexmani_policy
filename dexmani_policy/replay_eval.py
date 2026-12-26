@@ -17,7 +17,9 @@ def main() -> None:
         "--modalities", nargs="+", choices=EXPORT_MODALITIES, help=f"Default: {' '.join(CAMERA_MODALITIES)}"
     )
     parser.add_argument("--frame-stride", type=int, help="Keyframe interval in control steps (default: 10)")
-    parser.add_argument("--fps", type=float, help="Override video playback rate")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--fps", type=float, help="Override video playback rate")
+    output.add_argument("--rrd", action="store_true", help="Save keyframes to frames.rrd for Rerun (no video)")
     parser.add_argument(
         "--output-dir", help="Empty export directory. Defaults to a per-episode directory under EVAL_DIR/exports."
     )

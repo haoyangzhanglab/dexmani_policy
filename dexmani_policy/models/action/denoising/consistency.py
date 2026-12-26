@@ -77,7 +77,7 @@ class ConsistencyFlow(FlowDecoder):
         x_t = linear_interpolate(x0, actions, t)
         x_next = linear_interpolate(x0, actions, t_next)
 
-        # Extrapolate the EMA velocity to the endpoint, then match it from the earlier time.
+        # Match endpoints: x_t + (1-t) v_target = x_next + (1-t_next) v_ema.
         with torch.no_grad():
             v_ema = ema_model(x=x_next, timestep=t_next, target_t=teacher_target_t, context=cond)
         x1_ema = x_next + v_ema * (1.0 - t_next[:, None, None])

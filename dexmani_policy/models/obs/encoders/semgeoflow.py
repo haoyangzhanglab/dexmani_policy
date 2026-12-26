@@ -5,12 +5,13 @@ from typing import Any
 import torch
 from torch import nn
 
-from dexmani_policy.models.obs.pointcloud.transformer import RGBResidualPatchTokenizer, SpatialTransformer
+from dexmani_policy.models.obs.pointcloud.patch import PatchTokenizer
+from dexmani_policy.models.obs.pointcloud.spatial import SpatialTransformer
 from dexmani_policy.models.obs.proprio import StateEncoder, fuse_frame_tokens
 
 
-class SemGeoFlowObsEncoder(nn.Module):
-    """Append the same-frame state to every spatial patch token."""
+class SemGeoFlowEncoder(nn.Module):
+    """Attend within each frame, then fuse state into [B, T*P, D] patch tokens."""
 
     def __init__(
         self,
@@ -30,7 +31,7 @@ class SemGeoFlowObsEncoder(nn.Module):
             raise ValueError("SemGeoFlow requires pc_dim=6 (XYZRGB)")
         self.n_obs_steps = n_obs_steps
         self.state_key = state_key
-        self.patch_encoder = RGBResidualPatchTokenizer(n_obs_steps, appearance_dropout_prob, **patch, **appearance)
+        self.patch_encoder = PatchTokenizer(n_obs_steps, appearance_dropout_prob, **patch, **appearance)
         self.spatial_encoder = SpatialTransformer(channels=self.patch_encoder.out_dim, **spatial)
         self.state_encoder = StateEncoder(state_dim, state_out_dim)
         self.out_dim = self.spatial_encoder.out_dim + self.state_encoder.out_dim

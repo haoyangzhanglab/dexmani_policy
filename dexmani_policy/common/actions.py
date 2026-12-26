@@ -14,8 +14,10 @@ def validate_action_steps(action_steps: int, future_steps: int) -> int:
 
 def action_window(horizon: int, n_obs_steps: int) -> tuple[int, int]:
     """Return the current action's index and the number of actions available from there."""
-    start = positive_int(n_obs_steps, "n_obs_steps") - 1
-    return start, positive_int(horizon, "horizon") - start
+    if not 1 <= n_obs_steps <= horizon:
+        raise ValueError("Require 1 <= n_obs_steps <= horizon")
+    start = n_obs_steps - 1
+    return start, horizon - start
 
 
 def arm_hand_dims(action_dim: int) -> tuple[int, int]:

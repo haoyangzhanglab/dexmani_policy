@@ -14,10 +14,11 @@ from numpy.typing import NDArray
 from dexmani_policy.common.actions import validate_control_dt
 from dexmani_policy.common.io import write_json
 from dexmani_policy.evaluation import CAMERA_MODALITIES, EXPORT_MODALITIES
-from dexmani_policy.evaluation.frames import camera_views, export_frames
 from dexmani_policy.evaluation.recording import load_replay, output_path
-from dexmani_policy.evaluation.runners.dexjoco import DexJoCoReplay
-from dexmani_policy.evaluation.runners.dexmani_sim import DexManiSimReplay
+
+from .dexjoco import DexJoCoReplay
+from .dexmani_sim import DexManiSimReplay
+from .frames import camera_views, export_frames
 
 
 def load_episode(
@@ -33,6 +34,39 @@ def load_episode(
     return result["protocol"], episode, actions, state
 
 
+def open_replay(
+    protocol: dict[str, Any],
+    episode: dict[str, Any],
+    state: dict[str, Any],
+    *,
+    eval_seed: int,
+    width: int,
+    height: int,
+    model_point_cloud: bool,
+) -> tuple[AbstractContextManager[DexManiSimReplay | DexJoCoReplay], tuple[str, ...]]:
+    """Select the reset procedure and enumerate cameras before allocating a simulator."""
+    simulator = protocol["simulator"]
+    task = protocol["task_name"]
+    context: AbstractContextManager[DexManiSimReplay | DexJoCoReplay]
+    if simulator == "dexmani_sim":
+        context = DexManiSimReplay.open(
+            task,
+            state,
+            episode_seed=episode["episode_seed"],
+            width=width,
+            height=height,
+            model_point_cloud=model_point_cloud,
+        )
+        return context, DexManiSimReplay.views
+    if simulator == "dexjoco":
+        if model_point_cloud:
+            raise ValueError("model_point_cloud requires DexManiSim")
+        # The evaluation seed initializes the environment. The episode seed only pairs policy noise.
+        context = DexJoCoReplay.open(protocol, state, eval_seed=eval_seed, width=width, height=height)
+        return context, DexJoCoReplay.views(task)
+    raise ValueError(f"Unsupported replay simulator: {simulator}")
+
+
 def replay_episode(
     eval_dir: str | Path,
     eval_seed: int,
@@ -44,6 +78,7 @@ def replay_episode(
     modalities: Sequence[str] = CAMERA_MODALITIES,
     frame_stride: int = 10,
     fps: float | None = None,
+    rrd: bool = False,
     output_dir: str | Path | None = None,
 ) -> Path:
     directory = Path(eval_dir).expanduser().resolve()
@@ -64,29 +99,22 @@ def replay_episode(
         "eval_seed": eval_seed,
         "episode_index": episode_index,
     }
-    context: AbstractContextManager[DexManiSimReplay | DexJoCoReplay]
     if simulator == "dexmani_sim":
         metadata["episode_seed"] = episode["episode_seed"]
-        available = DexManiSimReplay.views
-        context = DexManiSimReplay.open(
-            task,
-            state,
-            episode_seed=episode["episode_seed"],
-            width=width,
-            height=height,
-            model_point_cloud="model_point_cloud" in selected,
-        )
-    elif simulator == "dexjoco":
-        if "model_point_cloud" in selected:
-            raise ValueError("model_point_cloud requires DexManiSim")
-        available = DexJoCoReplay.views(task)
-        context = DexJoCoReplay.open(protocol, state, eval_seed=eval_seed, width=width, height=height)
-    else:
-        raise ValueError(f"Unsupported replay simulator: {simulator}")
+    context, available = open_replay(
+        protocol,
+        episode,
+        state,
+        eval_seed=eval_seed,
+        width=width,
+        height=height,
+        model_point_cloud="model_point_cloud" in selected,
+    )
     views = camera_views(available, task, cameras) if selected.intersection(CAMERA_MODALITIES) else ()
 
     if output_dir is None:
-        output_dir = directory / "exports" / f"seed_{eval_seed}" / f"episode_{episode_index:03d}_{width}x{height}"
+        name = f"episode_{episode_index:03d}_{width}x{height}"
+        output_dir = directory / "exports" / f"seed_{eval_seed}" / (name + "_rrd" if rrd else name)
     output = output_path(output_dir)
     with TemporaryDirectory(dir=output.parent, prefix=f".{output.name}-") as temporary:
         staging = Path(temporary)
@@ -109,6 +137,7 @@ def replay_episode(
                 views=views,
                 modalities=selected,
                 stride=frame_stride,
+                rrd=rrd,
             )
         if any(episode[key] != value for key, value in outcome.items()):
             warnings.warn("Replay outcome differs from evaluation", stacklevel=2)

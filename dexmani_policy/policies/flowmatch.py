@@ -5,9 +5,9 @@ from typing import Any
 import torch
 
 from dexmani_policy.common.actions import arm_hand_dims
-from dexmani_policy.models.obs.point_token import PointTokenObsEncoder
+from dexmani_policy.models.obs.encoders.point_tokens import PointTokenizer
 from dexmani_policy.policies.base import DenoisingPolicy
-from dexmani_policy.policies.components import build_dit_flow
+from dexmani_policy.policies.build import build_ditx_flow
 
 
 def hand_as_one_mse(prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
@@ -38,10 +38,10 @@ class FlowMatchPolicy(DenoisingPolicy):
         if encoder["state_key"] == "joint_state" and action_dim != 19:
             raise ValueError("Joint-state FlowMatch requires the 7+12 joint action layout")
 
-        self.obs_encoder = PointTokenObsEncoder(n_obs_steps=n_obs_steps, **encoder)
+        self.obs_encoder = PointTokenizer(n_obs_steps=n_obs_steps, **encoder)
         if hand_loss_as_one:
             decoder = dict(decoder, loss_fn=hand_as_one_mse)
-        self.action_decoder = build_dit_flow(
+        self.action_decoder = build_ditx_flow(
             backbone,
             decoder,
             horizon=horizon,

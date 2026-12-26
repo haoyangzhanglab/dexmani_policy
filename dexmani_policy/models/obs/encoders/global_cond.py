@@ -11,7 +11,7 @@ from dexmani_policy.models.obs.pointcloud.sampling import subsample_points
 from dexmani_policy.models.obs.proprio import StateEncoder
 
 
-class RGBStateObsEncoder(nn.Module):
+class RGBStateEncoder(nn.Module):
     """Flatten RGB and proprioceptive features into a global condition [B, T*D]."""
 
     def __init__(
@@ -31,7 +31,7 @@ class RGBStateObsEncoder(nn.Module):
         return rearrange(obs_features, "(b t) d -> b (t d)", t=self.n_obs_steps)
 
 
-class PointStateObsEncoder(nn.Module):
+class PointStateEncoder(nn.Module):
     """Combine pooled point features and robot state into a global [B, T*D] condition."""
 
     def __init__(

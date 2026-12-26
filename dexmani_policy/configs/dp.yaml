@@ -2,7 +2,7 @@ defaults:
   - common/diffusion
   - vision: resnet18
   - _self_
-  - eval: dexmani_sim
+  - platform: dexmani_sim
 
 policy_name: dp
 

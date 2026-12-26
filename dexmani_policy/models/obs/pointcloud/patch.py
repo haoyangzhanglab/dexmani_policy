@@ -1,21 +1,19 @@
-"""Local point patches and spatial attention over their 3D centers."""
+"""Encode local XYZ geometry, patch centers and a learned RGB residual."""
 
 import torch
-import torch.nn.functional as F
 from torch import nn
 
-from dexmani_policy.common.validation import positive_float, positive_int
-from dexmani_policy.models.embeddings import RotaryPosEmb3D, apply_rotary_pos_emb
-from dexmani_policy.models.layers import build_mlp, merge_heads, split_projections
+from dexmani_policy.common.validation import positive_float
+from dexmani_policy.models.layers import build_mlp
 
-from .sampling import sample_point_patches
+from .sampling import sample_patches
 
 
 def pool_patch(features: torch.Tensor) -> torch.Tensor:
     return torch.cat((features.mean(dim=2), features.amax(dim=2)), dim=-1)
 
 
-class LocalGeometryEmbedding(nn.Module):
+class GeometryEmbedding(nn.Module):
     """Encode relative XYZ with a shared point MLP and patch-wise mean and max pooling."""
 
     def __init__(self, channels: int, geometry_scale: float, local_hidden_dim: int) -> None:
@@ -29,8 +27,12 @@ class LocalGeometryEmbedding(nn.Module):
         return self.projection(pool_patch(self.point_mlp(relative_xyz)))
 
 
-class RGBResidualPatchTokenizer(nn.Module):
-    """Add a zero-initialized color residual to each local geometry and center embedding."""
+class PatchTokenizer(nn.Module):
+    """Tokenize XYZRGB neighborhoods as local geometry + position + color residual.
+
+    Zero-initializing the RGB projection starts training with geometry alone.
+    The patch centers stay in metric XYZ for 3D RoPE.
+    """
 
     def __init__(
         self,
@@ -58,7 +60,7 @@ class RGBResidualPatchTokenizer(nn.Module):
         self.num_points = num_points
         self.fps_random_start = fps_random_start
 
-        self.geometry_embedding = LocalGeometryEmbedding(channels, geometry_scale, local_hidden_dim)
+        self.geometry_embedding = GeometryEmbedding(channels, geometry_scale, local_hidden_dim)
         self.position_embedding = build_mlp([3, 128, channels], normalize=False)
         self.rgb_mlp = build_mlp([6, rgb_hidden_dim, rgb_feature_dim], activate_last=True)
         self.rgb_projection = nn.Linear(2 * rgb_feature_dim, channels)
@@ -72,7 +74,7 @@ class RGBResidualPatchTokenizer(nn.Module):
             raise ValueError(f"point_cloud: encoder requires at least {required} points")
 
     def forward(self, pointcloud: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        patches, centers = sample_point_patches(
+        patches, centers = sample_patches(
             pointcloud,
             self.num_points,
             self.num_patches,
@@ -90,52 +92,3 @@ class RGBResidualPatchTokenizer(nn.Module):
             keep = torch.rand((residual.shape[0], 1, 1, 1), device=residual.device) >= self.appearance_dropout_prob
             residual = (residual * keep).flatten(0, 1)
         return geometry + residual, centers
-
-
-class SpatialTransformerBlock(nn.Module):
-    """Global Pre-LN attention with Q/K normalization before 3D RoPE."""
-
-    def __init__(self, channels: int, num_heads: int, mlp_ratio: float) -> None:
-        super().__init__()
-        self.num_heads = num_heads
-        head_dim = channels // num_heads
-        self.norm1 = nn.LayerNorm(channels)
-        self.qkv = nn.Linear(channels, 3 * channels)
-        self.q_norm = nn.LayerNorm(head_dim)
-        self.k_norm = nn.LayerNorm(head_dim)
-        self.projection = nn.Linear(channels, channels)
-        self.norm2 = nn.LayerNorm(channels)
-        hidden_dim = int(channels * mlp_ratio)
-        if hidden_dim < 1:
-            raise ValueError("Spatial attention requires a nonempty feed-forward layer")
-        self.ffn = build_mlp([channels, hidden_dim, channels], normalize=False)
-        self.attention_gain = nn.Parameter(torch.full((channels,), 0.1))
-        self.ffn_gain = nn.Parameter(torch.full((channels,), 0.1))
-
-    def forward(self, tokens: torch.Tensor, phase: torch.Tensor) -> torch.Tensor:
-        q, k, v = split_projections(self.qkv(self.norm1(tokens)), self.num_heads, count=3)
-        q = apply_rotary_pos_emb(self.q_norm(q), phase)
-        k = apply_rotary_pos_emb(self.k_norm(k), phase)
-        update = F.scaled_dot_product_attention(q, k, v)
-        tokens = torch.addcmul(tokens, self.attention_gain.to(tokens.dtype), self.projection(merge_heads(update)))
-        return torch.addcmul(tokens, self.ffn_gain.to(tokens.dtype), self.ffn(self.norm2(tokens)))
-
-
-class SpatialTransformer(nn.Module):
-    """Apply dense self-attention with shared metric 3D RoPE, preserving every patch token."""
-
-    def __init__(
-        self, channels: int, depth: int, num_heads: int, mlp_ratio: float, rope_scale: float, rope_base: float
-    ) -> None:
-        super().__init__()
-        self.out_dim = channels
-        positive_int(depth, "depth")
-        self.rope = RotaryPosEmb3D(channels // num_heads, rope_scale, rope_base)
-        self.blocks = nn.ModuleList(SpatialTransformerBlock(channels, num_heads, mlp_ratio) for _ in range(depth))
-        self.norm = nn.LayerNorm(channels)
-
-    def forward(self, tokens: torch.Tensor, xyz: torch.Tensor) -> torch.Tensor:
-        phase = self.rope(xyz)
-        for block in self.blocks:
-            tokens = block(tokens, phase)
-        return self.norm(tokens)

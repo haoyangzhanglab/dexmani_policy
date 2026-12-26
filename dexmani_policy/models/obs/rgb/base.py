@@ -30,8 +30,6 @@ class RGBEncoder(nn.Module):
             self.backbone = self.backbone.merge_and_unload(safe_merge=True)
 
     def preprocess(self, images: torch.Tensor) -> torch.Tensor:
-        if images.dtype != torch.uint8:
-            raise ValueError("RGB inputs must be uint8 before scaling")
         return images.float().div_(255).sub_(self.image_mean).div_(self.image_std)
 
     def set_tune_mode(self, tune_mode: str) -> None:

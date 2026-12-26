@@ -8,10 +8,10 @@ import torch
 
 from dexmani_policy.common.actions import validate_single_arm_dexjoco
 from dexmani_policy.common.normalizer import FieldNormalizer
-from dexmani_policy.models.action.representations.temporal_vae import TemporalActionVAE
-from dexmani_policy.models.obs.point_token import PointTokenObsEncoder
+from dexmani_policy.models.action.representations.temporal_vae import TemporalVAE
+from dexmani_policy.models.obs.encoders.point_tokens import PointTokenizer
 from dexmani_policy.policies.base import DenoisingPolicy
-from dexmani_policy.policies.components import build_dit_flow
+from dexmani_policy.policies.build import build_ditx_flow
 
 
 class CoLAFlowPolicy(DenoisingPolicy):
@@ -33,9 +33,9 @@ class CoLAFlowPolicy(DenoisingPolicy):
         super().__init__(horizon, n_obs_steps, center_rotvec=center_rotvec)
         validate_single_arm_dexjoco(action_dim, state_key=encoder["state_key"], state_dim=encoder["state_dim"])
 
-        self.obs_encoder = PointTokenObsEncoder(n_obs_steps=n_obs_steps, **encoder)
-        action_vae = TemporalActionVAE(action_dim=action_dim, horizon=horizon, **vae)
-        self.action_decoder = build_dit_flow(
+        self.obs_encoder = PointTokenizer(n_obs_steps=n_obs_steps, **encoder)
+        action_vae = TemporalVAE(action_dim=action_dim, horizon=horizon, **vae)
+        self.action_decoder = build_ditx_flow(
             backbone,
             decoder,
             horizon=action_vae.num_segments,

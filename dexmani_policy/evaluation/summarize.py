@@ -32,6 +32,11 @@ def summarize(root: Path, *, by: Sequence[str], evaluation: str) -> Iterator[tup
         cfg.update(protocol=result["protocol"], global_step=result["global_step"], weights=result["weights"])
         group = (cfg["task_name"], cfg["policy_name"], *(variant_value(cfg, parts) for parts in paths))
         seed = cfg["training"].pop("seed")
+        # After --by, compare whether each component was pretrained, independent of its path.
+        init = cfg["initialization"]
+        for key in ("codebook", "action_vae", "encoder"):
+            if key in init:
+                init[key] = init[key] is not None
         reference, runs = groups.setdefault(group, (cfg, {}))
         if seed in runs:
             raise ValueError(f"{group} repeats training seed {seed}. Select one --eval or split variants with --by.")

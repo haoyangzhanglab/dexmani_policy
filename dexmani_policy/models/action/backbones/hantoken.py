@@ -2,18 +2,11 @@
 
 import torch
 from einops import rearrange, repeat
+from timm.layers import apply_rot_embed
 from torch import nn
 
 from dexmani_policy.models.embeddings import rotary_frequencies
 from dexmani_policy.models.layers import merge_heads, split_projections
-
-
-def rotate_action_tokens(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-    """Keep anatomy RoPE in real arithmetic so Inductor can fuse it into the decoder."""
-    even, odd = x.float().unflatten(-1, (-1, 2)).unbind(-1)
-    real = torch.addcmul(even * cos, odd, sin, value=-1)
-    imag = torch.addcmul(odd * cos, even, sin)
-    return torch.stack((real, imag), dim=-1).flatten(-2).to(x.dtype)
 
 
 class HanTokenBlock(nn.Module):
@@ -36,8 +29,8 @@ class HanTokenBlock(nn.Module):
         obs_k, obs_v = split_projections(self.obs_kv(obs), self.num_heads, count=2)
         # Only action pairs share anatomy and block coordinates. Both read paths
         # compete in a single softmax, with unrotated queries for observations.
-        rotated_q = rotate_action_tokens(q, cos, sin)
-        rotated_k = rotate_action_tokens(k, cos, sin)
+        rotated_q = apply_rot_embed(q.float(), sin, cos).to(q.dtype)
+        rotated_k = apply_rot_embed(k.float(), sin, cos).to(k.dtype)
         action_logits = rotated_q @ rotated_k.transpose(-1, -2)
         obs_logits = q @ obs_k.transpose(-1, -2)
         logits = torch.cat((action_logits, obs_logits), dim=-1) * q.size(-1) ** -0.5
@@ -87,8 +80,11 @@ class HanTokenBackbone(nn.Module):
         hand = self.joint_embedding(current[:, 6:, None]) + self.finger_embedding(self.finger)
         hand = repeat(hand, "b joint d -> b joint block d", block=self.num_blocks)
         action_tokens = torch.cat((wrist, hand), dim=1).flatten(1, 2)
+        # timm expects the same phase on both channels of each adjacent RoPE pair.
+        cos = self.cos.repeat_interleave(2, dim=-1)
+        sin = self.sin.repeat_interleave(2, dim=-1)
         for block in self.blocks:
-            action_tokens = block(action_tokens, obs, self.cos, self.sin)
+            action_tokens = block(action_tokens, obs, cos, sin)
 
         wrist = self.wrist_readout(action_tokens[:, : self.num_blocks])
         hand = self.hand_readout(action_tokens[:, self.num_blocks :])

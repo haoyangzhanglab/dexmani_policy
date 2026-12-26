@@ -10,10 +10,10 @@ import torch
 
 from dexmani_policy.common.io import atomic_path
 from dexmani_policy.common.normalizer import FieldNormalizer
-from dexmani_policy.training.initialization import initialize_policy, weights_sha256
+from dexmani_policy.training.initialization import initialize_policy
 
 if TYPE_CHECKING:
-    from dexmani_policy.datasets.demonstrations import DemonstrationDataset
+    from dexmani_policy.datasets.demo import DemoDataset
 
 LEARNED_RVQ_WEIGHTS = {"equal_weight_pc1_radians": False, "xhand_learned_rvq_pc1": True}
 
@@ -36,7 +36,7 @@ def export_codebook(output: Path, poses: torch.Tensor, epoch: int, checkpoint: d
         np.savez(file, **table)
 
 
-def initialize_dqrise(cfg: dict[str, Any], dataset: DemonstrationDataset) -> torch.nn.Module:
+def initialize_dqrise(cfg: dict[str, Any], dataset: DemoDataset) -> torch.nn.Module:
     """Fit arm coordinates on demonstrations and keep the exported hand coordinates."""
     if cfg["normalization"]["action"] != "limits":
         raise ValueError("DQ-RISE requires the codebook's limits normalization")
@@ -49,20 +49,18 @@ def initialize_dqrise(cfg: dict[str, Any], dataset: DemonstrationDataset) -> tor
             selection_ids=data["selection_ids"].tolist(),
             episodes=data.get("episodes", ()),
         )
+        cfg["codebook_export"] = data["codebook_export"].item()
         poses = torch.from_numpy(data["hand_prototypes"])
-        scale = torch.from_numpy(data["hand_normalizer_scale"])
-        offset = torch.from_numpy(data["hand_normalizer_offset"])
+        hand = FieldNormalizer(
+            torch.from_numpy(data["hand_normalizer_scale"]), torch.from_numpy(data["hand_normalizer_offset"])
+        )
     if not len(poses) or not torch.isfinite(poses).all():
         raise ValueError("Hand prototypes must be nonempty and finite")
-    hand = FieldNormalizer(scale, offset)
     hand.validate("hand")
-
-    cfg["pretraining_sha256"] = weights_sha256({"poses": poses, "scale": scale, "offset": offset})
+    hand.check_width(poses)
     cfg["policy"]["num_codes"] = len(poses)
     model = initialize_policy(cfg, dataset)
     model.hand_codebook.load_state_dict({"hand_prototypes": poses})
-    if hand.scale.shape != (model.hand_dim,):
-        raise ValueError(f"Hand normalizer requires {model.hand_dim} scales and offsets")
     # Keep the arm in the policy's reference frame and the hand in the codebook's coordinates.
     action = model.normalizer["action"]
     action.scale[model.arm_dim :].copy_(hand.scale)

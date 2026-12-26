@@ -7,7 +7,7 @@ from torch import nn
 from dexmani_policy.models.layers import build_mlp
 
 
-class TemporalActionVAE(nn.Module):
+class TemporalVAE(nn.Module):
     """Infer one Gaussian per action segment and reconstruct contiguous segments in parallel."""
 
     def __init__(self, action_dim: int, segment_length: int, latent_dim: int, hidden_dim: int, *, horizon: int) -> None:

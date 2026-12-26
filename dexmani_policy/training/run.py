@@ -18,10 +18,10 @@ from dexmani_policy.common.runtime import get_rng_state
 if TYPE_CHECKING:
     import torch
 
-    from dexmani_policy.training.optimization import EMA
+    from dexmani_policy.training.optim import EMA
 
 
-def save_training_state(
+def save_train_state(
     path: Path,
     cfg: dict[str, Any],
     step: int,
@@ -43,7 +43,7 @@ def save_training_state(
     )
 
 
-def init_run_output(cfg: dict[str, Any], *, resume: bool = False) -> Path:
+def init_run_dir(cfg: dict[str, Any], *, resume: bool = False) -> Path:
     directory = Path(cfg["output_dir"])
     # Hydra may have created the parent. Claim the run before writing any artifacts.
     (directory / "checkpoints").mkdir(parents=True, exist_ok=resume)
@@ -53,11 +53,11 @@ def init_run_output(cfg: dict[str, Any], *, resume: bool = False) -> Path:
 
 
 @contextmanager
-def training_run(
+def open_run(
     cfg: dict[str, Any], *, resume_step: int = 0
 ) -> Iterator[tuple[Path, Callable[[int, dict[str, float]], None], Callable[[], int | None]]]:
     """Open the checkpoint destination, metric writer and deferred stop signal for this run."""
-    directory = init_run_output(cfg, resume=bool(resume_step))
+    directory = init_run_dir(cfg, resume=bool(resume_step))
     with ExitStack() as resources:
         metrics = resources.enter_context((directory / "metrics.jsonl").open("a+b"))
         if resume_step:

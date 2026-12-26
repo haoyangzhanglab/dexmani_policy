@@ -38,19 +38,24 @@ class EpisodeStore:
         if np.any(self.episode_lengths <= 0):
             raise ValueError("Episode boundaries must be positive and strictly increasing")
 
+        self.read_sources()
+        self.select_fields(group["data"], keys, pc_dim=pc_dim, point_cloud_key=point_cloud_key)
+
+    def read_sources(self) -> None:
+        """Identify each source before splitting. Multiple real segments can share one Raw episode."""
+        count = len(self.episode_lengths)
         self.source_ranges: list[list[int]] | None = None
         self.episode_ids: list[str | int]
         if self.attrs.get("format") == "dexmani.real.canonical":
             sources = self.attrs["source_metadata"]
             self.episode_ids = [sources[name]["episode_id"] for name in self.attrs["source_episodes"]]
-            if len(self.episode_ids) != len(ends) or not all(isinstance(uid, str) and uid for uid in self.episode_ids):
+            if len(self.episode_ids) != count or not all(isinstance(uid, str) and uid for uid in self.episode_ids):
                 raise ValueError("Every real segment requires a Raw episode ID")
             ranges = np.asarray(self.attrs["source_row_ranges"])
             if (
-                ranges.shape != (len(ends), 2)
+                ranges.shape != (count, 2)
                 or ranges.dtype.kind not in "iu"
                 or (ranges[:, 0] < 0).any()
-                or (ranges[:, 1] <= ranges[:, 0]).any()
                 or not np.array_equal(ranges[:, 1] - ranges[:, 0], self.episode_lengths)
             ):
                 raise ValueError("Raw row ranges disagree with episode lengths")
@@ -59,15 +64,19 @@ class EpisodeStore:
             if set(self.episode_ids).intersection(self.holdout_ids):
                 raise ValueError("Training store contains a fixed holdout source")
         elif self.attrs["action_space"] == "eef_rotvec":
-            self.episode_ids = list(range(len(ends)))  # DexJoCo preserves the original episode_index order.
+            self.episode_ids = list(range(count))  # DexJoCo preserves the original episode_index order.
         else:
             seeds = self.meta["episode_seeds"][:]
-            if seeds.shape != ends.shape or seeds.dtype.kind not in "iu":
+            if seeds.shape != (count,) or seeds.dtype.kind not in "iu":
                 raise ValueError("episode_seeds must contain one integer per episode")
             self.episode_ids = seeds.tolist()
 
-        fields = group["data"]
-        self.processing = dict(self.attrs.get("data_processing") or {})
+    def select_fields(
+        self, fields: zarr.Group, keys: Iterable[str], *, pc_dim: int | None, point_cloud_key: str | None
+    ) -> None:
+        """Resolve logical sensor names and channel widths without loading frame data."""
+        num_frames = self.episode_offsets[-1]
+        self.processing = self.attrs.get("data_processing", {}).copy()
         self.data: dict[str, zarr.Array] = {}
         self.frame_shapes: dict[str, tuple[int, ...]] = {}
         for key in keys:
@@ -77,8 +86,8 @@ class EpisodeStore:
             array = self.data[key] = fields[source]
             width = pc_dim if key in POINT_CLOUD_FIELDS else None
             validate_frame_array(key, array, width=width)
-            if array.shape[0] != ends[-1]:
-                raise ValueError(f"{key} must have {ends[-1]} frames, got {array.shape[0]}")
+            if array.shape[0] != num_frames:
+                raise ValueError(f"{key} must have {num_frames} frames, got {array.shape[0]}")
             self.frame_shapes[key] = array.shape[1:] if width is None else (array.shape[1], width)
 
         if "rgb" in self.data:

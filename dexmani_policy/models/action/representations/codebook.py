@@ -10,7 +10,7 @@ def codebook_distances(values: Tensor, prototypes: Tensor) -> Tensor:
         return torch.cdist(values.float(), prototypes.float(), compute_mode="donot_use_mm_for_euclid_dist")
 
 
-class HandStateCodebook(nn.Module):
+class HandCodebook(nn.Module):
     """Store ordered prototypes in the units of the policy's hand normalizer."""
 
     def __init__(self, hand_dim: int, num_codes: int) -> None:
