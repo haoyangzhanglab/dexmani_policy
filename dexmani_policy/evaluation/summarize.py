@@ -43,9 +43,7 @@ def summarize(root: Path, *, by: Sequence[str], evaluation: str) -> Iterator[tup
             raise ValueError(f"Different episode plans for {task}. Check {path} or select one --eval.")
 
         if reference != cfg:
-            keys = reference.keys() | cfg.keys()
-            different = sorted(k for k in keys if reference.get(k, ...) != cfg.get(k, ...))
-            raise ValueError(f"{different} differ in {group}. Check {path} or split variants with --by.")
+            raise ValueError(f"Inconsistent settings in {group}. Check {path} or split variants with --by.")
         runs[seed] = result["statistics"]
 
     if not groups:

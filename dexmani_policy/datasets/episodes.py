@@ -12,8 +12,6 @@ from numpy.typing import NDArray
 
 from dexmani_policy.common.observations import POINT_CLOUD_FIELDS, frame_dtype, validate_frame_array, validate_frames
 
-CORDVIP_FIELDS = ("hand_pointcloud", "object_pointcloud", "joint_state")
-
 
 class EpisodeStore:
     """Read selected fields from a local Zarr 2 demonstration store."""
@@ -148,12 +146,14 @@ class EpisodeStore:
         values = np.empty((count, *self.frame_shapes[key]), dtype=frame_dtype(key))
         # Group small adjacent chunks into ~8 MiB reads without crossing split boundaries.
         array = self.data[key]
-        chunk_bytes = array.chunks[0] * prod(array.shape[1:]) * array.dtype.itemsize
-        chunks_per_read = max(1, (8 << 20) // chunk_bytes)
-        start = 0
-        for block in self.iter_chunks(key, episode_mask, chunks_per_read=chunks_per_read):
-            values[start : start + len(block)] = block
-            start += len(block)
+        chunk_rows = array.chunks[0]
+        chunk_bytes = chunk_rows * prod(array.shape[1:]) * array.dtype.itemsize
+        rows_per_read = chunk_rows * max(1, (8 << 20) // chunk_bytes)
+        offset = 0
+        for start, stop in self.chunk_ranges(episode_mask, rows_per_read):
+            end = offset + (stop - start)
+            self.read_chunk(key, start, stop, out=values[offset:end])
+            offset = end
         return values
 
     def read_rows(self, key: str, rows: NDArray[np.int64]) -> NDArray[Any]:
@@ -175,21 +175,32 @@ class EpisodeStore:
         validate_frames(key, output)
         return output.reshape(rows.shape + shape)
 
-    def read_chunk(self, key: str, start: int, stop: int) -> NDArray[Any]:
-        data = self.data[key][start:stop, ..., : self.frame_shapes[key][-1]]
-        values = np.asarray(data, dtype=frame_dtype(key), order="C")
-        validate_frames(key, values)
-        return values
+    def read_chunk(self, key: str, start: int, stop: int, *, out: NDArray[Any] | None = None) -> NDArray[Any]:
+        """Read a contiguous frame range, optionally straight into the split cache."""
+        array = self.data[key]
+        shape = self.frame_shapes[key]
+        selection = np.s_[start:stop, ..., : shape[-1]]
+        if out is None:
+            out = np.empty((stop - start, *shape), dtype=frame_dtype(key))
+        # Zarr 2 can decompress whole chunks as raw bytes. NumPy must handle dtype conversion.
+        if array.dtype == out.dtype:
+            array.get_basic_selection(selection, out=out)
+        else:
+            out[...] = array[selection]
+        validate_frames(key, out)
+        return out
 
-    def iter_chunks(
-        self, key: str, episode_mask: NDArray[np.bool_], *, chunks_per_read: int = 1
-    ) -> Iterator[NDArray[Any]]:
-        """Stream selected spans. Normalization consumes one storage chunk at a time."""
-        step = self.data[key].chunks[0] * chunks_per_read
+    def iter_chunks(self, key: str, episode_mask: NDArray[np.bool_]) -> Iterator[NDArray[Any]]:
+        """Stream one storage chunk at a time for normalization."""
+        for start, stop in self.chunk_ranges(episode_mask, self.data[key].chunks[0]):
+            yield self.read_chunk(key, start, stop)
+
+    def chunk_ranges(self, episode_mask: NDArray[np.bool_], step: int) -> Iterator[tuple[int, int]]:
+        """Split selected episode spans at storage chunk boundaries."""
         edges = np.flatnonzero(np.diff(episode_mask, prepend=False, append=False))
         spans = self.episode_offsets[edges].reshape(-1, 2)
         for start, end in spans.tolist():
             while start < end:
                 stop = min(end, (start // step + 1) * step)
-                yield self.read_chunk(key, start, stop)
+                yield start, stop
                 start = stop

@@ -10,12 +10,12 @@ import torch
 from dexmani_policy.common.io import load_checkpoint, module_state, save_checkpoint
 from dexmani_policy.datasets.demonstrations import CordViPPretrainDataset
 from dexmani_policy.models.obs.correspondence.cordvip import CordViPPretrainModel
+from dexmani_policy.training.data import bind_training_data, minimum_frames
 from dexmani_policy.training.initialization import initialize_policy, weights_sha256
 from dexmani_policy.training.trainer import train_steps, training_precision
 
 if TYPE_CHECKING:
     from dexmani_policy.datasets.demonstrations import DemonstrationDataset
-    from dexmani_policy.policies.base import BasePolicy
 
 
 def export_encoder(model: CordViPPretrainModel, cfg: dict[str, Any]) -> None:
@@ -35,8 +35,13 @@ def export_encoder(model: CordViPPretrainModel, cfg: dict[str, Any]) -> None:
 
 
 def train_cordvip(cfg: dict[str, Any], *, checkpoint: dict[str, Any] | None = None) -> None:
-    dataset = CordViPPretrainDataset(cfg)
-    dataset.prepare_training(cfg, resume=checkpoint is not None)
+    dataset = CordViPPretrainDataset(
+        cfg["zarr_path"],
+        cfg["dataset"],
+        min_frames=minimum_frames(cfg),
+        contact=cfg["model"]["contact_loss_weight"] > 0,
+    )
+    bind_training_data(cfg, dataset, resume=checkpoint is not None)
     training = cfg["training"]
 
     with training_precision(training):
@@ -58,7 +63,7 @@ def train_cordvip(cfg: dict[str, Any], *, checkpoint: dict[str, Any] | None = No
             export_encoder(model, cfg)
 
 
-def initialize_cordvip(cfg: dict[str, Any], dataset: DemonstrationDataset) -> BasePolicy:
+def initialize_cordvip(cfg: dict[str, Any], dataset: DemonstrationDataset) -> torch.nn.Module:
     source = cfg["initialization"]["encoder"]
     if source is None:
         return initialize_policy(cfg, dataset)

@@ -1,7 +1,5 @@
 """Robot action layouts and control timing."""
 
-from typing import Any
-
 import numpy as np
 
 from dexmani_policy.common.validation import positive_int
@@ -28,8 +26,8 @@ def arm_hand_dims(action_dim: int) -> tuple[int, int]:
     raise ValueError(f"Unsupported single-arm action layout with {action_dim} dimensions")
 
 
-def validate_single_arm_dexjoco(action_dim: int, encoder: dict[str, Any]) -> None:
-    if action_dim != 22 or encoder["state_key"] != "proprio" or encoder["state_dim"] != 23:
+def validate_single_arm_dexjoco(action_dim: int, *, state_key: str, state_dim: int) -> None:
+    if action_dim != 22 or state_key != "proprio" or state_dim != 23:
         raise ValueError("Expected single-arm DexJoCo action_rotvec (22) and proprio (23)")
 
 

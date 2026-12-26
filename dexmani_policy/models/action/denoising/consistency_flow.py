@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -36,6 +38,14 @@ class ConsistencyFlow(FlowDecoder):
         self.t_sample_mode_for_consistency = t_sample_mode_for_consistency
         self.dt_sample_mode_for_consistency = dt_sample_mode_for_consistency
         self.target_t_sample_mode = target_t_sample_mode
+
+    def prepare_sampling(
+        self, cond: torch.Tensor, timesteps: torch.Tensor
+    ) -> Callable[[torch.Tensor, int], torch.Tensor]:
+        """Condition on a relative interval or the absolute end of each Euler step."""
+        dt = 1.0 / len(timesteps)
+        target_t = torch.full_like(timesteps, dt) if self.target_t_sample_mode == "relative" else timesteps + dt
+        return self.model.prepare_sampling(cond, timesteps, target_t=target_t)
 
     def sample_flow_targets(
         self, actions: torch.Tensor
@@ -75,7 +85,7 @@ class ConsistencyFlow(FlowDecoder):
         return x_t, t, target_t, v_target
 
     def forward(
-        self, cond: torch.Tensor, actions: torch.Tensor, *, ema_decoder: ConsistencyFlow
+        self, cond: torch.Tensor, actions: torch.Tensor, *, ema_model: nn.Module
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         batch_size = actions.shape[0]
         if batch_size < 2:
@@ -88,7 +98,7 @@ class ConsistencyFlow(FlowDecoder):
 
         x_flow, t_flow, target_t_flow, v_flow = self.sample_flow_targets(actions[:split])
         x_cons, t_cons, target_t_cons, v_cons = self.sample_consistency_targets(
-            actions[split:], cond[n_flow:], ema_decoder.model
+            actions[split:], cond[n_flow:], ema_model
         )
         v_pred = self.model(
             x=torch.cat((x_flow, x_cons)),

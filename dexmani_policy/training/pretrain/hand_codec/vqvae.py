@@ -14,12 +14,12 @@ from dexmani_policy.common.normalizer import FieldNormalizer, limits_affine
 from dexmani_policy.common.validation import nonnegative_float, positive_int
 from dexmani_policy.datasets.episodes import EpisodeStore
 from dexmani_policy.datasets.loader import full_batches
-from dexmani_policy.datasets.windows import minimum_frames
-from dexmani_policy.models.action.hand_codec.codebook import LEARNED_RVQ_WEIGHTS, codebook_distances
-from dexmani_policy.models.action.hand_codec.reindex import ordered_hand_poses
-from dexmani_policy.models.action.hand_codec.vqvae import HandVQVAE
+from dexmani_policy.models.action.representations.codebook import codebook_distances
+from dexmani_policy.models.action.representations.reindex import ordered_hand_poses
+from dexmani_policy.models.action.representations.vqvae import HandVQVAE
+from dexmani_policy.training.data import minimum_frames
 from dexmani_policy.training.optimization import build_lr_scheduler, optimizer_step
-from dexmani_policy.training.pretrain.hand_codec.codebook import export_codebook
+from dexmani_policy.training.pretrain.hand_codec.codebook import LEARNED_RVQ_WEIGHTS, export_codebook
 from dexmani_policy.training.run import init_run_output
 
 
@@ -62,7 +62,6 @@ def train_epoch(
     scheduler: torch.optim.lr_scheduler.LRScheduler,
     training: dict[str, Any],
 ) -> dict[str, float]:
-    model.train()
     recon_weight, vq_weight = training["enc_loss_weight"], training["vq_loss_weight"]
     sums = torch.zeros(2, device=train_hand.device)
     for ids in indices:
@@ -125,10 +124,6 @@ def train_vqvae(config: dict[str, Any]) -> None:
         "training_data": config["training_data"],
     }
 
-    def decode_poses() -> Tensor:
-        vqvae.eval()
-        return ordered_hand_poses(vqvae, hand_bounds, hand_affine, use_learned_weights=selecting)
-
     best_mae = float("inf")
     with (
         (output_dir / "metrics.jsonl").open("w", buffering=1) as log,
@@ -139,7 +134,7 @@ def train_vqvae(config: dict[str, Any]) -> None:
             indices = order[: steps * batch_size].view(steps, batch_size)
             metrics = train_epoch(vqvae, train_hand, indices, optimizer, scheduler, training)
             if val_targets is not None and (epoch % interval == 0 or epoch == num_epochs):
-                poses = decode_poses()
+                poses = ordered_hand_poses(vqvae, hand_bounds, hand_affine, use_learned_weights=True)
                 mae = metrics["val_mae_rad"] = xhand_mae_rad(poses, val_targets)
                 if mae < best_mae:
                     best_mae, export_poses, export_epoch = mae, poses, epoch
@@ -150,7 +145,8 @@ def train_vqvae(config: dict[str, Any]) -> None:
 
     save_checkpoint(checkpoint_dir / "last.pt", dict(checkpoint, epoch=num_epochs, model_state=vqvae.state_dict()))
     if val_targets is None:
-        export_poses, export_epoch = decode_poses(), num_epochs
+        export_poses = ordered_hand_poses(vqvae, hand_bounds, hand_affine, use_learned_weights=False)
+        export_epoch = num_epochs
     codebook_path = output_dir / "codebook.npz"
     export_codebook(codebook_path, export_poses, export_epoch, checkpoint)
     print(f"Saved {codebook_path} from epoch {export_epoch}")

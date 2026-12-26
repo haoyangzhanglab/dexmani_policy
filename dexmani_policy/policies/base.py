@@ -1,13 +1,16 @@
 """Shared action coordinates, observation history and denoising-based prediction."""
 
+from collections.abc import Callable
+
 import torch
 from torch import nn
 
 from dexmani_policy.common.actions import action_window
-from dexmani_policy.common.normalizer import LinearNormalizer
+from dexmani_policy.common.normalizer import LinearNormalizer, normalize_actions
 from dexmani_policy.common.observations import PolicyBatch
 from dexmani_policy.common.rotation import rebase_eef_rotvec
 from dexmani_policy.common.validation import nonnegative_float
+from dexmani_policy.models.action.denoising.base import ActionDenoiser
 from dexmani_policy.models.action.denoising.rtc import RTCGuidance
 
 
@@ -20,7 +23,7 @@ class BasePolicy(nn.Module):
     supported_action_keys: tuple[str, ...]
     supports_rtc = False
     mask_action_padding = False
-    requires_ema_for_loss = False
+    teacher_inputs: Callable[[], dict[str, nn.Module]] | None = None
     decay_all_decoder_params = False
     decay_all_encoder_params = False
 
@@ -29,6 +32,12 @@ class BasePolicy(nn.Module):
         self.n_obs_steps = n_obs_steps
         self.action_start_index, self.future_steps = action_window(horizon, n_obs_steps)
         self.center_rotvec = center_rotvec
+
+    def prepare_for_inference(self) -> None:
+        """Apply model-specific optimizations after restoring evaluation weights."""
+
+    def check_point_count(self, available: int) -> None:
+        """Check the acquisition budget for policies that require a minimum point count."""
 
     def encode_obs(self, obs_dict: dict[str, torch.Tensor]) -> torch.Tensor:
         """Map [B, T, ...] sensor histories to global features or frame-major tokens.
@@ -47,9 +56,7 @@ class BasePolicy(nn.Module):
 
     def encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
         """Continuous policies use normalized actions directly as training targets."""
-        if self.center_rotvec:
-            actions = rebase_eef_rotvec(actions)
-        return self.normalizer["action"].normalize(actions)
+        return normalize_actions(actions, self.normalizer["action"], center_rotvec=self.center_rotvec)
 
     def decode_actions(self, actions: torch.Tensor) -> torch.Tensor:
         """Restore physical units and the robot's rotation reference."""
@@ -63,6 +70,7 @@ class BasePolicy(nn.Module):
 class DenoisingPolicy(BasePolicy):
     """Decode the full horizon before cropping to [B, horizon - n_obs_steps + 1, action_dim]."""
 
+    action_decoder: ActionDenoiser
     compiled = False
 
     def compile_backbone(self, *, mode: str) -> None:
@@ -72,7 +80,7 @@ class DenoisingPolicy(BasePolicy):
     @property
     def noise_shape(self) -> tuple[int, int]:
         """Shape of a single initial noise trajectory, before decoding or cropping."""
-        return self.action_decoder.model.action_shape
+        return self.action_decoder.noise_shape
 
     def forward(self, batch: PolicyBatch, **loss_inputs: nn.Module) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         """Train on the full horizon in the policy's continuous, rank or latent coordinates."""

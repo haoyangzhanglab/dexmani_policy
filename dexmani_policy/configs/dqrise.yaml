@@ -1,6 +1,7 @@
 defaults:
-  - flowmatch
+  - common/arm_hand_flow
   - _self_
+  - eval: dexmani_sim
 
 policy_name: dqrise
 

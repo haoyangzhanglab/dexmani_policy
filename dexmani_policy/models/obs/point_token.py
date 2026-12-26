@@ -3,6 +3,7 @@
 from typing import Any
 
 import torch
+from einops import rearrange
 from torch import nn
 
 from dexmani_policy.models.obs.pointcloud.pointnet import GlobalPointNetEncoder, PointNetTokenEncoder
@@ -55,5 +56,6 @@ class ProjectedPointTokenObsEncoder(PointTokenObsEncoder):
         tokens = self.projection(self.encode_frames(obs))
         if self.scene_pointnet is not None:
             scene = self.scene_pointnet(obs["point_cloud"][..., :3])
-            tokens = torch.cat((scene.unflatten(0, tokens.shape[:2]).unsqueeze(2), tokens), dim=2)
+            scene = rearrange(scene, "(b t) d -> b t 1 d", t=self.n_obs_steps)
+            tokens = torch.cat((scene, tokens), dim=2)
         return (tokens + self.frame_embedding.to(tokens.dtype)).flatten(1, 2)

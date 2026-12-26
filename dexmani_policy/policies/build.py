@@ -4,24 +4,31 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import torch
 from hydra.utils import instantiate
 
 from dexmani_policy.common.normalizer import LinearNormalizer
 
-if TYPE_CHECKING:
-    from dexmani_policy.policies.base import BasePolicy
 
+def build_policy(cfg: dict[str, Any], *, state_dict: Mapping[str, torch.Tensor] | None = None) -> torch.nn.Module:
+    """Build a policy or temporal VAE in the coordinates of the demonstrations.
 
-def build_policy(cfg: dict[str, Any], *, state_dict: Mapping[str, torch.Tensor] | None = None) -> BasePolicy:
-    """Build the same policy and affine buffers for training, resume and deployment."""
+    Args:
+        cfg: Resolved recipe with observation and physical action shapes from the training split.
+        state_dict: Optional CPU checkpoint tensors, including normalization buffers.
+
+    Returns:
+        The configured module on CPU. For a new run, fit the normalizer before training.
+    """
     shapes = cfg["shape_meta"]
-    policy_cfg = dict(cfg["policy"], action_dim=shapes["action"][-1])
-    encoder = policy_cfg.get("encoder", {})
-    if "state_key" in encoder:
-        policy_cfg["encoder"] = dict(encoder, state_dim=shapes[encoder["state_key"]][-1])
+    policy_cfg = dict(cfg["policy"], horizon=cfg["horizon"], action_dim=shapes["action"][-1])
+    if "encoder" in policy_cfg:
+        policy_cfg["n_obs_steps"] = cfg["n_obs_steps"]
+        encoder = policy_cfg["encoder"]
+        if "state_key" in encoder:
+            policy_cfg["encoder"] = dict(encoder, state_dim=shapes[encoder["state_key"]][-1])
     if policy_cfg.get("center_rotvec") and (
         cfg["action_key"] != "action_rotvec" or policy_cfg["action_dim"] not in (22, 44)
     ):
@@ -36,7 +43,7 @@ def build_policy(cfg: dict[str, Any], *, state_dict: Mapping[str, torch.Tensor] 
 
         context = init_empty_weights(include_buffers=False)
     with context:
-        policy = instantiate(policy_cfg, horizon=cfg["horizon"], n_obs_steps=cfg["n_obs_steps"], _convert_="all")
+        policy = instantiate(policy_cfg, _convert_="all")
     policy.normalizer = LinearNormalizer(shapes, modes)
     if state_dict is not None:
         # Assign before creating the optimizer, while the checkpoint is still on CPU.

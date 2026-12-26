@@ -1,10 +1,12 @@
 """Export replay frames, depth, camera calibration and point clouds."""
 
-from collections.abc import Iterator, Sequence
+from __future__ import annotations
+
+from collections.abc import Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import imageio.v3 as iio
 import numpy as np
@@ -13,17 +15,14 @@ from numpy.typing import NDArray
 from dexmani_policy.evaluation import CAMERA_MODALITIES
 from dexmani_policy.evaluation.recording import open_video
 
+if TYPE_CHECKING:
+    from dexmani_policy.evaluation.runners.dexjoco import DexJoCoReplay
+    from dexmani_policy.evaluation.runners.dexmani_sim import DexManiSimReplay
+
 DepthBuffers = dict[str, tuple[NDArray[Any], NDArray[np.bool_]]]
 
 
-def camera_views(sim: bool, task: str, cameras: Sequence[str]) -> tuple[str, ...]:
-    views: tuple[str, ...]
-    if sim:
-        views = ("single_view_camera",)
-    elif task.startswith("bimanual_"):
-        views = ("back", "handcam_rgb_left", "handcam_rgb_right")
-    else:
-        views = ("front", "left", "right", "handcam_rgb")
+def camera_views(views: tuple[str, ...], task: str, cameras: Sequence[str]) -> tuple[str, ...]:
     if tuple(cameras) == ("all",):
         return views
     if not cameras or not set(cameras).issubset(views):
@@ -31,70 +30,10 @@ def camera_views(sim: bool, task: str, cameras: Sequence[str]) -> tuple[str, ...
     return tuple(dict.fromkeys(cameras))
 
 
-def read_camera(env: Any, camera: str, sim: bool, fields: frozenset[str], far: float | None) -> dict[str, NDArray[Any]]:
-    """Render only the requested views and channels, retaining native depth units."""
-    if sim:
-        env.scene.update_render()
-        data = env.camera.get_data(fields)
-        if "depth" in fields:
-            data["valid_mask"] = data["depth"] > 0
-        if "point_cloud" in fields:
-            data["point_cloud"] = data["point_cloud"].cpu().numpy()
-        return data
-
-    from dexjoco import policy_env
-
-    cam_id = env.model.camera(camera).id
-    data = {"camera_extrinsic": policy_env.camera_extrinsic(env.data, cam_id, origin=np.zeros(3))}
-    if "camera_intrinsic" in fields or "point_cloud" in fields:
-        data["camera_intrinsic"] = policy_env.camera_intrinsic(
-            env.render_height, env.render_width, env.model.cam_fovy[cam_id]
-        )
-    env.renderer.update_scene(env.data, camera=camera)
-    if fields & {"rgb", "point_cloud"}:
-        data["rgb"] = env.renderer.render()
-    if fields.isdisjoint({"depth", "point_cloud"}):
-        return data
-
-    env.renderer.enable_depth_rendering()
-    try:
-        depth = env.renderer.render()
-    finally:
-        env.renderer.disable_depth_rendering()
-    data["depth"] = depth
-    data["valid_mask"] = policy_env.valid_depth(depth, far)
-    if "point_cloud" in fields:
-        n = np.count_nonzero(data["valid_mask"])
-        data["point_cloud"] = (
-            policy_env.depth_to_point_cloud(
-                data["rgb"],
-                depth,
-                intrinsic=data["camera_intrinsic"],
-                position=env.data.cam_xpos[cam_id],
-                rotation=env.data.cam_xmat[cam_id].reshape(3, 3),
-                far=far,
-                num_points=n,
-            )
-            if n
-            else np.empty((0, 6), dtype=np.float32)
-        )
-    return data
-
-
 def save_points(directory: Path, points: NDArray[Any], index: int, timestamp: float) -> None:
     if index == 0:
         directory.mkdir(parents=True)
     np.savez_compressed(directory / f"{index:06d}.npz", points=points, frame_index=index, timestamp=timestamp)
-
-
-def depth_limits(env: Any, sim: bool, modalities: set[str]) -> dict[str, float]:
-    if sim and "depth" in modalities:
-        return {"near_m": env.camera.camera.near, "far_m": env.camera.camera.far}
-    if not sim and modalities & {"depth", "point_cloud"}:
-        clipping = env.model.vis.map
-        extent = env.model.stat.extent
-        return {"near_m": clipping.znear * extent, "far_m": clipping.zfar * extent}
-    return {}
 
 
 def depth_buffers(
@@ -128,12 +67,9 @@ def save_depths(
 
 def export_frames(
     directory: Path,
-    env: Any,
-    steps: Iterator[dict[str, Any] | None],
+    scene: DexManiSimReplay | DexJoCoReplay,
+    actions: NDArray[Any],
     *,
-    num_actions: int,
-    sim: bool,
-    dt: float,
     fps: float | None,
     width: int,
     height: int,
@@ -142,6 +78,7 @@ def export_frames(
     stride: int,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Stream the video at every step. Save sensor arrays at the chosen stride and final step."""
+    dt = scene.dt
     keyframes: list[int] = []
     keyframe_fields = frozenset(modalities.intersection(CAMERA_MODALITIES) | {"camera_extrinsic"})
     video_fields = frozenset({"rgb", "camera_extrinsic"})
@@ -159,40 +96,38 @@ def export_frames(
     if modalities & {"point_cloud", "model_point_cloud"}:
         frames["point_cloud"] = {"frame": "world", "xyz_unit": "m", "rgb_range": [0, 1]}
 
-    limits = depth_limits(env, sim, modalities)
+    model_clouds = scene.read_model_clouds if "model_point_cloud" in modalities else None
     depths = {}
     if "depth" in modalities:
-        frames["depth_unit"] = "mm" if sim else "m"
-        max_keyframes = (num_actions + stride - 1) // stride + 1
+        frames["depth_unit"] = scene.depth_unit
+        max_keyframes = (len(actions) + stride - 1) // stride + 1
         shape = (max_keyframes, height, width)
-        depths = depth_buffers(directory, views, shape, np.uint16 if sim else np.float32)
+        depths = depth_buffers(directory, views, shape, scene.depth_dtype)
     with ExitStack() as resources:
         writers = {}
         if "rgb" in modalities:
-            assert fps is not None
+            fps = scene.fps if fps is None else fps
             frames["fps"] = fps
             for name in views:
                 (directory / "rgb" / name).mkdir(parents=True)
                 video = open_video(directory / "videos" / f"{name}.mp4", fps, width, height)
                 writers[name] = resources.enter_context(video)
 
-        for index, outcome in enumerate(steps):
+        def capture(index: int, *, final: bool = False) -> None:
             timestamp = index * dt
-            keyframe = index % stride == 0 or outcome is not None
+            keyframe = final or index % stride == 0
             if keyframe:
                 keyframes.append(index)
-                if "model_point_cloud" in modalities:
-                    clouds = env.get_observation(("hand_pointcloud", "object_pointcloud"))
-                    for role in ("hand", "object"):
-                        path = directory / "model_point_cloud" / role
-                        save_points(path, clouds[f"{role}_pointcloud"], index, timestamp)
+                if model_clouds is not None:
+                    for role, cloud in model_clouds().items():
+                        save_points(directory / "model_point_cloud" / role, cloud, index, timestamp)
             elif not writers:
-                continue
+                return
             fields = keyframe_fields if keyframe else video_fields
             if index == 0:
                 fields = fields | {"camera_intrinsic"}
             for name in views:
-                data = read_camera(env, name, sim, fields, limits.get("far_m"))
+                data = scene.read_camera(name, fields)
                 camera_calibration = calibration[name]
                 if index == 0:
                     if any(data[key].shape[:2] != (height, width) for key in fields & {"rgb", "depth"}):
@@ -211,8 +146,15 @@ def export_frames(
                 if "point_cloud" in fields:
                     save_points(directory / "point_cloud" / name, data["point_cloud"], index, timestamp)
 
+        for step, action in enumerate(actions, start=1):
+            capture(step - 1)
+            terminated, truncated, info = scene.step(action)
+            if terminated or truncated:
+                break
+        outcome = {**scene.outcome(info), "terminated": bool(terminated), "truncated": bool(truncated)}
+        capture(step, final=True)
+
     if depths:
-        save_depths(directory, depths, limits, keyframes, dt)
-    assert outcome is not None
-    frames["frame_count"] = index + 1
+        save_depths(directory, depths, scene.depth_limits, keyframes, dt)
+    frames["frame_count"] = step + 1
     return frames, outcome

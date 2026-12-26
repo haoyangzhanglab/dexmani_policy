@@ -8,12 +8,11 @@ from typing import TYPE_CHECKING, Any
 import torch
 from tqdm import tqdm
 
-from dexmani_policy.common.io import save_checkpoint
-from dexmani_policy.common.runtime import get_rng_state, map_dict, set_rng_state, torch_precision
+from dexmani_policy.common.runtime import map_dict, set_rng_state, torch_precision
 from dexmani_policy.common.validation import nonnegative_float, positive_int
 from dexmani_policy.datasets.loader import full_batches, window_loader
 from dexmani_policy.training.optimization import EMA, build_lr_scheduler, optimizer_step
-from dexmani_policy.training.run import training_run
+from dexmani_policy.training.run import save_training_state, training_run
 
 if TYPE_CHECKING:
     from dexmani_policy.datasets.windows import EpisodeWindowDataset
@@ -31,13 +30,26 @@ def training_precision(training: dict[str, Any]) -> AbstractContextManager[None]
     )
 
 
+def restore_optimizer_state(optimizer: torch.optim.Optimizer, ema: EMA | None, checkpoint: dict[str, Any]) -> None:
+    """Restore AdamW moments by position only after verifying their parameter names."""
+    state = checkpoint["optimizer_state"]
+    names = [group["param_names"] for group in optimizer.param_groups]
+    if names != [group["param_names"] for group in state["param_groups"]]:
+        raise ValueError("Optimizer parameter groups changed")
+    optimizer.load_state_dict(state)
+    if ema is not None:
+        ema.model.load_state_dict(checkpoint["ema_model_state"])
+
+
 def train_steps(
     cfg: dict[str, Any],
-    dataset: EpisodeWindowDataset,
+    dataset: EpisodeWindowDataset[Any],
     model: torch.nn.Module,
     optimizer: torch.optim.Optimizer,
     *,
     checkpoint: dict[str, Any] | None = None,
+    ema: EMA | None = None,
+    **loss_inputs: torch.nn.Module,
 ) -> int:
     """Run the remaining optimizer updates and return the last saved step."""
     training = cfg["training"]
@@ -57,18 +69,8 @@ def train_steps(
         dataset, seed=training["seed"], start=initial, stop=stop, per_epoch=per_epoch, **cfg["dataloader"]
     )
 
-    ema = EMA(model, cfg["ema"]) if cfg.get("ema") is not None else None
     if checkpoint is not None:
-        # AdamW maps moments by position, so parameter names must match in order.
-        state = checkpoint["optimizer_state"]
-        names = [group["param_names"] for group in optimizer.param_groups]
-        if names != [group["param_names"] for group in state["param_groups"]]:
-            raise ValueError("Optimizer parameter groups changed")
-        optimizer.load_state_dict(state)
-        if ema is not None:
-            ema.model.load_state_dict(checkpoint["ema_model_state"])
-    teacher = ema.model if ema is not None and model.requires_ema_for_loss else None
-    loss_inputs = {"ema_decoder": teacher.action_decoder} if teacher is not None else {}
+        restore_optimizer_state(optimizer, ema, checkpoint)
     scheduler = build_lr_scheduler(optimizer, training, total, initial)
     autocast = torch.autocast(device.type, dtype=torch.bfloat16, enabled=training["use_bfloat16"])
     max_norm = nonnegative_float(training["max_grad_norm"], "training.max_grad_norm")
@@ -76,10 +78,6 @@ def train_steps(
         training_run(cfg, resume_step=initial) as (path, log, stop_signal),
         tqdm(initial=initial, total=total, desc="Steps", mininterval=5.0, miniters=1) as pbar,
     ):
-        if mode := training.get("compile_mode"):
-            model.compile_backbone(mode=mode)
-            if teacher is not None:
-                teacher.compile_backbone(mode=mode)
         if checkpoint is not None:
             set_rng_state(checkpoint["rng_state"], device)
 
@@ -100,17 +98,7 @@ def train_steps(
                 pbar.set_postfix(loss=f"{scalars['loss']:.5f}", lr=f"{lr:.2e}", refresh=False)
                 log(step, scalars)
             if done or step % save_interval == 0:
-                save_checkpoint(
-                    path,
-                    {
-                        "global_step": step,
-                        "effective_config": cfg,
-                        "rng_state": get_rng_state(device),
-                        "model_state": model.state_dict(),
-                        "optimizer_state": optimizer.state_dict(),
-                        "ema_model_state": ema.model.state_dict() if ema is not None else None,
-                    },
-                )
+                save_training_state(path, cfg, step, model, optimizer, ema)
                 print(f"Saved {path} at step {step}")
                 # A signal on the final update must still allow the encoder to be exported.
                 if signum is not None and step < total:

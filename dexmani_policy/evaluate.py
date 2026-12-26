@@ -1,12 +1,11 @@
 """Evaluate a policy checkpoint on DexManiSim or DexJoCo."""
 
 import argparse
-from collections.abc import Sequence
 
 from dexmani_policy.evaluation import DEFAULT_EPISODES_PER_SEED, DEFAULT_EVAL_SEEDS
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
     parser.add_argument("run_dir", help="Training run directory")
     parser.add_argument("--checkpoint", help="Absolute or relative to run_dir (default: checkpoints/latest.pt)")
@@ -47,7 +46,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         action=argparse.BooleanOptionalAction,
         help="Only read frames used for inference (default when not recording video)",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args()
 
     from dexmani_policy.evaluation.evaluator import evaluate_policy
 

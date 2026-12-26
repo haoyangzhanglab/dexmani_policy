@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import torch
@@ -17,10 +17,11 @@ from dexmani_policy.common.observations import (
     POINT_CLOUD_FIELDS,
     frame_dtype,
     observation_tensors,
+    rgb_preprocessing,
     validate_frame_array,
     validate_frames,
 )
-from dexmani_policy.models.build import build_policy
+from dexmani_policy.policies.build import build_policy
 
 if TYPE_CHECKING:
     from dexmani_policy.policies.base import BasePolicy
@@ -52,6 +53,19 @@ class PolicyInfo:
     compile_mode: str | None = None
 
 
+def inference_config(cfg: dict[str, Any], **options: str | int | None) -> dict[str, Any]:
+    """Apply sampler overrides without changing the checkpoint recipe in PolicyRuntime.config."""
+    overrides = {key: value for key, value in options.items() if value is not None}
+    if not overrides:
+        return cfg
+    policy = cfg["policy"]
+    decoder = policy.get("decoder", {})
+    for key in overrides:
+        if key not in decoder:
+            raise ValueError(f"{cfg['policy_name']} does not support overriding {key}")
+    return dict(cfg, policy=dict(policy, decoder=decoder | overrides))
+
+
 @torch.inference_mode(False)  # RTC needs ordinary weights even when the caller is in inference mode.
 def load_policy(
     path: str | Path,
@@ -66,7 +80,23 @@ def load_policy(
     seed: int = 0,
     compile_mode: str | None = None,
 ) -> PolicyRuntime:
-    """Restore the policy and its effective settings for inference or evaluation."""
+    """Restore a policy with per-run sampling overrides.
+
+    Args:
+        path: Run directory or checkpoint file.
+        weights: Use "ema" or "raw". Defaults to EMA when configured for training.
+        inference_steps: Number of diffusion or flow updates per prediction.
+        sampler: Diffusion sampler, either "ddim" or "ddpm".
+        timestep_spacing: Placement of diffusion steps on the training grid.
+        inference_init: Initial sample distribution for flow models that expose this option.
+        action_steps: Commands to execute before replanning. Prediction length stays fixed.
+        device: Target device for model weights and the sampling generator.
+        seed: Initial seed of the episode's sampling generator.
+        compile_mode: Optional torch.compile mode for the action backbone.
+
+    Returns:
+        A runtime with effective settings in `info` and the original training recipe in `config`.
+    """
     path = Path(path).expanduser()
     if path.is_dir():
         path = path / "checkpoints/latest.pt"
@@ -75,35 +105,25 @@ def load_policy(
     cfg = checkpoint["effective_config"]
     step = checkpoint["global_step"]
     if weights is None:
-        weights = "ema" if cfg["ema"] is not None else "raw"
+        weights = "ema" if cfg.get("ema") is not None else "raw"
     state_key = {"ema": "ema_model_state", "raw": "model_state"}[weights]
     state = checkpoint[state_key]
     if state is None:
         raise ValueError("Requested EMA weights are absent; select raw explicitly")
     del checkpoint
 
-    # Override only the decoder. The recorded training recipe stays unchanged.
-    policy_cfg = cfg["policy"].copy()
-    decoder = policy_cfg.get("decoder", {}).copy()
-    for key, value in (
-        ("num_inference_steps", inference_steps),
-        ("sampler", sampler),
-        ("timestep_spacing", timestep_spacing),
-        ("inference_init", inference_init),
-    ):
-        if value is not None:
-            if key not in decoder:
-                raise ValueError(f"{cfg['policy_name']} does not support overriding {key}")
-            decoder[key] = value
-    if decoder:
-        policy_cfg["decoder"] = decoder
-
+    inference = inference_config(
+        cfg,
+        num_inference_steps=inference_steps,
+        sampler=sampler,
+        timestep_spacing=timestep_spacing,
+        inference_init=inference_init,
+    )
+    decoder = inference["policy"].get("decoder", {})
     with torch.random.fork_rng(devices=[]):
-        model = build_policy(dict(cfg, policy=policy_cfg), state_dict=state)
+        model = cast("BasePolicy", build_policy(inference, state_dict=state))
     model.to(device=device, dtype=torch.float32).eval()
-    if policy_cfg["encoder"].get("rgb", {}).get("tune_mode") == "lora":
-        rgb_encoder = model.obs_encoder.rgb_encoder
-        rgb_encoder.backbone = rgb_encoder.backbone.merge_and_unload(safe_merge=True)
+    model.prepare_for_inference()
     # RTC only differentiates the noisy action, never the deployed weights.
     model.requires_grad_(False)
     if compile_mode is not None:
@@ -146,17 +166,14 @@ class PolicyRuntime:
         self.action_key = config["action_key"]
         self.training_action_steps = config["n_action_steps"]
         self.observation_shapes = {key: tuple(config["shape_meta"][key]) for key in info.observation_fields}
+        self.rgb_preprocessing = rgb_preprocessing(config["policy"]["encoder"])
         self.calibrated_rgb_hw = (
             self.observation_shapes["rgb"][:2] if "camera_intrinsic" in self.observation_shapes else None
         )
         self.generator = torch.Generator(device=next(model.parameters()).device).manual_seed(seed)
 
     def check_point_count(self, available: int) -> None:
-        patch = self.config["policy"]["encoder"].get("patch")
-        if patch is not None:
-            required = max(patch["num_patches"], patch["group_size"])
-            if min(available, patch["num_points"]) < required:
-                raise ValueError(f"point_cloud: encoder requires at least {required} points")
+        self.model.check_point_count(available)
 
     def reset_episode(self, *, seed: int | None = None) -> None:
         self.generator.manual_seed(self.generator.initial_seed() if seed is None else seed)
@@ -178,7 +195,7 @@ class PolicyRuntime:
             value = np.ascontiguousarray(value, dtype=frame_dtype(name))
             validate_frames(name, value)
             batch[name] = value[None]
-        tensors = observation_tensors(batch, self.config["policy"]["encoder"].get("rgb"))
+        tensors = observation_tensors(batch, self.rgb_preprocessing)
         return {name: tensor.to(self.generator.device, non_blocking=True) for name, tensor in tensors.items()}
 
     def predict(
@@ -203,18 +220,25 @@ class PolicyRuntime:
             Float32 actions of shape [future_steps, control_action_dim]. The caller
             chooses how many steps to execute before replanning.
         """
+        observations = self.prepare_observations(observation)
         initial_noise = None if noise is None else torch.as_tensor(noise).unsqueeze(0)
         prefix = None if rtc_prefix is None else torch.from_numpy(np.ascontiguousarray(rtc_prefix)).unsqueeze(0)
-        observations = self.prepare_observations(observation)
         with torch.inference_mode(), torch.autocast(device_type=self.generator.device.type, enabled=False):
-            prediction = self.model.predict_action(
-                observations,
-                generator=self.generator,
-                noise=initial_noise,
-                rtc_prefix=prefix,
-                delay_steps=delay_steps,
-                rtc_guidance_cap=rtc_guidance_cap,
-            )
+            if self.info.noise_shape is None:
+                if noise is not None:
+                    raise ValueError(f"{self.policy_name} directly regresses actions and accepts no sampling noise")
+                if rtc_prefix is not None or delay_steps or rtc_guidance_cap:
+                    raise NotImplementedError(f"{self.policy_name} does not support RTC")
+                prediction = self.model.predict_action(observations)
+            else:
+                prediction = self.model.predict_action(
+                    observations,
+                    generator=self.generator,
+                    noise=initial_noise,
+                    rtc_prefix=prefix,
+                    delay_steps=delay_steps,
+                    rtc_guidance_cap=rtc_guidance_cap,
+                )
         expected = (1, self.info.future_steps, self.info.control_action_dim)
         if prediction.shape != expected:
             raise ValueError(f"Physical policy prediction requires shape {expected}, got {tuple(prediction.shape)}")

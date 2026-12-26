@@ -10,12 +10,12 @@ import torch
 
 from dexmani_policy.common.io import atomic_path
 from dexmani_policy.common.normalizer import FieldNormalizer
-from dexmani_policy.models.action.hand_codec.codebook import LEARNED_RVQ_WEIGHTS
 from dexmani_policy.training.initialization import initialize_policy, weights_sha256
 
 if TYPE_CHECKING:
     from dexmani_policy.datasets.demonstrations import DemonstrationDataset
-    from dexmani_policy.policies.base import BasePolicy
+
+LEARNED_RVQ_WEIGHTS = {"equal_weight_pc1_radians": False, "xhand_learned_rvq_pc1": True}
 
 
 def export_codebook(output: Path, poses: torch.Tensor, epoch: int, checkpoint: dict[str, Any]) -> None:
@@ -36,7 +36,7 @@ def export_codebook(output: Path, poses: torch.Tensor, epoch: int, checkpoint: d
         np.savez(file, **table)
 
 
-def initialize_dqrise(cfg: dict[str, Any], dataset: DemonstrationDataset) -> BasePolicy:
+def initialize_dqrise(cfg: dict[str, Any], dataset: DemonstrationDataset) -> torch.nn.Module:
     """Fit arm coordinates on demonstrations and keep the exported hand coordinates."""
     if cfg["normalization"]["action"] != "limits":
         raise ValueError("DQ-RISE requires the codebook's limits normalization")

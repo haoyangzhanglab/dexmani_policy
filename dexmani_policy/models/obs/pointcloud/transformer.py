@@ -6,7 +6,7 @@ from torch import nn
 
 from dexmani_policy.common.validation import positive_float, positive_int
 from dexmani_policy.models.embeddings import RotaryPosEmb3D, apply_rotary_pos_emb
-from dexmani_policy.models.layers import build_mlp, split_projections
+from dexmani_policy.models.layers import build_mlp, merge_heads, split_projections
 
 from .sampling import sample_point_patches
 
@@ -65,6 +65,12 @@ class RGBResidualPatchTokenizer(nn.Module):
         nn.init.zeros_(self.rgb_projection.weight)
         nn.init.zeros_(self.rgb_projection.bias)
 
+    def check_point_count(self, available: int) -> None:
+        """Check both the FPS centers and the number of KNN candidates."""
+        required = max(self.num_patches, self.group_size)
+        if min(available, self.num_points) < required:
+            raise ValueError(f"point_cloud: encoder requires at least {required} points")
+
     def forward(self, pointcloud: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         patches, centers = sample_point_patches(
             pointcloud,
@@ -106,15 +112,13 @@ class SpatialTransformerBlock(nn.Module):
         self.attention_gain = nn.Parameter(torch.full((channels,), 0.1))
         self.ffn_gain = nn.Parameter(torch.full((channels,), 0.1))
 
-    def forward(self, tokens: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    def forward(self, tokens: torch.Tensor, phase: torch.Tensor) -> torch.Tensor:
         q, k, v = split_projections(self.qkv(self.norm1(tokens)), self.num_heads, count=3)
-        q = apply_rotary_pos_emb(self.q_norm(q), cos, sin)
-        k = apply_rotary_pos_emb(self.k_norm(k), cos, sin)
+        q = apply_rotary_pos_emb(self.q_norm(q), phase)
+        k = apply_rotary_pos_emb(self.k_norm(k), phase)
         update = F.scaled_dot_product_attention(q, k, v)
-        update = update.transpose(1, 2).flatten(2)
-
-        tokens = tokens + self.attention_gain.to(tokens.dtype) * self.projection(update)
-        return tokens + self.ffn_gain.to(tokens.dtype) * self.ffn(self.norm2(tokens))
+        tokens = torch.addcmul(tokens, self.attention_gain.to(tokens.dtype), self.projection(merge_heads(update)))
+        return torch.addcmul(tokens, self.ffn_gain.to(tokens.dtype), self.ffn(self.norm2(tokens)))
 
 
 class SpatialTransformer(nn.Module):
@@ -131,7 +135,7 @@ class SpatialTransformer(nn.Module):
         self.norm = nn.LayerNorm(channels)
 
     def forward(self, tokens: torch.Tensor, xyz: torch.Tensor) -> torch.Tensor:
-        cos, sin = self.rope(xyz)
+        phase = self.rope(xyz)
         for block in self.blocks:
-            tokens = block(tokens, cos, sin)
+            tokens = block(tokens, phase)
         return self.norm(tokens)

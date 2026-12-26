@@ -39,13 +39,16 @@ def sample_point_patches(
     pointcloud: torch.Tensor, num_points: int, num_patches: int, group_size: int, *, random_start: bool
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Find patch neighborhoods in XYZ, then gather all channels with the same indices."""
+    # PyTorch3D pads missing neighbors with index zero, repeating the first point.
+    candidates = min(num_points, pointcloud.size(1))
+    if not 1 <= group_size <= candidates:
+        raise ValueError(f"Cannot sample {group_size} neighbors from {candidates} points")
+
     from pytorch3d.ops import knn_points
 
     with torch.autocast(device_type=pointcloud.device.type, enabled=False):
         points = subsample_points(pointcloud, num_points, random_start=random_start)
         xyz = points[..., :3]
-        if not 1 <= group_size <= xyz.size(1):
-            raise ValueError(f"Cannot sample {group_size} neighbors from {xyz.size(1)} points")
         with torch.no_grad():
             centers = sample_farthest_points(xyz, num_patches, random_start=random_start)
             neighbors = knn_points(p1=centers, p2=xyz, K=group_size, return_sorted=False).idx

@@ -8,11 +8,10 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from dexmani_policy.models.build import build_policy
+from dexmani_policy.policies.build import build_policy
 
 if TYPE_CHECKING:
     from dexmani_policy.datasets.demonstrations import DemonstrationDataset
-    from dexmani_policy.policies.base import BasePolicy
 
 
 def weights_sha256(*states: Mapping[str, torch.Tensor]) -> str:
@@ -30,17 +29,16 @@ def initialize_policy(
     dataset: DemonstrationDataset,
     *,
     inherited: Mapping[str, Mapping[str, torch.Tensor]] | None = None,
-) -> BasePolicy:
+) -> torch.nn.Module:
     """Fit new fields on the training split, preserving the coordinates of any prior."""
     source = cfg["initialization"].get("rgb")
     if "rgb" in cfg["initialization"]:
-        from dexmani_policy.models.obs.rgb.base import resolve_rgb_architecture
+        from dexmani_policy.models.obs.rgb.build import resolve_rgb_architecture
 
         resolve_rgb_architecture(cfg["policy"]["encoder"]["rgb"], source)
 
-    # Construct all layers before loading RGB weights to preserve seeded initialization.
     model = build_policy(cfg)
     if source is not None:
-        model.obs_encoder.rgb_encoder.load_pretrained(source)
+        model.load_pretrained_rgb(source)
     dataset.fit_normalizer(model.normalizer, inherited=inherited, center_rotvec=model.center_rotvec)
     return model.to(device=cfg["training"]["device"], dtype=torch.float32)

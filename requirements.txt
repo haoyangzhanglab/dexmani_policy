@@ -3,6 +3,7 @@
 # accept the matching +cu124 builds. PyTorch3D is a separate compiled backend.
 torch==2.4.1
 torchvision==0.19.1
+einops==0.8.2
 numpy==1.26.4
 hydra-core==1.3.5
 omegaconf==2.3.1

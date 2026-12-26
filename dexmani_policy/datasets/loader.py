@@ -12,8 +12,7 @@ from torch.utils.data import DataLoader
 from dexmani_policy.common.validation import positive_int
 
 if TYPE_CHECKING:
-    from dexmani_policy.common.observations import CordViPBatch, PolicyBatch
-    from dexmani_policy.datasets.windows import EpisodeWindowDataset, WindowIndex
+    from dexmani_policy.datasets.windows import Batch, EpisodeWindowDataset, WindowIndex
 
 
 def full_batches(size: int, batch_size: int) -> int:
@@ -24,8 +23,15 @@ def full_batches(size: int, batch_size: int) -> int:
 
 
 def window_loader(
-    dataset: EpisodeWindowDataset, *, seed: int, start: int, stop: int, per_epoch: int, batch_size: int, **options: Any
-) -> DataLoader[PolicyBatch | CordViPBatch]:
+    dataset: EpisodeWindowDataset[Batch],
+    *,
+    seed: int,
+    start: int,
+    stop: int,
+    per_epoch: int,
+    batch_size: int,
+    **options: Any,
+) -> DataLoader[Batch]:
     """Resume the original permutation directly, without reading skipped windows."""
 
     def batches() -> Iterator[WindowIndex]:

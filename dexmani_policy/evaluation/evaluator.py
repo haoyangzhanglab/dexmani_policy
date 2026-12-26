@@ -63,13 +63,12 @@ def build_eval_protocol(runner: EpisodeRunner) -> dict[str, Any]:
         "compile_mode": info.compile_mode,
         "skip_intermediate_observations": runner.skip_intermediate_observations,
         "env_kwargs": runner.env_kwargs,
+        **runner.protocol_options,
     }
     if info.sampler is not None:
         protocol.update(sampler=info.sampler, timestep_spacing=info.timestep_spacing)
     if info.inference_init is not None:
         protocol["inference_init"] = info.inference_init
-    if runner.simulator == "dexjoco":
-        protocol["blend_actions"] = runner.action_blender is not None
     return protocol
 
 

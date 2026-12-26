@@ -31,9 +31,8 @@ def sample_timesteps(
 
 
 def linear_interpolate(x0: torch.Tensor, x1: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-    """Use one time per action trajectory, shared by its steps and joints."""
-    t = t[:, None, None]
-    return (1.0 - t) * x0 + t * x1
+    """Interpolate in FP32 with one time shared across each trajectory."""
+    return torch.lerp(x0.float(), x1.float(), t[:, None, None])
 
 
 def flow_matching_pair(
@@ -46,8 +45,11 @@ def flow_matching_pair(
 class FlowDecoder(ActionDenoiser):
     """Integrate a conditional velocity field, reusing context across all steps."""
 
-    # Only two-time velocity fields condition on the integration target.
-    target_t_sample_mode: str | None = None
+    def prepare_sampling(
+        self, cond: torch.Tensor, timesteps: torch.Tensor
+    ) -> Callable[[torch.Tensor, int], torch.Tensor]:
+        """Cache the context and the integration grid for one action chunk."""
+        return self.model.prepare_sampling(cond, timesteps)
 
     @torch.no_grad()
     def conditional_sample(
@@ -61,12 +63,7 @@ class FlowDecoder(ActionDenoiser):
         steps = self.num_inference_steps
         dt = 1.0 / steps
         timesteps = torch.arange(steps, device=cond.device, dtype=torch.float32) / steps
-        time_kwargs = {}
-        if self.target_t_sample_mode == "relative":
-            time_kwargs["target_t"] = torch.full_like(timesteps, dt)
-        elif self.target_t_sample_mode == "absolute":
-            time_kwargs["target_t"] = timesteps + dt
-        predict = self.model.prepare_sampling(cond, timesteps, **time_kwargs)
+        predict = self.prepare_sampling(cond, timesteps)
 
         x_t = self.initial_sample(cond, noise, generator)
 

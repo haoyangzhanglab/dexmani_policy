@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import closing
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -23,6 +23,9 @@ class EpisodeRunner:
     """Plan simulator trials and execute action chunks against a shared history buffer."""
 
     simulator: str
+    outcome_fields: tuple[str, ...] = ("success",)
+    physics_kwargs: ClassVar[dict[str, bool]] = {}
+    executed_action_key: str | None = None
     action_blender: Callable[[NDArray[np.float32], NDArray[np.float32]], None] | None = None
 
     def __init__(
@@ -35,6 +38,7 @@ class EpisodeRunner:
         skip_intermediate_observations: bool = False,
     ) -> None:
         self.policy = policy
+        self.protocol_options: dict[str, Any] = {}
         self.env_kwargs = dict(env_kwargs or {})
         self.video = video
         self.save_replay = save_replay
@@ -46,6 +50,10 @@ class EpisodeRunner:
 
     def episodes(self, eval_seed: int, episode_seeds: Sequence[int]) -> Generator[Episode, None, None]:
         """Yield seed, live environment, initial observations and optional replay state."""
+        raise NotImplementedError
+
+    @staticmethod
+    def video_fps(env: Any) -> float:
         raise NotImplementedError
 
     def rollout(
@@ -66,9 +74,6 @@ class EpisodeRunner:
         self.policy.reset_episode(seed=episode_seed)
 
         task_done_step = None
-        sim = self.simulator == "dexmani_sim"
-        # DexManiSim resets contact forces every step, so skipped frames need no tactile samples.
-        physics_kwargs = {"collect_tactile": False} if sim else {}
         remaining = None
         while True:
             plan = self.policy.predict(history)
@@ -83,7 +88,7 @@ class EpisodeRunner:
             for index, action in enumerate(plan[:action_steps]):
                 keep_frame = index >= history_start
                 if self.skip_intermediate_observations and not keep_frame:
-                    _, _, done, truncated, info = env.step_physics(action, **physics_kwargs)
+                    _, _, done, truncated, info = env.step_physics(action, **self.physics_kwargs)
                 else:
                     obs, _, done, truncated, info = env.step(action)
                     # Video may need all frames. Only the last n_obs_steps enter the next plan.
@@ -94,21 +99,19 @@ class EpisodeRunner:
                                 raise ValueError(f"{name} changed shape from {frames.shape[1:]} to {frame.shape}")
                             np.copyto(frames[index - action_steps], frame, casting="no")
                 if actions is not None:
-                    actions.append(info["executed_joint_action"] if sim else action.copy())
+                    key = self.executed_action_key
+                    actions.append(action.copy() if key is None else info[key])
                 if info["success_condition"] and task_done_step is None:
                     task_done_step = env.action_cnt
 
                 if done or truncated:
-                    result = {
+                    return {
                         "steps": task_done_step,
                         "total_steps": env.action_cnt,
-                        "success": bool(info["success"]),
+                        **{key: bool(info[key]) for key in self.outcome_fields},
                         "terminated": bool(done),
                         "truncated": bool(truncated),
                     }
-                    if sim:
-                        result["failed"] = bool(info["failed"])
-                    return result
 
     def run(self, eval_dir: Path, eval_seed: int, episode_seeds: Sequence[int]) -> Iterator[dict[str, Any]]:
         """Each simulator owns reset and teardown. Both use the same rollout and recording loop."""
@@ -123,7 +126,7 @@ class EpisodeRunner:
                 }
                 if self.video:
                     path = Path("videos") / f"seed_{eval_seed}" / f"episode_{index}.mp4"
-                    fps = 1 / env.dt if self.simulator == "dexmani_sim" else env.metadata["render_fps"]
+                    fps = self.video_fps(env)
                     recording.save_episode_video(env.get_video(), fps, eval_dir / path)
                     result["video"] = path.as_posix()
                 if actions is not None:

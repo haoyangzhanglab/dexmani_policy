@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from copy import deepcopy
 from itertools import chain
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import torch
 from torch import nn
@@ -13,9 +13,6 @@ from torch.nn.modules.batchnorm import _BatchNorm
 from torch.nn.modules.conv import _ConvNd
 
 from dexmani_policy.common.validation import nonnegative_float
-
-if TYPE_CHECKING:
-    from dexmani_policy.policies.base import BasePolicy
 
 
 def adamw_groups(module: nn.Module, lr: float, weight_decay: float, *, decay_all: bool) -> list[dict[str, Any]]:
@@ -39,7 +36,7 @@ def adamw_groups(module: nn.Module, lr: float, weight_decay: float, *, decay_all
 
 
 def build_optimizer(
-    model: BasePolicy,
+    model: nn.Module,
     *,
     lr: float,
     weight_decay: float,
@@ -48,15 +45,20 @@ def build_optimizer(
     obs_weight_decay: float | None = None,
 ) -> torch.optim.AdamW:
     """Check trainable parameter coverage and retain parameter names for resume."""
+    # AdamW checkpoints store decoder groups first. Action-only training has no observation rate.
     groups = adamw_groups(model.action_decoder, lr, weight_decay, decay_all=model.decay_all_decoder_params)
-    if obs_lr is not None:
-        if nonnegative_float(obs_lr, "optimizer.obs_lr") == 0:
-            model.obs_encoder.requires_grad_(False).eval()
-        else:
-            assert obs_weight_decay is not None
-            groups += adamw_groups(
-                model.obs_encoder, obs_lr, obs_weight_decay, decay_all=model.decay_all_encoder_params
+    if obs_lr == 0:
+        model.obs_encoder.requires_grad_(False).eval()
+    elif obs_lr is not None:
+        assert obs_weight_decay is not None
+        groups.extend(
+            adamw_groups(
+                model.obs_encoder,
+                nonnegative_float(obs_lr, "optimizer.obs_lr"),
+                obs_weight_decay,
+                decay_all=model.decay_all_encoder_params,
             )
+        )
     groups = [group for group in groups if group["params"]]
     names = {param: name for name, param in model.named_parameters() if param.requires_grad}
     for group in groups:

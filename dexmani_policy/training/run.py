@@ -1,16 +1,46 @@
 """Training outputs, metrics and deferred shutdown."""
 
+from __future__ import annotations
+
 import json
 import signal
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import FrameType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from omegaconf import OmegaConf
 
-from dexmani_policy.common.io import atomic_path
+from dexmani_policy.common.io import atomic_path, save_checkpoint
+from dexmani_policy.common.runtime import get_rng_state
+
+if TYPE_CHECKING:
+    import torch
+
+    from dexmani_policy.training.optimization import EMA
+
+
+def save_training_state(
+    path: Path,
+    cfg: dict[str, Any],
+    step: int,
+    model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    ema: EMA | None,
+) -> None:
+    """Publish all state for resuming after a completed optimizer update."""
+    save_checkpoint(
+        path,
+        {
+            "global_step": step,
+            "effective_config": cfg,
+            "rng_state": get_rng_state(next(model.parameters()).device),
+            "model_state": model.state_dict(),
+            "optimizer_state": optimizer.state_dict(),
+            "ema_model_state": ema.model.state_dict() if ema is not None else None,
+        },
+    )
 
 
 def init_run_output(cfg: dict[str, Any], *, resume: bool = False) -> Path:

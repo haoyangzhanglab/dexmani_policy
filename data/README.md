@@ -7,7 +7,7 @@
 | [DINOv3 ViT-S/16](https://huggingface.co/timm/vit_small_patch16_dinov3.lvd1689m) | `vision=dinov3` | `data/pretrained/dinov3-small/` |
 | [DINOv2 ViT-S/14](https://huggingface.co/facebook/dinov2-small) | `vision=dinov2` | `data/pretrained/dinov2-small/` |
 
-[安装依赖](../README.md#安装与数据准备)后，在仓库根目录按需运行[下载脚本](../scripts/download_pretrained.sh)。
+安装[项目依赖](../requirements.txt)后，在仓库根目录按需运行[下载脚本](../scripts/download_pretrained.sh)。
 
 ```bash
 ./scripts/download_pretrained.sh dinov3  # 配合 dp vision=dinov3

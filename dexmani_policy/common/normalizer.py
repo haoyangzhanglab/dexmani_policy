@@ -5,6 +5,8 @@ from collections.abc import Iterable, Mapping, Sequence
 import torch
 from torch import nn
 
+from dexmani_policy.common.rotation import rebase_eef_rotvec
+
 
 def limits_affine(low: torch.Tensor, high: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     low, high = low.float(), high.float()
@@ -75,6 +77,11 @@ class FieldNormalizer(nn.Module):
     def unnormalize(self, value: torch.Tensor) -> torch.Tensor:
         self.check_width(value)
         return (value - self.offset).div_(self.scale)
+
+
+def normalize_actions(actions: torch.Tensor, field: FieldNormalizer, *, center_rotvec: bool) -> torch.Tensor:
+    """Use the same physical coordinates in action pretraining and policy learning."""
+    return field.normalize(rebase_eef_rotvec(actions) if center_rotvec else actions)
 
 
 class LinearNormalizer(nn.ModuleDict):

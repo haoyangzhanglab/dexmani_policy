@@ -33,19 +33,18 @@ class RotaryPosEmb3D(nn.Module):
         self.scale = scale
         self.register_buffer("inv_freq", rotary_frequencies(head_dim // 3, base), persistent=False)
 
-    def forward(self, xyz: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, xyz: torch.Tensor) -> torch.Tensor:
         # A shared origin improves phase precision without changing pairwise offsets.
         positions = xyz.float()
         positions = (positions - positions.mean(dim=1, keepdim=True)) / self.scale
         angles = (positions.unsqueeze(-1) * self.inv_freq.float()).flatten(-2).unsqueeze(1)
-        return angles.cos(), angles.sin()
+        return torch.complex(angles.cos(), angles.sin())
 
 
-def apply_rotary_pos_emb(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-    even, odd = x.float().unflatten(-1, (-1, 2)).unbind(-1)
-    real = torch.addcmul(even * cos, odd, sin, value=-1)
-    imag = torch.addcmul(odd * cos, even, sin)
-    return torch.stack((real, imag), dim=-1).flatten(-2).to(x.dtype)
+def apply_rotary_pos_emb(x: torch.Tensor, phase: torch.Tensor) -> torch.Tensor:
+    """Rotate adjacent channel pairs as complex numbers, sharing phases across heads."""
+    pairs = torch.view_as_complex(x.float().unflatten(-1, (-1, 2)))
+    return torch.view_as_real(pairs * phase).flatten(-2).to(x.dtype)
 
 
 class SinusoidalPosEmb(nn.Module):
@@ -70,7 +69,7 @@ class SinusoidalPosEmb(nn.Module):
 
 
 class FlowTimePosEmb(SinusoidalPosEmb):
-    """Continuous sin/cos features with OpenPI's 0.004–4.0 periods."""
+    """Continuous sin/cos features with OpenPI's periods from 0.004 to 4.0."""
 
     def build_frequencies(self, device: torch.device | None = None) -> torch.Tensor:
         fraction = torch.linspace(0, 1, self.half_dim, device=device, dtype=torch.float32)

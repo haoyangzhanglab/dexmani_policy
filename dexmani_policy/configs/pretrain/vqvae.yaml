@@ -16,7 +16,7 @@ model:
   hidden_dim: 512
   num_groups: 2  # 码本总大小为 codebook_size ** num_groups。
   codebook_size: 4
-  num_layers: 6  # 官方首个隐藏层加上 vae_layer_num=5 次重复。
+  num_layers: 6
   vq_decay: 0.8
   threshold_ema_dead_code: 0  # 正数启用替换，阈值作用于 EMA cluster_size。
 

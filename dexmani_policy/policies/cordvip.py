@@ -3,13 +3,13 @@
 from typing import Any
 
 from dexmani_policy.models.obs.correspondence.cordvip import CordViPEncoder
-from dexmani_policy.policies.dp import DiffusionPolicy
+from dexmani_policy.policies.components import UNetDiffusionPolicy
 
 
-class CordViPPolicy(DiffusionPolicy):
-    """Condition a temporal U-Net on the interaction history of a single xArm and XHand."""
+class CordViPPolicy(UNetDiffusionPolicy):
+    """Condition a temporal U-Net on single-arm xArm and XHand interactions."""
 
-    encoder_class = CordViPEncoder
+    encoder_cls = CordViPEncoder
     supported_action_keys = ("action",)
     decay_all_encoder_params = True
     decay_all_decoder_params = True

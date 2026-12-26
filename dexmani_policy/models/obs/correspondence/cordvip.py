@@ -5,13 +5,14 @@ from math import inf
 from typing import Any
 
 import torch
+from einops import rearrange
 from torch import nn
 from torch.nn import functional as F
 
 from dexmani_policy.common.actions import arm_hand_dims
 from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.common.observations import CordViPBatch
-from dexmani_policy.models.layers import build_mlp
+from dexmani_policy.models.layers import build_mlp, merge_heads
 from dexmani_policy.models.obs.pointcloud.pointnet import GlobalPointNetEncoder
 
 ARM_DIM, HAND_DIM = arm_hand_dims(19)
@@ -59,6 +60,8 @@ class SampleLayerNorm(nn.LayerNorm):
 
 
 class CordViPAttention(nn.Module):
+    """Multi-head attention with independent, identically initialized projections."""
+
     def __init__(self, heads: int, features: int) -> None:
         super().__init__()
         self.heads = heads
@@ -68,10 +71,10 @@ class CordViPAttention(nn.Module):
     def forward(self, query: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
         to_q, to_k, to_v, out = self.linears
         q, k, v = (
-            x.unflatten(-1, (self.heads, -1)).transpose(1, 2) for x in (to_q(query), to_k(context), to_v(context))
+            rearrange(x, "b n (h d) -> b h n d", h=self.heads) for x in (to_q(query), to_k(context), to_v(context))
         )
         update = F.scaled_dot_product_attention(q, k, v)
-        return out(update.transpose(1, 2).flatten(2))
+        return out(merge_heads(update))
 
 
 class CordViPEncoder(nn.Module):

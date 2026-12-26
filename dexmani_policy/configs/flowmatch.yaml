@@ -1,6 +1,5 @@
 defaults:
-  - common/point_token
-  - common/dit_flow
+  - common/arm_hand_flow
   - _self_
   - eval: dexmani_sim
 
@@ -8,5 +7,3 @@ policy_name: flowmatch
 
 policy:
   _target_: dexmani_policy.policies.flowmatch.FlowMatchPolicy
-  backbone:
-    factorized: false  # 开启后分别编码手臂和手部动作。

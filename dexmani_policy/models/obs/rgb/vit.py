@@ -1,5 +1,6 @@
 """DINO frame encoders with frozen, full or low-rank adaptation."""
 
+from collections.abc import Sequence
 from os.path import expanduser
 from typing import Any, Literal
 
@@ -36,6 +37,7 @@ class ViTEncoder(RGBEncoder):
         kind: Literal["dinov2", "dinov3"],
         *,
         architecture: dict[str, Any],
+        image_size: Sequence[int],
         tune_mode: Literal["freeze", "full", "lora"],
         readout: Literal["avg", "cls"],
         out_dim: int | None,
@@ -63,9 +65,9 @@ class ViTEncoder(RGBEncoder):
             self.num_prefix_tokens = 1 + int(getattr(config, "num_register_tokens", 0))
         else:
             raise ValueError(f"Unsupported ViT backbone: {kind}")
-        height, width = self.image_size
+        height, width = image_size
         if height % patch_h or width % patch_w:
-            raise ValueError(f"RGB image_size {self.image_size} must be divisible by patch size {(patch_h, patch_w)}")
+            raise ValueError(f"RGB image_size {image_size} must be divisible by patch size {(patch_h, patch_w)}")
         self.out_dim = hidden_dim if out_dim is None else out_dim
         self.proj = nn.Identity() if self.out_dim == hidden_dim else nn.Linear(hidden_dim, self.out_dim)
 

@@ -33,7 +33,7 @@ class DiTXBlock(nn.Module):
         self, hidden_size: int, n_head: int, mlp_ratio: float, p_drop_attn: float, qkv_bias: bool, qk_norm: bool
     ) -> None:
         super().__init__()
-        # ManiFlow self-attention keeps biased QKV. QK options apply only to cross-attention.
+        # QK options apply only to cross-attention. Self-attention keeps biased QKV.
         self.self_attn = nn.MultiheadAttention(hidden_size, n_head, batch_first=True, dropout=p_drop_attn)
         self.cross_attn = CrossAttention(hidden_size, n_head, qkv_bias, qk_norm)
         self.mlp = Mlp(hidden_size, int(hidden_size * mlp_ratio), act_layer=GELUTanh)

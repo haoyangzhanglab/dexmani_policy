@@ -3,6 +3,7 @@
 from itertools import pairwise
 
 import torch
+from einops import rearrange
 from torch import nn
 
 WEIGHT_INIT_STD = 0.02
@@ -34,5 +35,10 @@ def modulate(x: torch.Tensor, shift: torch.Tensor, scale: torch.Tensor) -> torch
 
 
 def split_projections(x: torch.Tensor, num_heads: int, count: int) -> tuple[torch.Tensor, ...]:
-    """Unpack [B, N, count * H * D] into count views of shape [B, H, N, D]."""
-    return x.unflatten(-1, (count, num_heads, -1)).transpose(1, 3).unbind(2)
+    """Split a fused projection into per-head views for KV, QKV or gated QKV."""
+    return rearrange(x, "b n (p h d) -> p b h n d", p=count, h=num_heads).unbind(0)
+
+
+def merge_heads(x: torch.Tensor) -> torch.Tensor:
+    """Restore token features from multi-head attention."""
+    return rearrange(x, "b h n d -> b n (h d)")

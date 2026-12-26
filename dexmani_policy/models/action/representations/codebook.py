@@ -3,8 +3,6 @@
 import torch
 from torch import Tensor, nn
 
-LEARNED_RVQ_WEIGHTS = {"equal_weight_pc1_radians": False, "xhand_learned_rvq_pc1": True}
-
 
 def codebook_distances(values: Tensor, prototypes: Tensor) -> Tensor:
     """Direct FP32 distances preserve nearest indices for nearly coincident poses."""
@@ -35,5 +33,4 @@ class HandStateCodebook(nn.Module):
         invalid = ~torch.isfinite(continuous)
         scaled = (continuous.float().clamp(-1.0, 1.0) + 1.0) * 0.5 * (len(self.hand_prototypes) - 1)
         indices = torch.floor(scaled + 0.5).masked_fill_(invalid, 0).long()
-        # A scalar index returns a view of the codebook.
         return self.hand_prototypes[indices].masked_fill(invalid.unsqueeze(-1), torch.nan)

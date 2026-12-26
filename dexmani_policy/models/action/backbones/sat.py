@@ -4,6 +4,7 @@ import math
 from collections.abc import Iterable, Iterator, Sequence
 
 import torch
+from einops import rearrange, repeat
 from timm.layers import GELUTanh, Mlp
 from torch import nn
 from torch.nn import functional as F
@@ -11,9 +12,9 @@ from torch.nn import functional as F
 from dexmani_policy.common.validation import positive_int
 from dexmani_policy.models.action.backbones.transformer import ActionTransformer, KeyValue
 from dexmani_policy.models.embeddings import POS_ENCODING_BASE
-from dexmani_policy.models.layers import initialize_linear, modulate, split_projections
+from dexmani_policy.models.layers import initialize_linear, merge_heads, modulate, split_projections
 
-# (robot type, joint role) in simulator action order. Roles 57–64 extend SAT.
+# (robot type, joint role) in simulator action order. Roles 57 to 64 extend SAT.
 # fmt: off
 XARM7_XHAND_JOINTS = (
     (10, 37), (10, 38), (10, 57), (10, 39), (10, 40), (10, 41), (10, 42),  # xArm7, J3 is the extra swivel
@@ -85,8 +86,8 @@ class GatedJointAttention(nn.Module):
         if memory.shape[0] == action.shape[0]:
             return torch.cat((memory, action), dim=-2)
         # Each repeat sees the same observation tokens and only its own joint tokens.
-        action = action.unflatten(0, (memory.shape[0], -1))
-        memory = memory[:, None].expand(-1, action.shape[1], -1, -1, -1)
+        action = rearrange(action, "(b r) h n d -> b r h n d", b=memory.size(0))
+        memory = repeat(memory, "b h n d -> b r h n d", r=action.size(1))
         return torch.cat((memory, action), dim=-2).flatten(0, 1)
 
     def forward(self, actions: torch.Tensor, context_kv: KeyValue) -> torch.Tensor:
@@ -98,7 +99,7 @@ class GatedJointAttention(nn.Module):
         if self.softclamp_value > 0:
             logits = (logits / self.softclamp_value).tanh() * self.softclamp_value
         out = (logits.softmax(dim=-1) @ v) * gate.sigmoid()
-        return self.to_actions_out(out.transpose(1, 2).flatten(2))
+        return self.to_actions_out(merge_heads(out))
 
 
 class SATBlock(nn.Module):

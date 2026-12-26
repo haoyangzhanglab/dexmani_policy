@@ -14,6 +14,7 @@ class ActionDenoiser(nn.Module):
     def __init__(self, model: nn.Module, num_inference_steps: int, action_repeat: int) -> None:
         super().__init__()
         self.model = model
+        self.noise_shape: tuple[int, int] = model.action_shape
         self.num_inference_steps = positive_int(num_inference_steps, "num_inference_steps")
         self.action_repeat = positive_int(action_repeat, "action_repeat")
 
@@ -28,7 +29,7 @@ class ActionDenoiser(nn.Module):
         self, cond: torch.Tensor, noise: torch.Tensor | None, generator: torch.Generator | None
     ) -> torch.Tensor:
         """Start in the decoder's coordinates, which may be latent or quantized."""
-        shape = (len(cond), *self.model.action_shape)
+        shape = (len(cond), *self.noise_shape)
         if noise is not None:
             if noise.shape != shape or not noise.is_floating_point():
                 raise ValueError(f"Expected floating-point noise of shape {shape}")

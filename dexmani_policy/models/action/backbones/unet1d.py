@@ -11,6 +11,8 @@ from dexmani_policy.models.embeddings import TimestepEncoder
 
 
 class Conv1dBlock(nn.Sequential):
+    """Convolve along the trajectory before group normalization and Mish activation."""
+
     def __init__(self, in_channels: int, out_channels: int, kernel_size: int, n_groups: int) -> None:
         super().__init__(
             nn.Conv1d(in_channels, out_channels, kernel_size, padding=kernel_size // 2),
@@ -52,7 +54,7 @@ class ConditionalResidualBlock1D(nn.Module):
         if self.cond_predict_scale:
             # Diffusion Policy FiLM uses scale directly, without an identity offset.
             scale, bias = embed.chunk(2, dim=1)
-            out = scale * out + bias
+            out = torch.addcmul(bias, scale, out)
         else:
             out = out + embed
         out = self.blocks[1](out)

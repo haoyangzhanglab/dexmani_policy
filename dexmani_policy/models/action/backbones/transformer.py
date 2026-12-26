@@ -3,6 +3,7 @@
 from collections.abc import Callable
 
 import torch
+from einops import rearrange
 from torch import nn
 from torch.nn import functional as F
 
@@ -51,11 +52,11 @@ class CrossAttention(nn.Module):
     def __init__(self, dim: int, num_heads: int, qkv_bias: bool, qk_norm: bool) -> None:
         super().__init__()
         self.num_heads = num_heads
-        self.head_dim = dim // num_heads
+        head_dim = dim // num_heads
         self.q = nn.Linear(dim, dim, bias=qkv_bias)
         self.kv = nn.Linear(dim, dim * 2, bias=qkv_bias)
-        self.q_norm = nn.LayerNorm(self.head_dim) if qk_norm else nn.Identity()
-        self.k_norm = nn.LayerNorm(self.head_dim) if qk_norm else nn.Identity()
+        self.q_norm = nn.LayerNorm(head_dim) if qk_norm else nn.Identity()
+        self.k_norm = nn.LayerNorm(head_dim) if qk_norm else nn.Identity()
         self.proj = nn.Linear(dim, dim)
 
     def prepare_kv(self, context: torch.Tensor) -> KeyValue:
@@ -64,8 +65,7 @@ class CrossAttention(nn.Module):
 
     def forward(self, x: torch.Tensor, context_kv: KeyValue) -> torch.Tensor:
         k, v = context_kv
-        # Group repeated action sequences so each observation shares one set of keys and values.
-        q = self.q(x).unflatten(0, (k.shape[0], -1)).flatten(1, 2)
-        q = q.unflatten(-1, (self.num_heads, self.head_dim)).transpose(1, 2)
+        # The r noisy copies share observation K/V because queries never attend to one another.
+        q = rearrange(self.q(x), "(b r) t (h d) -> b h (r t) d", b=k.size(0), h=self.num_heads)
         update = F.scaled_dot_product_attention(self.q_norm(q), k, v)
-        return self.proj(update.transpose(1, 2).reshape_as(x))
+        return self.proj(rearrange(update, "b h (r t) d -> (b r) t (h d)", t=x.size(1)))

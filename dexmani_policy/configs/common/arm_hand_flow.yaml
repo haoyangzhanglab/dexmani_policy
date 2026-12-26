@@ -1,0 +1,9 @@
+# @package _global_
+defaults:
+  - point_token
+  - dit_flow
+  - _self_
+
+policy:
+  backbone:
+    factorized: false  # 开启后分别编码手臂和手部动作。

@@ -35,11 +35,20 @@ FIXED_OBSERVATION_SHAPES: dict[str, tuple[int, ...]] = {
     "camera_extrinsic": (12,),
 }
 POINT_CLOUD_FIELDS = frozenset({"point_cloud", "hand_pointcloud", "object_pointcloud"})
+CORDVIP_FIELDS = ("hand_pointcloud", "object_pointcloud", "joint_state")
 
 
 def frame_dtype(name: str) -> type[np.uint8] | type[np.float32]:
     """Canonical dtype shared by demonstrations and live sensor histories."""
     return np.uint8 if name == "rgb" else np.float32
+
+
+def rgb_preprocessing(encoder: dict[str, Any]) -> dict[str, Any] | None:
+    """Select the image resize parameters shared by offline and live observations."""
+    rgb = encoder.get("rgb")
+    if rgb is None:
+        return None
+    return {key: rgb[key] for key in ("image_size", "interpolation", "antialias")}
 
 
 def observation_tensors(

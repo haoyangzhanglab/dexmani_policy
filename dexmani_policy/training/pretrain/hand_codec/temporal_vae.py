@@ -10,10 +10,9 @@ import torch
 from torch.nn import functional as F
 
 from dexmani_policy.common.io import load_checkpoint, module_state
-from dexmani_policy.common.normalizer import FieldNormalizer, fit_mean_std
+from dexmani_policy.common.normalizer import FieldNormalizer, fit_mean_std, normalize_actions
 from dexmani_policy.common.observations import PolicyBatch
-from dexmani_policy.models.action.hand_codec.temporal_vae import TemporalActionVAE
-from dexmani_policy.policies.base import BasePolicy
+from dexmani_policy.models.action.representations.temporal_vae import TemporalActionVAE
 from dexmani_policy.training.initialization import initialize_policy, weights_sha256
 
 if TYPE_CHECKING:
@@ -21,15 +20,17 @@ if TYPE_CHECKING:
     from dexmani_policy.policies.cola_flow import CoLAFlowPolicy
 
 
-class CoLAVAEPretraining(BasePolicy):
+class CoLAVAEPretraining(torch.nn.Module):
     """Train segment posteriors with reconstruction, KL and optional temporal losses."""
 
+    decay_all_decoder_params = False
+    teacher_inputs = None
+    mask_action_padding = False
     supported_action_keys = ("action_rotvec",)
 
     def __init__(
         self,
         horizon: int,
-        n_obs_steps: int,
         action_dim: int,
         vae: dict[str, Any],
         kl_weight: float,
@@ -37,7 +38,8 @@ class CoLAVAEPretraining(BasePolicy):
         delta_weight: float,
         center_rotvec: bool = False,
     ) -> None:
-        super().__init__(horizon, n_obs_steps, center_rotvec=center_rotvec)
+        super().__init__()
+        self.center_rotvec = center_rotvec
         if action_dim != 22:
             raise ValueError("Temporal VAE requires single-arm DexJoCo actions (22 dimensions)")
         self.action_decoder = TemporalActionVAE(action_dim, horizon=horizon, **vae)
@@ -49,7 +51,9 @@ class CoLAVAEPretraining(BasePolicy):
         self.compile(mode=mode)
 
     def forward(self, batch: PolicyBatch) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        normalized_actions = self.encode_actions(batch["action"])
+        normalized_actions = normalize_actions(
+            batch["action"], self.normalizer["action"], center_rotvec=self.center_rotvec
+        )
         mu, logvar = self.action_decoder.encode(normalized_actions)
         latents = mu + (0.5 * logvar).exp() * torch.randn_like(mu)
         reconstruction = self.action_decoder.decode(latents)

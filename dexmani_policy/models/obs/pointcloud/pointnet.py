@@ -29,7 +29,7 @@ class GlobalPointNetEncoder(nn.Module):
 
 
 class PointNetTokenEncoder(nn.Sequential):
-    """ManiFlow retains one token per point for cross-attention."""
+    """Keep a separate feature for each point used in cross-attention."""
 
     def __init__(self, input_channels: int, output_channels: int) -> None:
         super().__init__()
