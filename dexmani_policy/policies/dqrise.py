@@ -5,7 +5,7 @@ from typing import Any
 import torch
 
 from dexmani_policy.common.actions import arm_hand_dims
-from dexmani_policy.models.action.representations.codebook import HandCodebook
+from dexmani_policy.models.action.representations.hand_codebook import HandStateCodebook
 from dexmani_policy.models.obs.encoders.point_tokens import PointTokenizer
 from dexmani_policy.policies.base import DenoisingPolicy
 from dexmani_policy.policies.build import build_ditx_flow
@@ -39,7 +39,7 @@ class DQRISEPolicy(DenoisingPolicy):
             obs_token_dim=self.obs_encoder.out_dim,
             arm_dim=self.arm_dim,
         )
-        self.hand_codebook = HandCodebook(self.hand_dim, num_codes)
+        self.hand_codebook = HandStateCodebook(self.hand_dim, num_codes)
 
     def encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
         """Find the nearest hand prototype in normalized joint space and retain the arm channels."""

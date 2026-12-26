@@ -6,7 +6,7 @@ from torch import nn
 from dexmani_policy.common.validation import positive_float
 from dexmani_policy.models.layers import build_mlp
 
-from .sampling import sample_patches
+from .sampling import gather_points, subsample_points
 
 
 def pool_patch(features: torch.Tensor) -> torch.Tensor:
@@ -68,19 +68,27 @@ class PatchTokenizer(nn.Module):
         nn.init.zeros_(self.rgb_projection.bias)
 
     def check_point_count(self, available: int) -> None:
-        """Check both the FPS centers and the number of KNN candidates."""
-        required = max(self.num_patches, self.group_size)
-        if min(available, self.num_points) < required:
-            raise ValueError(f"point_cloud: encoder requires at least {required} points")
+        """Reject undersized clouds before PyTorch3D pads FPS or KNN indices."""
+        candidates = min(available, self.num_points)
+        if not (1 <= self.num_patches <= candidates and 1 <= self.group_size <= candidates):
+            raise ValueError(f"Cannot sample {self.num_patches} patches of {self.group_size} from {candidates} points")
+
+    def sample_patches(self, pointcloud: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Select FPS centers and KNN neighborhoods in XYZ, retaining all point features."""
+        from pytorch3d.ops import knn_points, sample_farthest_points
+
+        self.check_point_count(pointcloud.shape[1])
+        random_start = self.training and self.fps_random_start
+        with torch.autocast(device_type=pointcloud.device.type, enabled=False):
+            points = subsample_points(pointcloud, self.num_points, random_start=random_start)
+            xyz = points[..., :3]
+            with torch.no_grad():
+                centers, _ = sample_farthest_points(xyz, K=self.num_patches, random_start_point=random_start)
+                neighbors = knn_points(centers, xyz, K=self.group_size, return_sorted=False).idx
+            return gather_points(points, neighbors), centers
 
     def forward(self, pointcloud: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        patches, centers = sample_patches(
-            pointcloud,
-            self.num_points,
-            self.num_patches,
-            self.group_size,
-            random_start=self.training and self.fps_random_start,
-        )
+        patches, centers = self.sample_patches(pointcloud)
         xyz, rgb = patches.split(3, dim=-1)
         geometry = self.geometry_embedding(xyz, centers) + self.position_embedding(centers)
         deviations = rgb - rgb.mean(dim=2, keepdim=True)

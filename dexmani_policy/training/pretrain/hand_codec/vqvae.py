@@ -1,7 +1,10 @@
-"""Train single-step hand-state quantization on selected episodes."""
+"""Train the hand state VQ-VAE, export its codebook and initialize DQ-RISE."""
+
+from __future__ import annotations
 
 import json
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -9,18 +12,25 @@ from torch import Tensor
 from tqdm import trange
 
 from dexmani_policy.common.actions import arm_hand_dims
-from dexmani_policy.common.io import save_checkpoint
+from dexmani_policy.common.io import atomic_path, save_checkpoint
 from dexmani_policy.common.normalizer import FieldNormalizer, limits_affine
 from dexmani_policy.common.validation import nonnegative_float, positive_int
 from dexmani_policy.datasets.episodes import EpisodeStore
 from dexmani_policy.datasets.loader import steps_per_epoch
-from dexmani_policy.models.action.representations.codebook import codebook_distances
-from dexmani_policy.models.action.representations.reindex import ordered_hand_poses
-from dexmani_policy.models.action.representations.vqvae import HandVQVAE
+from dexmani_policy.models.action.representations.hand_codebook import (
+    HandStateVQVAE,
+    codebook_distances,
+    reindex_hand_states,
+)
 from dexmani_policy.training.data import min_episode_len
+from dexmani_policy.training.initialization import initialize_policy
 from dexmani_policy.training.optim import build_lr_scheduler, optimizer_step
-from dexmani_policy.training.pretrain.hand_codec.codebook import LEARNED_RVQ_WEIGHTS, export_codebook
 from dexmani_policy.training.run import init_run_dir
+
+if TYPE_CHECKING:
+    from dexmani_policy.datasets.demo import DemoDataset
+
+LEARNED_RVQ_WEIGHTS = {"equal_weight_pc1_radians": False, "xhand_learned_rvq_pc1": True}
 
 
 def prepare_hand_data(
@@ -55,7 +65,7 @@ def prepare_hand_data(
 
 
 def train_epoch(
-    model: HandVQVAE,
+    model: HandStateVQVAE,
     train_hand: Tensor,
     indices: Tensor,
     optimizer: torch.optim.Optimizer,
@@ -90,6 +100,24 @@ def xhand_mae_rad(poses: Tensor, targets: Tensor) -> float:
     return (targets - poses.index_select(0, indices)).abs_().mean().item()
 
 
+def export_codebook(output: Path, poses: Tensor, epoch: int, checkpoint: dict[str, Any]) -> None:
+    export = checkpoint["codebook_export"]
+    learned = LEARNED_RVQ_WEIGHTS[export]
+    state = checkpoint["normalizer_state"]
+    scale, offset = state["scale"], state["offset"]
+    table = dict(
+        hand_prototypes=poses,
+        hand_normalizer_scale=torch.ones_like(scale) if learned else scale,
+        hand_normalizer_offset=torch.zeros_like(offset) if learned else offset,
+        codebook_export=export,
+        task_name=checkpoint["task_name"],
+        epoch=epoch,
+        **checkpoint["training_data"],
+    )
+    with atomic_path(output) as temporary, temporary.open("wb") as file:
+        np.savez(file, **table)
+
+
 def train_vqvae(config: dict[str, Any]) -> None:
     if "max_updates" in config:
         raise ValueError("VQ-VAE exports by epoch. Set training.num_epochs instead of +max_updates.")
@@ -109,7 +137,7 @@ def train_vqvae(config: dict[str, Any]) -> None:
     steps = steps_per_epoch(len(train_hand), batch_size)
     train_hand = train_hand.to(device)
     model_config = dict(config["model"], hand_dim=train_hand.shape[1])
-    vqvae = HandVQVAE(**model_config).to(device)
+    vqvae = HandStateVQVAE(**model_config).to(device)
     optimizer = torch.optim.AdamW(vqvae.parameters(), **config["optimizer"], fused=device.type == "cuda")
     scheduler = build_lr_scheduler(optimizer, training, steps * num_epochs)
 
@@ -134,7 +162,7 @@ def train_vqvae(config: dict[str, Any]) -> None:
             indices = order[: steps * batch_size].view(steps, batch_size)
             metrics = train_epoch(vqvae, train_hand, indices, optimizer, scheduler, training)
             if val_targets is not None and (epoch % interval == 0 or epoch == num_epochs):
-                poses = ordered_hand_poses(vqvae, hand_bounds, hand_affine, use_learned_weights=True)
+                poses = reindex_hand_states(vqvae, hand_bounds, hand_affine, use_learned_weights=True)
                 mae = metrics["val_mae_rad"] = xhand_mae_rad(poses, val_targets)
                 if mae < best_mae:
                     best_mae, export_poses, export_epoch = mae, poses, epoch
@@ -145,8 +173,40 @@ def train_vqvae(config: dict[str, Any]) -> None:
 
     save_checkpoint(checkpoint_dir / "last.pt", dict(checkpoint, epoch=num_epochs, model_state=vqvae.state_dict()))
     if val_targets is None:
-        export_poses = ordered_hand_poses(vqvae, hand_bounds, hand_affine, use_learned_weights=False)
+        export_poses = reindex_hand_states(vqvae, hand_bounds, hand_affine, use_learned_weights=False)
         export_epoch = num_epochs
     codebook_path = output_dir / "codebook.npz"
     export_codebook(codebook_path, export_poses, export_epoch, checkpoint)
     print(f"Saved {codebook_path} from epoch {export_epoch}")
+
+
+def initialize_dqrise(cfg: dict[str, Any], dataset: DemoDataset) -> torch.nn.Module:
+    """Fit arm coordinates on demonstrations and keep the exported hand coordinates."""
+    if cfg["normalization"]["action"] != "limits":
+        raise ValueError("DQ-RISE requires the codebook's limits normalization")
+    with np.load(Path(cfg["initialization"]["codebook"]).expanduser()) as data:
+        if cfg["action_key"] == "action_rotvec" and data["train_group"].item() != cfg["train_group"]:
+            raise ValueError("Codebook and policy use different DexJoCo randomization groups")
+        dataset.check_sources(
+            data["task_name"].item(),
+            data["train_episode_ids"].tolist(),
+            selection_ids=data["selection_ids"].tolist(),
+            episodes=data.get("episodes", ()),
+        )
+        cfg["codebook_export"] = data["codebook_export"].item()
+        poses = torch.from_numpy(data["hand_prototypes"])
+        hand = FieldNormalizer(
+            torch.from_numpy(data["hand_normalizer_scale"]), torch.from_numpy(data["hand_normalizer_offset"])
+        )
+    if not len(poses) or not torch.isfinite(poses).all():
+        raise ValueError("Hand prototypes must be nonempty and finite")
+    hand.validate("hand")
+    hand.check_width(poses)
+    cfg["policy"]["num_codes"] = len(poses)
+    model = initialize_policy(cfg, dataset)
+    model.hand_codebook.load_state_dict({"hand_prototypes": poses})
+    # Keep the arm in the policy's reference frame and the hand in the codebook's coordinates.
+    action = model.normalizer["action"]
+    action.scale[model.arm_dim :].copy_(hand.scale)
+    action.offset[model.arm_dim :].copy_(hand.offset)
+    return model

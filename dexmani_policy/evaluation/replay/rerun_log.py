@@ -28,12 +28,7 @@ def set_time(step: int, dt: float) -> None:
 
 
 def log_points(path: str, points: NDArray[Any]) -> None:
-    colors = None
-    if points.shape[1] == 6:
-        rgb = points[:, 3:]
-        # Points3D displays 8-bit colors. Keep the original values for quantitative analysis.
-        rr.log(f"{path}/rgb", rr.Tensor(np.ascontiguousarray(rgb)))
-        colors = np.rint(rgb.clip(0, 1) * 255).astype(np.uint8)
+    colors = np.rint(points[:, 3:].clip(0, 1) * 255).astype(np.uint8) if points.shape[1] == 6 else None
     rr.log(path, rr.Points3D(points[:, :3], colors=colors))
 
 

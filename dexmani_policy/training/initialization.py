@@ -17,10 +17,11 @@ def initialize_policy(
     cfg: dict[str, Any], dataset: DemoDataset, *, inherited: Mapping[str, Mapping[str, torch.Tensor]] | None = None
 ) -> torch.nn.Module:
     """Fit new fields on the training split, preserving the coordinates of any prior."""
-    source = cfg["initialization"].get("rgb")
-    if "rgb" in cfg["initialization"]:
+    source = None
+    if "rgb" in dataset.sensor_modalities:
         from dexmani_policy.models.obs.rgb.build import resolve_rgb_architecture
 
+        source = cfg["initialization"]["rgb"]
         resolve_rgb_architecture(cfg["policy"]["encoder"]["rgb"], source)
 
     model = build_policy(cfg)

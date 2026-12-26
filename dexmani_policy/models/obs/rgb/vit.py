@@ -55,19 +55,19 @@ class ViTEncoder(RGBEncoder):
             self.backbone = timm.create_model(**architecture, pretrained=False)
             patch_h, patch_w = self.backbone.patch_embed.patch_size
             hidden_dim = self.backbone.num_features
-            self.num_prefix_tokens = self.backbone.num_prefix_tokens
         elif kind == "dinov2":
             config = AutoConfig.for_model(**architecture)
             config._attn_implementation = "sdpa"
             self.backbone = AutoModel.from_config(config, torch_dtype=torch.float32)
             patch_h = patch_w = int(config.patch_size)
             hidden_dim = int(config.hidden_size)
-            self.num_prefix_tokens = 1 + int(getattr(config, "num_register_tokens", 0))
         else:
             raise ValueError(f"Unsupported ViT backbone: {kind}")
         height, width = image_size
         if height % patch_h or width % patch_w:
             raise ValueError(f"RGB image_size {image_size} must be divisible by patch size {(patch_h, patch_w)}")
+        # Patch tokens follow the class token and any register tokens in both DINO encoders.
+        self.num_patches = (height // patch_h) * (width // patch_w)
         self.out_dim = hidden_dim if out_dim is None else out_dim
         self.proj = nn.Identity() if self.out_dim == hidden_dim else nn.Linear(hidden_dim, self.out_dim)
 
@@ -94,5 +94,5 @@ class ViTEncoder(RGBEncoder):
             tokens = self.backbone.forward_features(rgb)
         else:
             tokens = self.backbone(pixel_values=rgb, return_dict=True).last_hidden_state
-        pooled = tokens[:, 0] if self.readout == "cls" else tokens[:, self.num_prefix_tokens :].mean(dim=1)
+        pooled = tokens[:, 0] if self.readout == "cls" else tokens[:, -self.num_patches :].mean(dim=1)
         return self.proj(pooled)

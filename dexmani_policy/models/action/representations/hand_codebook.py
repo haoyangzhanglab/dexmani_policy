@@ -1,18 +1,24 @@
-"""Single-step hand-state quantization adapted from RISE-Policy/DQ-RISE."""
+"""DQ-RISE hand state quantization and continuous relaxation (Sections III-B and III-C)."""
 
 from collections.abc import Sequence
 
+import numpy as np
 import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from dexmani_policy.common.normalizer import FieldNormalizer
 from dexmani_policy.common.validation import positive_int
 from dexmani_policy.models.layers import build_mlp
 
-from .codebook import codebook_distances
+
+def codebook_distances(values: Tensor, prototypes: Tensor) -> Tensor:
+    """Direct FP32 distances preserve nearest indices for nearly coincident poses."""
+    with torch.autocast(device_type=values.device.type, enabled=False):
+        return torch.cdist(values.float(), prototypes.float(), compute_mode="donot_use_mm_for_euclid_dist")
 
 
-def orthogonal_init(module: nn.Module) -> None:
+def init_orthogonal_weights(module: nn.Module) -> None:
     if isinstance(module, nn.Linear):
         nn.init.orthogonal_(module.weight)
         nn.init.zeros_(module.bias)
@@ -27,7 +33,7 @@ def sample_vectors(samples: Tensor, count: int) -> Tensor:
     return samples[indices]
 
 
-class EMAVectorQuantizer(nn.Module):
+class VectorQuantizerEMA(nn.Module):
     """Euclidean nearest-neighbor quantization with EMA codebook updates."""
 
     def __init__(self, dim: int, codebook_size: int, decay: float, threshold_ema_dead_code: float) -> None:
@@ -75,7 +81,7 @@ class EMAVectorQuantizer(nn.Module):
         return quantized, commitment
 
 
-class ResidualVectorQuantizer(nn.Module):
+class ResidualVQ(nn.Module):
     """Residual quantization with learned, softmax-normalized layer weights."""
 
     def __init__(
@@ -84,7 +90,7 @@ class ResidualVectorQuantizer(nn.Module):
         super().__init__()
         self.layer_weights = nn.Parameter(torch.full((num_quantizers,), 0.5))
         self.layers = nn.ModuleList(
-            EMAVectorQuantizer(dim, codebook_size, decay, threshold_ema_dead_code) for _ in range(num_quantizers)
+            VectorQuantizerEMA(dim, codebook_size, decay, threshold_ema_dead_code) for _ in range(num_quantizers)
         )
 
     def forward(self, x: Tensor) -> tuple[Tensor, Tensor]:
@@ -100,8 +106,8 @@ class ResidualVectorQuantizer(nn.Module):
         return output, torch.stack(losses).sum()
 
 
-class HandVQVAE(nn.Module):
-    """Residual VQ-VAE for individual hand states, independent of action chunks."""
+class HandStateVQVAE(nn.Module):
+    """Quantize the hand joint configuration at a single time step with a residual VQ-VAE."""
 
     def __init__(
         self,
@@ -121,15 +127,76 @@ class HandVQVAE(nn.Module):
         positive_int(num_layers, "num_layers")
 
         self.register_buffer("loss_weight", torch.tensor(loss_weight, dtype=torch.float32))
-        self.quantizer = ResidualVectorQuantizer(
+        self.quantizer = ResidualVQ(
             latent_dim, num_groups, codebook_size, decay=vq_decay, threshold_ema_dead_code=threshold_ema_dead_code
         )
         widths = [hand_dim] + [hidden_dim] * num_layers + [latent_dim]
-        self.encoder = build_mlp(widths, activation=nn.ReLU, normalize=False).apply(orthogonal_init)
-        self.decoder = build_mlp(widths[::-1], activation=nn.ReLU, normalize=False).apply(orthogonal_init)
+        self.encoder = build_mlp(widths, activation=nn.ReLU, normalize=False).apply(init_orthogonal_weights)
+        self.decoder = build_mlp(widths[::-1], activation=nn.ReLU, normalize=False).apply(init_orthogonal_weights)
 
     def forward(self, hand: Tensor) -> tuple[Tensor, Tensor]:
         quantized, commitment = self.quantizer(self.encoder(hand))
         reconstruction = self.decoder(quantized)
         reconstruction_loss = ((hand - reconstruction).abs() * self.loss_weight).mean()
         return reconstruction_loss, commitment
+
+
+@torch.no_grad()
+def reindex_hand_states(
+    model: HandStateVQVAE, hand_bounds: Tensor, normalizer: FieldNormalizer, *, use_learned_weights: bool
+) -> Tensor:
+    """Decode all RVQ combinations and order the hand states by PC1 of the joint angles in radians."""
+    embeddings = torch.stack([layer.embed for layer in model.quantizer.layers]).cpu()
+    num_groups, codebook_size, _ = embeddings.shape
+    codes = torch.arange(codebook_size)
+    indices = torch.cartesian_prod(*([codes] * num_groups)).reshape(-1, num_groups)
+    combinations = embeddings[torch.arange(num_groups), indices]
+    if use_learned_weights:
+        weights = model.quantizer.layer_weights.cpu().softmax(0)
+        latents = (combinations * weights[:, None]).sum(dim=1)
+    else:
+        latents = combinations.mean(dim=1)
+
+    # Score snapshots with the same CPU decoder arithmetic used by export.
+    state = {name: tensor.cpu() for name, tensor in model.decoder.state_dict().items()}
+    poses = torch.func.functional_call(model.decoder, state, (latents,)).float()
+    if not torch.isfinite(poses).all():
+        raise ValueError("VQ decoder produced non-finite hand states")
+    poses.clamp_(min=hand_bounds[0], max=hand_bounds[1])
+
+    # The learned table stores float32 radians. The equal-weight table stores normalized poses.
+    angles = normalizer.unnormalize(poses if use_learned_weights else poses.double())
+    centered = angles.double().numpy()
+    centered = centered - centered.mean(axis=0)
+    axis = np.linalg.svd(centered, full_matrices=False)[2][0]
+    # Fix the arbitrary sign of PC1 so the same pose keeps its rank across exports.
+    if axis[np.abs(axis).argmax()] < 0:
+        axis = -axis
+    order = np.argsort(centered @ axis, kind="stable")
+    return (angles if use_learned_weights else poses)[order]
+
+
+class HandStateCodebook(nn.Module):
+    """Map hand states to continuous ranks in [-1, 1] and back to the nearest ordered prototype."""
+
+    def __init__(self, hand_dim: int, num_codes: int) -> None:
+        super().__init__()
+        self.register_buffer("hand_prototypes", torch.empty(num_codes, hand_dim, dtype=torch.float32))
+
+    @torch.no_grad()
+    def encode(self, hand: Tensor) -> Tensor:
+        """Choose the nearest full hand pose, then encode its ordered rank."""
+        num_codes, hand_dim = self.hand_prototypes.shape
+        distances = codebook_distances(hand.reshape(-1, hand_dim), self.hand_prototypes)
+        nearest, indices = distances.min(-1)
+        continuous = indices.float() / max(num_codes - 1, 1) * 2.0 - 1.0
+        # Keep invalid poses visible to the trainer's finite-loss check.
+        return continuous.masked_fill_(~nearest.isfinite(), torch.nan).reshape(*hand.shape[:-1], 1)
+
+    def decode(self, continuous: Tensor) -> Tensor:
+        """Round scalar ranks half-up and return their hand poses."""
+        # Gather only valid indices and propagate invalid ranks to the control output check.
+        invalid = ~torch.isfinite(continuous)
+        scaled = (continuous.float().clamp(-1.0, 1.0) + 1.0) * 0.5 * (len(self.hand_prototypes) - 1)
+        indices = torch.floor(scaled + 0.5).masked_fill_(invalid, 0).long()
+        return self.hand_prototypes[indices].masked_fill(invalid.unsqueeze(-1), torch.nan)

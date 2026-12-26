@@ -11,14 +11,12 @@ def resolve_rgb_architecture(rgb: dict[str, Any], source: str | None) -> None:
     """Record the backbone architecture for checkpoint loading without the original weights."""
     if source is None and rgb["tune_mode"] != "full":
         raise ValueError("Frozen and LoRA backbones require initialization.rgb")
-    if rgb["name"] == "dinov2":
-        architecture = rgb.get("architecture", source)
-        if architecture is None:
+    if rgb["name"] == "dinov2" and "architecture" not in rgb:
+        if source is None:
             raise ValueError("Set initialization.rgb or provide a DINOv2 architecture to train from scratch")
-        if isinstance(architecture, str):
-            from transformers import AutoConfig
+        from transformers import AutoConfig
 
-            rgb["architecture"] = AutoConfig.from_pretrained(expanduser(architecture)).to_diff_dict()
+        rgb["architecture"] = AutoConfig.from_pretrained(expanduser(source)).to_diff_dict()
 
 
 def build_rgb_encoder(

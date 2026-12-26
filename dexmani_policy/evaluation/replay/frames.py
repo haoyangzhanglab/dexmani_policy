@@ -83,18 +83,17 @@ def export_frames(
     keyframes: list[int] = []
     keyframe_fields = frozenset(modalities.intersection(CAMERA_MODALITIES) | {"camera_extrinsic"})
     video_fields = frozenset({"rgb", "camera_extrinsic"})
-    calibration: dict[str, dict[str, Any]] = {name: {"extrinsics": []} for name in views}
+    calibration: dict[str, dict[str, Any]] = {}
     frames = {"keyframe_indices": keyframes, "modalities": sorted(modalities), "dt": dt, "timestamp_unit": "s"}
     if views:
-        # Extrinsics follow video frames for MP4 exports and keyframes otherwise.
-        frames.update(
-            width=width,
-            height=height,
-            calibration=calibration,
-            camera_intrinsic="OpenCV K, integer pixel centers",
-            camera_extrinsic="world to OpenCV camera [R|t], m",
-        )
-    if modalities & {"point_cloud", "model_point_cloud"}:
+        frames.update(width=width, height=height)
+        if not rrd:
+            frames.update(
+                calibration=calibration,
+                camera_intrinsic="OpenCV K, integer pixel centers",
+                camera_extrinsic="world to OpenCV camera [R|t], m",
+            )
+    if not rrd and modalities & {"point_cloud", "model_point_cloud"}:
         frames["point_cloud"] = {"frame": "world", "xyz_unit": "m", "rgb_range": [0, 1]}
 
     model_clouds = scene.read_model_clouds if "model_point_cloud" in modalities else None
@@ -126,15 +125,14 @@ def export_frames(
         def save_camera(name: str, index: int, fields: frozenset[str], *, keyframe: bool) -> None:
             # Reuse the camera data for video and keyframe exports at the same simulation step.
             data = scene.read_camera(name, fields)
-            camera = calibration[name]
-            if index == 0:
-                if any(data[key].shape[:2] != (height, width) for key in fields & {"rgb", "depth"}):
-                    raise ValueError(f"{name} images do not match the requested calibration size")
-                camera["intrinsics"] = data["camera_intrinsic"].reshape(3, 3).tolist()
-            camera["extrinsics"].append(data["camera_extrinsic"].reshape(3, 4).tolist())
+            if index == 0 and any(data[key].shape[:2] != (height, width) for key in fields & {"rgb", "depth"}):
+                raise ValueError(f"{name} images do not match the requested calibration size")
             if rrd:
                 rerun_log.log_camera(name, data, fields, width, height, scene.depth_unit)
                 return
+            if index == 0:
+                calibration[name] = {"intrinsics": data["camera_intrinsic"].reshape(3, 3).tolist(), "extrinsics": []}
+            calibration[name]["extrinsics"].append(data["camera_extrinsic"].reshape(3, 4).tolist())
             if writers:
                 writers[name].write_frame(data["rgb"])
                 if keyframe:

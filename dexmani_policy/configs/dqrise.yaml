@@ -6,7 +6,7 @@ defaults:
 policy_name: dqrise
 
 initialization:
-  _target_: dexmani_policy.training.pretrain.hand_codec.codebook.initialize_dqrise
+  _target_: dexmani_policy.training.pretrain.hand_codec.vqvae.initialize_dqrise
   codebook: ???  # 指定 VQ-VAE 导出的 codebook.npz。
 
 policy:

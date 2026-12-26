@@ -15,8 +15,6 @@ def train_policy(cfg: dict[str, Any], *, checkpoint: dict[str, Any] | None = Non
     """Train a policy or a temporal VAE on aligned demonstration windows."""
     policy_cls: type[ActionModel] = get_class(cfg["policy"]["_target_"])
     ema_cfg = cfg["ema"]
-    if policy_cls.teacher_inputs is not None and ema_cfg is None:
-        raise ValueError(f"{policy_cls.__name__} requires an EMA teacher")
     action_key = cfg["action_key"]
     if action_key not in policy_cls.supported_action_keys:
         raise ValueError(f"{policy_cls.__name__} does not support {action_key=}")

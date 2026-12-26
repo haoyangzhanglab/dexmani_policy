@@ -82,17 +82,6 @@ def build_eval_protocol(runner: EpisodeRunner) -> dict[str, Any]:
     return protocol
 
 
-def evaluate_seed(
-    runner: EpisodeRunner, directory: Path, group: dict[str, Any], episode_seeds: Sequence[int]
-) -> dict[str, Any]:
-    """Append trials as they finish so an interrupted seed retains completed episodes."""
-    episodes = group["episodes"]
-    episodes.extend(runner.run(directory, group["eval_seed"], episode_seeds))
-    stats = episode_statistics(episodes)
-    stats["success_rate"] = stats["n_success"] / stats["n_episodes"]
-    return stats
-
-
 @torch_precision(enabled=True, benchmark=False, deterministic=True, allow_tf32=True)
 def evaluate_policy(
     run_dir: str | Path,
@@ -147,15 +136,18 @@ def evaluate_policy(
     path = directory / "result_details.json"
     results = record["seed_results"]
     for eval_seed, episode_seeds in groups.items():
-        group: dict[str, Any] = {"eval_seed": eval_seed, "episodes": []}
+        episodes: list[dict[str, Any]] = []
+        group: dict[str, Any] = {"eval_seed": eval_seed, "episodes": episodes}
         results.append(group)
         try:
-            stats = group["statistics"] = evaluate_seed(runner, directory, group, episode_seeds)
+            episodes.extend(runner.run(directory, eval_seed, episode_seeds))
+            stats = group["statistics"] = episode_statistics(episodes)
+            stats["success_rate"] = stats["n_success"] / len(episodes)
             if len(results) == len(groups):
                 record["statistics"] = summarize_seed_results(results)
         finally:
             # On interruption, keep completed episodes without publishing aggregate statistics.
-            if group["episodes"]:
+            if episodes:
                 write_json(path, record)
         print(
             f"Seed {eval_seed}: {stats['n_success']}/{stats['n_episodes']} successful ({stats['success_rate']:.2%})",

@@ -28,8 +28,6 @@ def load_episode(
     result = json.loads((directory / "result_details.json").read_text())
     seeds = {row["eval_seed"]: row["episodes"] for row in result["seed_results"]}
     episode = {row["episode_index"]: row for row in seeds[eval_seed]}[episode_index]
-    if "replay_artifact" not in episode:
-        raise ValueError("No replay data for this episode. Run evaluation with --save-replay.")
     actions, state = load_replay(directory / episode["replay_artifact"])
     return result["protocol"], episode, actions, state
 
