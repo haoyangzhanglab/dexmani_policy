@@ -49,12 +49,14 @@ class ActionTransformer(nn.Module):
 class CrossAttention(nn.Module):
     """Reuse observation keys and values across repeated noisy trajectories."""
 
-    def __init__(self, dim: int, num_heads: int, qkv_bias: bool, qk_norm: bool) -> None:
+    def __init__(
+        self, dim: int, num_heads: int, qkv_bias: bool, qk_norm: bool, *, context_dim: int | None = None
+    ) -> None:
         super().__init__()
         self.num_heads = num_heads
         head_dim = dim // num_heads
         self.q = nn.Linear(dim, dim, bias=qkv_bias)
-        self.kv = nn.Linear(dim, dim * 2, bias=qkv_bias)
+        self.kv = nn.Linear(dim if context_dim is None else context_dim, dim * 2, bias=qkv_bias)
         self.q_norm = nn.LayerNorm(head_dim) if qk_norm else nn.Identity()
         self.k_norm = nn.LayerNorm(head_dim) if qk_norm else nn.Identity()
         self.proj = nn.Linear(dim, dim)

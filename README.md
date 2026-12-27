@@ -21,6 +21,7 @@ DexMani Policy 是面向机械臂与灵巧手协同操作的模仿学习研究�
 | 策略 | 核心设计 | 参考 |
 | --- | --- | --- |
 | [Diffusion Policy](dexmani_policy/policies/dp.py) | 融合 RGB 图像与机器人状态，用时序 U-Net 对动作序列逐步去噪 | [论文](https://arxiv.org/abs/2303.04137) · [代码](https://github.com/real-stanford/diffusion_policy) |
+| [HivePolicy](dexmani_policy/policies/hive_policy.py) | 用 GR00T DiT 融合单帧 DINOv2 或 DINOv3 图像块特征与状态 token，通过流匹配生成动作序列 | [论文](https://arxiv.org/abs/2611.30813) · [代码](https://github.com/KolaKivy/HIVE-Bench) |
 | [DP3](dexmani_policy/policies/dp3.py) | 将每帧点云汇聚为全局特征，与机器人状态共同引导动作去噪 | [论文](https://arxiv.org/abs/2403.03954) · [代码](https://github.com/YanjieZe/3D-Diffusion-Policy) |
 | [CordViP](dexmani_policy/policies/cordvip.py) | 分别编码手部和物体点云，支持用关节预测和接触监督预训练编码器 | [论文](https://arxiv.org/abs/2502.08449) · [代码](https://github.com/xuanxuanzzzii/cordvip) |
 | [ManiFlow](dexmani_policy/policies/maniflow.py) | 用 DiT-X 读取逐点特征，联合训练流匹配和一致性目标 | [论文](https://arxiv.org/abs/2509.01819) · [代码](https://github.com/geyan21/ManiFlow_Policy) |

@@ -30,7 +30,7 @@ def apply_lora(backbone: nn.Module, kind: str) -> nn.Module:
 
 
 class ViTEncoder(RGBEncoder):
-    """Read out a class token or average patch tokens after removing prefix tokens."""
+    """Read out the class token, the patch grid or its spatial mean."""
 
     def __init__(
         self,
@@ -39,13 +39,13 @@ class ViTEncoder(RGBEncoder):
         architecture: dict[str, Any],
         image_size: Sequence[int],
         tune_mode: Literal["freeze", "full", "lora"],
-        readout: Literal["avg", "cls"],
+        readout: Literal["avg", "cls", "patch"],
         out_dim: int | None,
         weights: str | None = None,
         **preprocess: Any,
     ) -> None:
         super().__init__(**preprocess)
-        if readout not in ("avg", "cls"):
+        if readout not in ("avg", "cls", "patch"):
             raise ValueError(f"Unsupported ViT readout: {readout}")
 
         self.kind = kind
@@ -88,5 +88,7 @@ class ViTEncoder(RGBEncoder):
             tokens = self.backbone.forward_features(rgb)
         else:
             tokens = self.backbone(pixel_values=rgb, return_dict=True).last_hidden_state
-        pooled = tokens[:, 0] if self.readout == "cls" else tokens[:, -self.num_patches :].mean(dim=1)
-        return self.proj(pooled)
+        if self.readout == "cls":
+            return self.proj(tokens[:, 0])
+        patches = tokens[:, -self.num_patches :]
+        return self.proj(patches.mean(dim=1) if self.readout == "avg" else patches)

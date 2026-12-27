@@ -1,0 +1,71 @@
+defaults:
+  - common/train
+  - _self_
+  - platform: dexmani_sim
+
+policy_name: hive_policy
+horizon: 16
+n_obs_steps: 1
+n_action_steps: 8
+
+vision: dinov2  # dinov2 或 dinov3
+vision_architectures:
+  dinov2: null  # 从预训练权重目录读取。
+  dinov3: {model_name: vit_small_patch16_dinov3}
+
+initialization:
+  _target_: dexmani_policy.policies.hive_policy.initialize_hive_policy
+  rgb: data/pretrained/${vision}-small
+
+dataset:
+  sensor_modalities: ["${policy.encoder.state_key}", rgb]  # 纯视觉使用 [rgb]。
+
+normalization:
+  action: limits
+
+policy:
+  _target_: dexmani_policy.policies.hive_policy.HivePolicy
+  encoder:
+    state_key: joint_state  # DexJoCo 使用 proprio。
+    rgb:
+      name: ${vision}
+      architecture: ${vision_architectures.${vision}}
+      tune_mode: freeze  # freeze、full 或 lora
+      image_size: [224, 224]
+      image_mean: [0.485, 0.456, 0.406]
+      image_std: [0.229, 0.224, 0.225]
+      interpolation: bilinear
+      antialias: true
+      readout: patch
+      out_dim: null
+
+  backbone:
+    hidden_dim: 768
+    n_layers: 16
+    n_head: 12
+    mlp_ratio: 4.0
+    dropout: 0.2
+    num_future_tokens: 32
+
+  decoder:
+    action_repeat: 4
+    num_timestep_buckets: 1000
+    num_inference_steps: 10
+
+dataloader:
+  batch_size: 128
+
+optimizer:
+  lr: 1.0e-4
+  weight_decay: 1.0e-3
+  betas: [0.9, 0.95]
+  obs_lr: 1.0e-5
+  obs_weight_decay: 1.0e-6
+
+training:
+  total_steps: 50000
+  lr_warmup_steps: 5000
+  lr_min_ratio: 0.005
+  max_grad_norm: 1.0
+  use_bfloat16: false
+  compile_mode: reduce-overhead

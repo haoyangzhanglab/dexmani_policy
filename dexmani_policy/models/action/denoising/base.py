@@ -16,13 +16,14 @@ class ActionDenoiser(nn.Module):
         self.model = model
         self.noise_shape: tuple[int, int] = model.action_shape
         self.num_inference_steps = positive_int(num_inference_steps, "num_inference_steps")
-        self.action_repeat = action_repeat
+        self.action_repeat = positive_int(action_repeat, "action_repeat")
 
     def repeat_actions(self, cond: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
         """Draw independent noise per repeat while keeping one context per observation."""
-        # After repetition, divisibility alone cannot identify misaligned observations.
-        if cond.shape[0] != actions.shape[0]:
-            raise ValueError(f"Observation and action batch sizes differ: {cond.shape[0]} vs {actions.shape[0]}")
+        # A single target step would otherwise broadcast across the full horizon.
+        expected = (len(cond), *self.noise_shape)
+        if actions.shape != expected:
+            raise ValueError(f"Expected actions of shape {expected}, got {tuple(actions.shape)}")
         return actions if self.action_repeat == 1 else actions.repeat_interleave(self.action_repeat, dim=0)
 
     def initial_sample(
