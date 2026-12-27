@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from dexmani_policy.common.io import write_json
 from dexmani_policy.common.runtime import torch_precision
 from dexmani_policy.common.validation import positive_int
-from dexmani_policy.evaluation import DEFAULT_EPISODES_PER_SEED, DEFAULT_EVAL_SEEDS, validate_seeds
+from dexmani_policy.evaluation import DEFAULT_EPISODES_PER_SEED, DEFAULT_EVAL_SEEDS, INFERENCE_FIELDS, validate_seeds
 from dexmani_policy.evaluation.recording import output_path
 
 if TYPE_CHECKING:
@@ -34,16 +34,6 @@ def summarize_seed_results(seed_results: Sequence[dict[str, Any]]) -> dict[str, 
     }
 
 
-def experiment_config(cfg: dict[str, Any]) -> dict[str, Any]:
-    """Keep the training settings used by --by and cross-seed comparisons, independent of the run directory."""
-    saved = {k: v for k, v in cfg.items() if k not in {"output_dir", "zarr_path", "env_runner"}}
-    runtime = {"device", "log_interval_steps", "save_interval_steps"}
-    saved["training"] = {k: v for k, v in cfg["training"].items() if k not in runtime}
-    saved["dataset"] = {k: v for k, v in cfg["dataset"].items() if k != "stream_fields"}
-    saved["dataloader"] = {"batch_size": cfg["dataloader"]["batch_size"]}
-    return saved
-
-
 def build_runner(policy: PolicyRuntime, **options: Any) -> EpisodeRunner:
     """Combine the platform saved at training time with this evaluation's rollout options."""
     from hydra.utils import get_class
@@ -61,16 +51,15 @@ def build_eval_protocol(runner: EpisodeRunner) -> dict[str, Any]:
         "task_name": info.task_name,
         "control_dt_s": info.control_dt_s,
         "action_steps": info.n_action_steps,
-        "inference_steps": info.inference_steps,
         "compile_mode": info.compile_mode,
         "skip_intermediate_observations": runner.skip_intermediate_observations,
         "env_kwargs": runner.env_kwargs,
         **runner.protocol_options,
     }
-    if info.sampler is not None:
-        protocol.update(sampler=info.sampler, timestep_spacing=info.timestep_spacing)
-    if info.inference_init is not None:
-        protocol["inference_init"] = info.inference_init
+    for field in INFERENCE_FIELDS.values():
+        value = getattr(info, field)
+        if value is not None:
+            protocol[field] = value
     return protocol
 
 
@@ -111,7 +100,7 @@ def evaluate_policy(
     )
     groups = runner.episode_plan(eval_seeds, episodes_per_seed)
     record: dict[str, Any] = {
-        "config": experiment_config(policy.config),
+        "config": policy.config,
         "checkpoint": str(checkpoint.relative_to(run_dir) if checkpoint.is_relative_to(run_dir) else checkpoint),
         "global_step": policy.global_step,
         "weights": policy.info.weights,

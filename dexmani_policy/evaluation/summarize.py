@@ -10,12 +10,46 @@ from pathlib import Path
 from statistics import mean, stdev
 from typing import Any
 
+from dexmani_policy.evaluation import INFERENCE_FIELDS
+
 
 def variant_value(config: dict[str, Any], path: Sequence[str]) -> str:
+    # An encoder trained from scratch has no upstream stage. Keep all other lookups strict.
+    if path[0] == "pretraining" and "pretraining" not in config:
+        init = config["initialization"]
+        if "encoder" in init and init["encoder"] is None:
+            return "scratch"
     value: Any = config
     for part in path:
         value = value[int(part) if isinstance(value, list) else part]
     return str(value)
+
+
+def remove_run_settings(cfg: dict[str, Any]) -> None:
+    """Reduce the parsed record in place after --by has read the original values."""
+    # The rollout protocol records the actual environment.
+    for key in ("output_dir", "zarr_path", "env_runner"):
+        cfg.pop(key, None)
+    cfg["dataset"].pop("stream_fields", None)
+    cfg["dataloader"] = {"batch_size": cfg["dataloader"]["batch_size"]}
+
+    stages = [cfg["training"]]
+    if "pretraining" in cfg:
+        # Only ignore an artifact path when its training conditions are known.
+        stages.append(cfg["pretraining"]["training"])
+        for key in ("codebook", "action_vae", "encoder"):
+            cfg["initialization"].pop(key, None)
+    for training in stages:
+        for key in ("seed", "device", "log_interval_steps", "save_interval_steps"):
+            training.pop(key, None)
+
+    decoder = cfg["policy"].get("decoder", {})
+    # Compare actual sampling settings once. Keep n_action_steps because it also sets training windows.
+    for key, field in INFERENCE_FIELDS.items():
+        if field in cfg["protocol"]:
+            decoder.pop(key, None)
+    if decoder.get("time_sample_mode") != "shifted_uniform":
+        decoder.pop("time_shift_alpha", None)
 
 
 def summarize(root: Path, *, by: Sequence[str], evaluation: str) -> Iterator[tuple[str | float | int, ...]]:
@@ -31,12 +65,8 @@ def summarize(root: Path, *, by: Sequence[str], evaluation: str) -> Iterator[tup
         cfg = result["config"]
         cfg.update(protocol=result["protocol"], global_step=result["global_step"], weights=result["weights"])
         group = (cfg["task_name"], cfg["policy_name"], *(variant_value(cfg, parts) for parts in paths))
-        seed = cfg["training"].pop("seed")
-        # After --by, compare whether each component was pretrained, independent of its path.
-        init = cfg["initialization"]
-        for key in ("codebook", "action_vae", "encoder"):
-            if key in init:
-                init[key] = init[key] is not None
+        seed = cfg["training"]["seed"]
+        remove_run_settings(cfg)
         reference, runs = groups.setdefault(group, (cfg, {}))
         if seed in runs:
             raise ValueError(f"{group} repeats training seed {seed}. Select one --eval or split variants with --by.")
@@ -71,7 +101,7 @@ def main() -> None:
         "--by",
         nargs="+",
         default=[],
-        help="Group by training or evaluation keys, e.g. policy.encoder.encoder_type protocol.action_steps",
+        help="Group by experiment settings, e.g. pretraining.model.delta_weight protocol.action_steps",
     )
     parser.add_argument("--eval", default="*", help="Name of one evaluation directory per run")
     args = parser.parse_args()

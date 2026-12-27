@@ -14,10 +14,8 @@ def main(cfg: DictConfig) -> None:
 
     config = cast(dict[str, Any], OmegaConf.to_container(cfg, resolve=True, throw_on_missing=True))
     directory = Path(config["output_dir"]).expanduser().resolve()
-    for name in ("config.yaml", "metrics.jsonl", "encoder.pt", "codebook.npz"):
-        path = directory / name
-        if path.exists():
-            raise FileExistsError(f"Training output already exists: {path}")
+    if any((directory / name).exists() for name in ("config.yaml", "metrics.jsonl", "encoder.pt", "codebook.npz")):
+        raise FileExistsError(f"Training output already exists in {directory}")
     config["output_dir"] = str(directory)
     train = get_method(config["_target_"])
     set_seed(config["training"]["seed"])

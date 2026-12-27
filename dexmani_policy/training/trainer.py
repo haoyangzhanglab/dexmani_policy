@@ -72,6 +72,7 @@ def train_steps(
 
     if checkpoint is not None:
         restore_optim_and_ema(optimizer, ema, checkpoint)
+        set_rng_state(checkpoint["rng_state"], device)
     scheduler = build_lr_scheduler(optimizer, training, total, initial)
     autocast = torch.autocast(device.type, dtype=torch.bfloat16, enabled=training["use_bfloat16"])
     max_norm = nonnegative_float(training["max_grad_norm"], "training.max_grad_norm")
@@ -79,9 +80,6 @@ def train_steps(
         open_run(cfg, resume_step=initial) as (path, log, stop_signal),
         tqdm(initial=initial, total=total, desc="Steps", mininterval=5.0, miniters=1) as pbar,
     ):
-        if checkpoint is not None:
-            set_rng_state(checkpoint["rng_state"], device)
-
         for step, batch in enumerate(loader, start=initial + 1):
             batch = map_dict(batch, lambda x: x.to(device, non_blocking=True))
             with autocast:

@@ -30,12 +30,8 @@ class DexManiSimRunner(EpisodeRunner):
         if blend_actions:
             raise ValueError("--blend-actions requires DexJoCo")
         info = policy.info
-        control_mode, width = {"joint": ("joint", 19), "eef": ("ee", 21)}[info.action_mode]
-        if info.control_action_dim != width:
-            raise ValueError(f"DexManiSim {control_mode} expects {width} actions, got {info.control_action_dim}")
-
         self.env_kwargs.setdefault("render_mode", "rgb_array")
-        self.env_kwargs["control_mode"] = control_mode
+        self.env_kwargs["control_mode"] = {"joint": "joint", "eef": "ee"}[info.action_mode]
         if "rgb" in info.observation_fields:
             height, width = policy.observation_shapes["rgb"][:2]
             self.env_kwargs.setdefault("camera_height", height)

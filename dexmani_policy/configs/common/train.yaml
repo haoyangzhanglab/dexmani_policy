@@ -14,6 +14,13 @@ dataloader:
   num_workers: 8
   pin_memory: true
 
+ema:  # ManiFlow 和 SemGeoFlow 的一致性训练需要 EMA 教师。
+  update_after_step: 0
+  inv_gamma: 1.0
+  power: 0.75
+  min_value: 0.0
+  max_value: 0.9999
+
 training:
   cudnn_benchmark: true
   cudnn_deterministic: false

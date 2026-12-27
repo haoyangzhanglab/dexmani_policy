@@ -84,9 +84,6 @@ class DenoisingPolicy(BasePolicy):
         self, prefix: torch.Tensor | None, delay_steps: int, cap: float, batch_size: int
     ) -> torch.Tensor | None:
         """Check physical actions on the input device. Transfer only an active prefix."""
-        if type(delay_steps) is not int or delay_steps < 0:
-            raise ValueError("delay_steps must be a nonnegative integer")
-        nonnegative_float(cap, "rtc_guidance_cap")
         if not self.supports_rtc and (prefix is not None or delay_steps or cap):
             raise NotImplementedError("This policy does not support RTC")
         if prefix is None:
@@ -99,15 +96,16 @@ class DenoisingPolicy(BasePolicy):
         if prefix.ndim != 3 or prefix.shape[0] != batch_size or prefix.shape[-1] != action_dim:
             raise ValueError(f"Physical RTC prefix requires [{batch_size}, L, {action_dim}]")
         length = prefix.shape[1]
-        if not delay_steps <= length <= self.future_steps:
-            raise ValueError("Require delay_steps <= RTC prefix length <= future_steps")
+        if type(delay_steps) is not int or not 0 <= delay_steps <= length <= self.future_steps:
+            raise ValueError("Require integer 0 <= delay_steps <= RTC prefix length <= future_steps")
+        nonnegative_float(cap, "rtc_guidance_cap")
+        if length == 0 or cap == 0:
+            return None
         if prefix.is_complex() or prefix.dtype == torch.bool:
             raise ValueError("Physical RTC prefix requires real actions")
         prefix = prefix.float()
         if not torch.isfinite(prefix).all():
             raise ValueError("Nonfinite physical RTC prefix")
-        if length == 0 or cap == 0:
-            return None
         return prefix.to(scale.device, non_blocking=True)
 
     def predict_action(

@@ -73,9 +73,5 @@ class SemGeoFlowPolicy(DenoisingPolicy):
         )
         self.action_decoder = ConsistencyFlow(model, **decoder)
 
-    def teacher_inputs(self) -> dict[str, nn.Module]:
-        """Reuse student observations and query only the EMA velocity field."""
-        return {"ema_model": self.action_decoder.model}
-
     def check_point_count(self, available: int) -> None:
         self.obs_encoder.patch_encoder.check_point_count(available)

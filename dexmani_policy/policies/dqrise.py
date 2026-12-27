@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -72,6 +73,9 @@ def initialize_dqrise(cfg: dict[str, Any], dataset: DemoDataset) -> torch.nn.Mod
             raise ValueError("Codebook and policy use different DexJoCo randomization groups")
         dataset.check_sources(data["task_name"].item(), data["episodes"].tolist())
         cfg["codebook_export"] = data["codebook_export"].item()
+        cfg["pretraining"] = json.loads(data["pretraining"].item())
+        if "selection_ids" in data:
+            cfg["pretraining"]["selection_ids"] = sorted(data["selection_ids"].tolist())
         poses = torch.from_numpy(data["hand_prototypes"])
         hand = FieldNormalizer(
             torch.from_numpy(data["hand_normalizer_scale"]), torch.from_numpy(data["hand_normalizer_offset"])

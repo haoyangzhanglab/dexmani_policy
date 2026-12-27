@@ -2,8 +2,6 @@
 
 from typing import Any
 
-from torch import nn
-
 from dexmani_policy.models.action.backbones.ditx import ConsistencyDiTX
 from dexmani_policy.models.action.denoising.consistency import ConsistencyFlow
 from dexmani_policy.models.obs.point_tokens import PointTokenizer
@@ -36,7 +34,3 @@ class ManiFlowPolicy(DenoisingPolicy):
             **backbone,
         )
         self.action_decoder = ConsistencyFlow(model, **decoder)
-
-    def teacher_inputs(self) -> dict[str, nn.Module]:
-        """Reuse student observations and query only the EMA velocity field."""
-        return {"ema_model": self.action_decoder.model}

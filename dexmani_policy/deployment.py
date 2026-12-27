@@ -199,15 +199,11 @@ class PolicyRuntime:
         self.generator.manual_seed(self.generator.initial_seed() if seed is None else seed)
 
     def prepare_observations(self, observation: Mapping[str, NDArray[Any]]) -> dict[str, torch.Tensor]:
-        n_obs_steps = self.info.n_obs_steps
         batch = {}
         for name, shape in self.observation_shapes.items():
             width = shape[-1]
-            value = np.asarray(observation[name])
+            value = np.asarray(observation[name])[-self.info.n_obs_steps :]
             validate_frame_array(name, value, width=width)
-            if len(value) < n_obs_steps:
-                raise ValueError(f"Policy history {name} requires at least {n_obs_steps} frames")
-            value = value[-n_obs_steps:]
             if name in POINT_CLOUD_FIELDS:
                 value = value[..., :width]
             elif name == "rgb" and self.calibrated_rgb_hw is not None and value.shape[1:3] != self.calibrated_rgb_hw:
@@ -241,24 +237,17 @@ class PolicyRuntime:
             chooses how many steps to execute before replanning.
         """
         observations = self.prepare_observations(observation)
-        initial_noise = None if noise is None else torch.as_tensor(noise).unsqueeze(0)
-        prefix = None if rtc_prefix is None else torch.from_numpy(np.ascontiguousarray(rtc_prefix)).unsqueeze(0)
+        options: dict[str, Any] = {}
+        if self.info.noise_shape is not None:
+            options["generator"] = self.generator
+        if noise is not None:
+            options["noise"] = torch.as_tensor(noise).unsqueeze(0)
+        if rtc_prefix is not None:
+            options["rtc_prefix"] = torch.from_numpy(np.ascontiguousarray(rtc_prefix)).unsqueeze(0)
+        if delay_steps or rtc_guidance_cap:
+            options.update(delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap)
         with torch.inference_mode(), torch.autocast(device_type=self.generator.device.type, enabled=False):
-            if self.info.noise_shape is None:
-                if noise is not None:
-                    raise ValueError(f"{self.policy_name} directly regresses actions and accepts no sampling noise")
-                if rtc_prefix is not None or delay_steps or rtc_guidance_cap:
-                    raise NotImplementedError(f"{self.policy_name} does not support RTC")
-                prediction = self.model.predict_action(observations)
-            else:
-                prediction = self.model.predict_action(
-                    observations,
-                    generator=self.generator,
-                    noise=initial_noise,
-                    rtc_prefix=prefix,
-                    delay_steps=delay_steps,
-                    rtc_guidance_cap=rtc_guidance_cap,
-                )
+            prediction = self.model.predict_action(observations, **options)
         expected = (1, self.info.future_steps, self.info.control_action_dim)
         if prediction.shape != expected:
             raise ValueError(f"Physical policy prediction requires shape {expected}, got {tuple(prediction.shape)}")

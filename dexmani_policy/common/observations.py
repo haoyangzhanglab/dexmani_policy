@@ -29,11 +29,7 @@ class CordViPBatch(TypedDict):
     contact_map: NotRequired[torch.Tensor]
 
 
-FIXED_OBSERVATION_SHAPES: dict[str, tuple[int, ...]] = {
-    "joint_state": (19,),
-    "camera_intrinsic": (9,),
-    "camera_extrinsic": (12,),
-}
+FIXED_VECTOR_WIDTHS = {"joint_state": 19, "camera_intrinsic": 9, "camera_extrinsic": 12}
 POINT_CLOUD_FIELDS = frozenset({"point_cloud", "hand_pointcloud", "object_pointcloud"})
 CORDVIP_FIELDS = ("hand_pointcloud", "object_pointcloud", "joint_state")
 
@@ -99,15 +95,13 @@ def validate_frame_array(name: str, array: "NDArray[Any] | zarr.Array", *, width
         channels = width if width is not None else 3
         if len(shape) != 2 or not shape[0] or shape[1] < channels:
             raise ValueError(f"{name} requires frame shape (N>0, C>={channels}), got {shape}")
-    elif name in FIXED_OBSERVATION_SHAPES:
-        expected = FIXED_OBSERVATION_SHAPES[name]
-        if shape != expected:
-            raise ValueError(f"{name} requires frame shape {expected}, got {shape}")
     elif name == "rgb":
         if array.dtype != np.uint8 or len(shape) != 3 or shape[2] != 3:
             raise ValueError(f"Expected uint8 RGB frames (H, W, 3), got {array.dtype} {shape}")
-    elif len(shape) != 1 or not shape[0] or (width is not None and shape[0] != width):
-        raise ValueError(f"{name} requires one feature vector per frame, got {shape}")
+    else:
+        width = FIXED_VECTOR_WIDTHS.get(name, width)
+        if len(shape) != 1 or not shape[0] or (width is not None and shape[0] != width):
+            raise ValueError(f"{name} requires one feature vector per frame, got {shape}")
 
 
 def validate_frames(name: str, frames: NDArray[Any]) -> None:

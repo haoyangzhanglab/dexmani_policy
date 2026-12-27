@@ -76,12 +76,10 @@ def build_augmentations(
     )
     augmentations: list[Augmentation] = []
     for field, channels, transform, options in operations:
-        if not options:
+        if not options or not options["prob"]:
             continue
         kwargs = options.copy()
         prob = kwargs.pop("prob")
-        if not prob:
-            continue
         if not 0 <= prob <= 1:
             raise ValueError("Augmentation probability must be in [0,1]")
         if transform is jitter_point_colors and frame_shapes[field][-1] < 6:

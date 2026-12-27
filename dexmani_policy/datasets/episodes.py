@@ -30,12 +30,9 @@ class EpisodeStore:
         group = zarr.open_group(self.path, mode="r")
         self.attrs = group.attrs.asdict()
         self.meta = group["meta"]
-        ends = self.meta["episode_ends"][:]
-        if ends.ndim != 1 or not ends.size or ends.dtype.kind not in "iu":
-            raise ValueError("episode_ends must be a nonempty vector of integers")
-        self.episode_offsets = np.r_[0, ends.astype(np.int64, copy=False)]
+        self.episode_offsets = np.concatenate(([0], self.meta["episode_ends"][:]), dtype=np.int64)
         self.episode_lengths = np.diff(self.episode_offsets)
-        if np.any(self.episode_lengths <= 0):
+        if not self.episode_lengths.size or np.any(self.episode_lengths <= 0):
             raise ValueError("Episode boundaries must be positive and strictly increasing")
 
         self.read_sources()

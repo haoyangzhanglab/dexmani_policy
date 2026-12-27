@@ -5,6 +5,7 @@ from typing import Any
 from hydra.utils import get_class, get_method
 
 from dexmani_policy.models.action.base import ActionModel
+from dexmani_policy.models.action.denoising.consistency import ConsistencyFlow
 from dexmani_policy.policies.build import build_policy
 from dexmani_policy.training.data import bind_dataset, build_dataset
 from dexmani_policy.training.optim import EMA, build_optimizer
@@ -18,8 +19,6 @@ def train_policy(cfg: dict[str, Any], *, checkpoint: dict[str, Any] | None = Non
     action_key = cfg["action_key"]
     if action_key not in policy_cls.supported_action_keys:
         raise ValueError(f"{policy_cls.__name__} does not support {action_key=}")
-    if ema_cfg is None and policy_cls.teacher_inputs is not None:
-        raise ValueError(f"{policy_cls.__name__} requires an EMA teacher for training")
 
     dataset = build_dataset(cfg, mask_action_padding=policy_cls.mask_action_padding)
     bind_dataset(cfg, dataset, resume=checkpoint is not None)
@@ -40,8 +39,11 @@ def train_policy(cfg: dict[str, Any], *, checkpoint: dict[str, Any] | None = Non
         if mode:
             policy.compile_backbone(mode=mode)
         loss_inputs = {}
-        if ema is not None and ema.model.teacher_inputs is not None:
+        if isinstance(policy.action_decoder, ConsistencyFlow):
+            if ema is None:
+                raise ValueError(f"{policy_cls.__name__} requires an EMA teacher for training")
             if mode:
                 ema.model.compile_backbone(mode=mode)
-            loss_inputs = ema.model.teacher_inputs()
+            # The teacher reuses student observations and only predicts the velocity.
+            loss_inputs["ema_model"] = ema.model.action_decoder.model
         train_steps(cfg, dataset, policy, optimizer, checkpoint=checkpoint, ema=ema, **loss_inputs)

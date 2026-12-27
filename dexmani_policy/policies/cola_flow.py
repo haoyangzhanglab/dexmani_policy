@@ -17,6 +17,7 @@ from dexmani_policy.models.action.representations.temporal_vae import TemporalVA
 from dexmani_policy.models.obs.point_tokens import PointTokenizer
 from dexmani_policy.policies.base import DenoisingPolicy
 from dexmani_policy.training.initialization import initialize_policy
+from dexmani_policy.training.pretrain import pretraining_config
 
 if TYPE_CHECKING:
     from dexmani_policy.datasets.demo import DemoDataset
@@ -114,6 +115,9 @@ def initialize_latent_flow(cfg: dict[str, Any], dataset: DemoDataset) -> CoLAFlo
     check_vae_data(cfg, saved)
 
     state = checkpoint["model_state"]
+    cfg["pretraining"] = pretraining_config(
+        saved, model={key: saved["policy"][key] for key in ("kl_weight", "smooth_weight", "delta_weight")}
+    )
     cfg["policy"]["vae"] = saved["policy"]["vae"]
     cfg["normalization"]["action"] = saved["normalization"]["action"]
 

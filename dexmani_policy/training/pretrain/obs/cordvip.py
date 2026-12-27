@@ -17,6 +17,7 @@ from dexmani_policy.datasets.variants.cordvip import CordViPDataset
 from dexmani_policy.models.layers import build_mlp
 from dexmani_policy.models.obs.cordvip import ARM_DIM, HAND_DIM, CordViPEncoder
 from dexmani_policy.training.data import bind_dataset, min_episode_len
+from dexmani_policy.training.pretrain import pretraining_config
 from dexmani_policy.training.trainer import train_precision, train_steps
 
 
@@ -104,6 +105,7 @@ def export_encoder(model: CordViPPretraining, cfg: dict[str, Any]) -> None:
         Path(cfg["output_dir"]) / "encoder.pt",
         {
             "encoder_state": model.encoder.state_dict(),
+            "pretraining": pretraining_config(cfg, model=cfg["model"], history_steps=cfg["dataset"]["history_steps"]),
             "normalizer_state": model.normalizer.state_dict(),
             "normalization": cfg["normalization"],
             "data_processing": cfg["data_processing"],

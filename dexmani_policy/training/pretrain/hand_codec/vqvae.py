@@ -24,6 +24,7 @@ from dexmani_policy.models.action.representations.hand_codebook import (
 )
 from dexmani_policy.training.data import min_episode_len
 from dexmani_policy.training.optim import build_lr_scheduler, optimizer_step
+from dexmani_policy.training.pretrain import pretraining_config
 from dexmani_policy.training.run import init_run_dir
 
 LEARNED_RVQ_WEIGHTS = {"equal_weight_pc1_radians": False, "xhand_learned_rvq_pc1": True}
@@ -105,6 +106,7 @@ def export_codebook(output: Path, poses: Tensor, epoch: int, checkpoint: dict[st
         hand_normalizer_scale=torch.ones_like(scale) if learned else scale,
         hand_normalizer_offset=torch.zeros_like(offset) if learned else offset,
         codebook_export=export,
+        pretraining=json.dumps(checkpoint["pretraining"]),
         task_name=checkpoint["task_name"],
         epoch=epoch,
         **checkpoint["training_data"],
@@ -140,7 +142,7 @@ def train_vqvae(config: dict[str, Any]) -> None:
     checkpoint_dir = output_dir / "checkpoints"
     checkpoint = {
         "normalizer_state": hand_affine.state_dict(),
-        "model_config": model_config,
+        "pretraining": pretraining_config(config, model=model_config),
         "codebook_export": export,
         "hand_bounds": hand_bounds,
         "task_name": config["task_name"],

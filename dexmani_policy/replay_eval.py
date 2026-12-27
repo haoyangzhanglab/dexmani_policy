@@ -14,7 +14,9 @@ def main() -> None:
     parser.add_argument("--height", type=int, help="Render height (default: 480)")
     parser.add_argument("--cameras", nargs="+", help="Camera names (default: all task views)")
     parser.add_argument(
-        "--modalities", nargs="+", choices=EXPORT_MODALITIES, help=f"Default: {' '.join(CAMERA_MODALITIES)}"
+        "--modalities",
+        nargs="+",
+        help=f"Available: {' '.join(EXPORT_MODALITIES)}. Default: {' '.join(CAMERA_MODALITIES)}",
     )
     parser.add_argument("--frame-stride", type=int, help="Keyframe interval in control steps (default: 10)")
     output = parser.add_mutually_exclusive_group()

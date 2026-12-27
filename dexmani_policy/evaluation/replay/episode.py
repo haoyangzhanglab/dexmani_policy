@@ -81,17 +81,16 @@ def replay_episode(
     rrd: bool = False,
     output_dir: str | Path | None = None,
 ) -> Path:
-    directory = Path(eval_dir).expanduser().resolve()
-    protocol, episode, actions, state = load_episode(directory, eval_seed, episode_index)
-    simulator = protocol["simulator"]
-    task = protocol["task_name"]
-
     selected = set(modalities)
     if not selected or not selected.issubset(EXPORT_MODALITIES):
         raise ValueError(f"Select one or more export modalities from {EXPORT_MODALITIES}, got {modalities!r}")
     if min(width, height, frame_stride) <= 0 or (fps is not None and not (0 < fps < np.inf)):
         raise ValueError("Resolution, frame stride and FPS must be positive")
 
+    directory = Path(eval_dir).expanduser().resolve()
+    protocol, episode, actions, state = load_episode(directory, eval_seed, episode_index)
+    simulator = protocol["simulator"]
+    task = protocol["task_name"]
     metadata = {
         "replay_artifact": episode["replay_artifact"],
         "simulator": simulator,

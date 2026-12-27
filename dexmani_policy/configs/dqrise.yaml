@@ -62,13 +62,6 @@ optimizer:
   obs_lr: 1.0e-4  # 设为 0 冻结整个观测编码器。
   obs_weight_decay: 1.0e-6
 
-ema:
-  update_after_step: 0
-  inv_gamma: 1.0
-  power: 0.75
-  min_value: 0.0
-  max_value: 0.9999
-
 training:
   total_steps: 50000
   lr_warmup_steps: 5000

@@ -7,6 +7,14 @@ DEFAULT_EPISODES_PER_SEED = 50
 CAMERA_MODALITIES = ("rgb", "depth", "point_cloud")
 EXPORT_MODALITIES = (*CAMERA_MODALITIES, "model_point_cloud")
 
+# Decoder defaults whose effective values come from PolicyInfo at rollout time.
+INFERENCE_FIELDS = {
+    "num_inference_steps": "inference_steps",
+    "sampler": "sampler",
+    "timestep_spacing": "timestep_spacing",
+    "inference_init": "inference_init",
+}
+
 
 def validate_seeds(seeds: Sequence[int], name: str) -> None:
     if not seeds or len(set(seeds)) != len(seeds):

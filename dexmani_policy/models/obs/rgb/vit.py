@@ -5,7 +5,7 @@ from os.path import expanduser
 from typing import Any, Literal
 
 import torch
-from safetensors import safe_open
+from safetensors.torch import load_model
 from torch import nn
 from transformers import AutoConfig, AutoModel
 from transformers.utils import SAFE_WEIGHTS_NAME, cached_file
@@ -41,6 +41,7 @@ class ViTEncoder(RGBEncoder):
         tune_mode: Literal["freeze", "full", "lora"],
         readout: Literal["avg", "cls"],
         out_dim: int | None,
+        weights: str | None = None,
         **preprocess: Any,
     ) -> None:
         super().__init__(**preprocess)
@@ -71,22 +72,15 @@ class ViTEncoder(RGBEncoder):
         self.out_dim = hidden_dim if out_dim is None else out_dim
         self.proj = nn.Identity() if self.out_dim == hidden_dim else nn.Linear(hidden_dim, self.out_dim)
 
+        # Load the original backbone before PEFT wraps any of its layers.
+        if weights is not None:
+            path = cached_file(expanduser(weights), SAFE_WEIGHTS_NAME)
+            load_model(self.backbone, path, strict=True)
         if tune_mode == "lora":
             self.tune_mode = tune_mode
             self.backbone = apply_lora(self.backbone, kind).train()
         else:
             self.set_tune_mode(tune_mode)
-
-    def load_pretrained(self, source: str) -> None:
-        backbone = self.backbone.get_base_model() if self.tune_mode == "lora" else self.backbone
-        path = cached_file(expanduser(source), SAFE_WEIGHTS_NAME)
-        with safe_open(path, framework="pt") as weights:
-            # PEFT wraps adapted layers in base_layer. Preserve the new LoRA parameters.
-            state = {
-                key: value if ".lora_" in key else weights.get_tensor(key.replace(".base_layer.", "."))
-                for key, value in backbone.state_dict().items()
-            }
-            backbone.load_state_dict(state)
 
     def forward(self, rgb: torch.Tensor) -> torch.Tensor:
         rgb = self.preprocess(rgb)

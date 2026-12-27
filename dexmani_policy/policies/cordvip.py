@@ -45,6 +45,7 @@ def initialize_cordvip(cfg: dict[str, Any], dataset: DemoDataset) -> nn.Module:
         return initialize_policy(cfg, dataset)
     prior = load_checkpoint(source)
     dataset.check_sources(prior["task_name"], prior["episodes"])
+    cfg["pretraining"] = prior["pretraining"]
     if prior["annotations"] != cfg["training_windows"].get("annotations", {}):
         raise ValueError("CordViP object annotations changed. Use the same Zarr for both stages.")
     processing = cfg["data_processing"]

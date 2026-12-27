@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -70,7 +71,15 @@ def initialize_dp(cfg: dict[str, Any], dataset: DemoDataset) -> nn.Module:
     # Hydra has resolved the chosen backbone. Unused options must not affect experiment comparisons.
     del cfg["vision_options"]
     source = cfg["initialization"]["rgb"]
-    resolve_rgb_architecture(cfg["policy"]["encoder"]["rgb"], source)
+    rgb = cfg["policy"]["encoder"]["rgb"]
+    resolve_rgb_architecture(rgb, source)
+    if source is not None and rgb["name"] != "resnet":
+        # Only a fresh DINO run reads external weights. Keep them out of the saved architecture.
+        policy = deepcopy(cfg["policy"])
+        policy["encoder"]["rgb"]["weights"] = source
+        return initialize_policy(dict(cfg, policy=policy), dataset)
+
+    # Building the pretrained torchvision model consumes RNG. Keep it after U-Net initialization.
     model = initialize_policy(cfg, dataset)
     if source is not None:
         model.obs_encoder.rgb_encoder.load_pretrained(source)

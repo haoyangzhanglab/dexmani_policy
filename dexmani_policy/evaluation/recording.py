@@ -43,10 +43,8 @@ def open_video(path: Path, fps: float, width: int, height: int) -> Iterator[Any]
         yield writer
 
 
-def save_episode_video(frames: NDArray[np.uint8] | None, fps: float, path: Path) -> None:
-    if frames is None or len(frames) == 0:
-        raise ValueError(f"No video frames for {path}")
-    _, height, width, _ = frames.shape
+def save_episode_video(frames: NDArray[np.uint8], fps: float, path: Path) -> None:
+    height, width, _ = frames[0].shape
     with open_video(path, fps, width, height) as writer:
         for frame in frames:
             writer.write_frame(frame)
