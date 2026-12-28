@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import torch
+from torch import Tensor, nn
 
 from dexmani_policy.policies.build import build_policy
 
@@ -14,8 +15,8 @@ if TYPE_CHECKING:
 
 
 def initialize_policy(
-    cfg: dict[str, Any], dataset: DemoDataset, *, inherited: Mapping[str, Mapping[str, torch.Tensor]] | None = None
-) -> torch.nn.Module:
+    cfg: dict[str, Any], dataset: DemoDataset, *, inherited: Mapping[str, Mapping[str, Tensor]] | None = None
+) -> nn.Module:
     """Fit new fields on the training split, preserving the coordinates of any prior."""
     model = build_policy(cfg)
     dataset.fit_normalizer(model.normalizer, inherited=inherited, center_rotvec=model.center_rotvec)

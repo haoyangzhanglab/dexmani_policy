@@ -25,7 +25,9 @@ class ManiFlowPolicy(DenoisingPolicy):
         center_rotvec: bool = False,
     ) -> None:
         super().__init__(horizon, n_obs_steps, center_rotvec=center_rotvec)
+
         self.obs_encoder = PointTokenizer(n_obs_steps=n_obs_steps, **encoder)
+
         model = ConsistencyDiTX(
             horizon=horizon,
             action_dim=action_dim,

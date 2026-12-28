@@ -4,9 +4,10 @@ defaults:
   - platform: dexmani_sim
 
 policy_name: dp3
-horizon: 16  # U-Net 要求 horizon 能被 2 ** (len(down_dims) - 1) 整除。
+
+horizon: 16  # 须能被 U-Net 的下采样倍数 2 ** (len(down_dims) - 1) 整除。
 n_obs_steps: 2
-n_action_steps: 8  # 默认执行步数，训练窗口末尾最多填充 n_action_steps - 1 帧。
+n_action_steps: 8  # 训练窗口末尾最多补 n_action_steps - 1 帧。
 
 dataset:
   sensor_modalities: ["${policy.encoder.state_key}", point_cloud]
@@ -19,7 +20,7 @@ policy:
   _target_: dexmani_policy.policies.dp3.DP3Policy
 
   encoder:
-    state_key: joint_state  # DexJoCo 使用 proprio，并关闭关节噪声。
+    state_key: joint_state  # DexJoCo 使用 proprio。
     state_out_dim: 64
     state_dropout_prob: 0.0
 
@@ -37,11 +38,12 @@ policy:
     cond_predict_scale: true
 
   decoder:
-    action_repeat: 1  # 每条动作轨迹独立加噪的次数，复用观测特征。
+    action_repeat: 1  # 各副本独立加噪，共享观测特征。
     clip_sample: true
     num_training_steps: 100
     num_inference_steps: 10
     prediction_type: sample
+
     sampler: ddim  # ddim 或 ddpm，仅影响推理。
     timestep_spacing: leading  # trailing 从最后一个训练噪声级开始。
 
@@ -52,6 +54,7 @@ optimizer:
   lr: 1.0e-4
   weight_decay: 1.0e-6
   betas: [0.95, 0.999]
+
   obs_lr: 1.0e-4  # 设为 0 冻结整个观测编码器。
   obs_weight_decay: 1.0e-6
 
@@ -60,5 +63,6 @@ training:
   lr_warmup_steps: 500
   lr_min_ratio: 0.0
   max_grad_norm: 1.0
+
   use_bfloat16: false
   compile_mode: null

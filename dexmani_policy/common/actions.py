@@ -2,6 +2,8 @@
 
 import numpy as np
 
+DEXJOCO_ACTION_DIM = 22  # Per arm: XYZ, a wrist rotation vector and 16 Allegro joint angles.
+
 
 def validate_action_steps(action_steps: int, future_steps: int) -> int:
     """An execution prefix starts at the current action and must fit in the prediction."""
@@ -21,13 +23,14 @@ def action_window(horizon: int, n_obs_steps: int) -> tuple[int, int]:
 def arm_hand_dims(action_dim: int) -> tuple[int, int]:
     if action_dim == 19:
         return 7, 12  # xArm joints and XHand joints
-    if action_dim == 22:
-        return 6, 16  # DexJoCo XYZ + rotvec and Allegro joints
+    if action_dim == DEXJOCO_ACTION_DIM:
+        return 6, 16
     raise ValueError(f"Unsupported single-arm action layout with {action_dim} dimensions")
 
 
 def validate_single_arm_dexjoco(action_dim: int, *, state_key: str, state_dim: int) -> None:
-    if action_dim != 22 or state_key != "proprio" or state_dim != 23:
+    # The measured wrist uses a quaternion, adding one channel relative to the action.
+    if action_dim != DEXJOCO_ACTION_DIM or state_key != "proprio" or state_dim != 23:
         raise ValueError("Expected single-arm DexJoCo action_rotvec (22) and proprio (23)")
 
 

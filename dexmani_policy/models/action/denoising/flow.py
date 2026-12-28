@@ -7,9 +7,8 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from dexmani_policy.common.validation import positive_float
-
-from .base import ActionDenoiser
-from .rtc import RTCGuidance
+from dexmani_policy.models.action.denoising.base import ActionDenoiser
+from dexmani_policy.models.action.denoising.rtc import RTCGuidance
 
 
 def sample_timesteps(
@@ -24,7 +23,7 @@ def sample_timesteps(
     if mode == "uniform":
         return t
     if mode == "beta":
-        # Noise at t=0: reversing OpenPI's time gives 0.999 * Beta(1, 1.5).
+        # Reversing OpenPI's time puts noise at t=0 and gives 0.999 * Beta(1, 1.5).
         return 0.999 * (1.0 - (1.0 - t).pow(2.0 / 3.0))
     if mode == "shifted_uniform" and time_shift_alpha is not None:
         return t if time_shift_alpha == 1.0 else t / (t + time_shift_alpha * (1.0 - t))
@@ -57,29 +56,33 @@ class FlowDecoder(ActionDenoiser):
         generator: torch.Generator | None = None,
         rtc: RTCGuidance | None = None,
     ) -> Tensor:
+        """Integrate from x_0 at initialization to the clean action x_1."""
         steps = self.num_inference_steps
         dt = 1.0 / steps
         timesteps = torch.arange(steps, device=cond.device, dtype=torch.float32) / steps
-        predict_v = self.prepare_sampling(cond, timesteps)
 
+        predict_v = self.prepare_sampling(cond, timesteps)
         x_t = self.initial_sample(cond, noise, generator)
 
         if rtc is None:
-            for index in range(steps):
-                x_t = torch.add(x_t, predict_v(x_t, index), alpha=dt)
+            for step in range(steps):
+                x_t = torch.add(x_t, predict_v(x_t, step), alpha=dt)
             return x_t
 
-        # Capping the RTC coefficient also handles the singularity at t=0.
-        guidance = (timesteps.square() + (1 - timesteps).square()) / (timesteps * (1 - timesteps))
-        guidance.clamp_(max=rtc.cap)
+        # The cap gives a finite weight at t=0, where the signal coefficient vanishes.
+        rtc_weight = (timesteps.square() + (1 - timesteps).square()) / (timesteps * (1 - timesteps))
+        rtc_weight.clamp_(max=rtc.cap)
 
-        for index, t in enumerate(timesteps):
+        for step, t in enumerate(timesteps):
             with torch.enable_grad():
                 x_t.requires_grad_()
-                v_pred = predict_v(x_t, index)
-                # Extrapolate to t=1 so the residual compares the prefix with a clean action estimate.
-                correction = rtc.correction(x_t + (1 - t) * v_pred, x_t)
-            x_t = torch.add(x_t, v_pred + guidance[index] * correction, alpha=dt)
+                v_pred = predict_v(x_t, step)
+
+                # The prefix contains clean actions, so extrapolate to t=1 before comparing.
+                x1_pred = x_t + (1 - t) * v_pred
+                correction = rtc.correction(x1_pred, x_t)
+
+            x_t = torch.add(x_t, v_pred + rtc_weight[step] * correction, alpha=dt)
         return x_t
 
 

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 import torch
 from numpy.typing import NDArray
+from torch import Tensor
 
 from dexmani_policy.common.actions import validate_action_steps
 from dexmani_policy.common.io import load_checkpoint
@@ -35,9 +36,11 @@ class PolicyInfo:
     checkpoint_path: str
     weights: str
     inference_steps: int
+
     task_name: str
     observation_fields: tuple[str, ...]
     n_obs_steps: int
+
     n_action_steps: int
     future_steps: int
     control_action_dim: int
@@ -45,6 +48,7 @@ class PolicyInfo:
     supports_rtc: bool
     control_dt_s: float
     data_processing: dict[str, Any]
+
     sampler: str | None
     timestep_spacing: str | None
     inference_init: str | None
@@ -52,7 +56,7 @@ class PolicyInfo:
     compile_mode: str | None
 
 
-def select_weights(checkpoint: dict[str, Any], weights: str | None) -> tuple[str, Mapping[str, torch.Tensor]]:
+def select_weights(checkpoint: dict[str, Any], weights: str | None) -> tuple[str, Mapping[str, Tensor]]:
     """Default to the EMA teacher when the training recipe includes one."""
     if weights is None:
         weights = "ema" if checkpoint["effective_config"]["ema"] is not None else "raw"
@@ -64,16 +68,19 @@ def select_weights(checkpoint: dict[str, Any], weights: str | None) -> tuple[str
 
 
 def inference_config(cfg: dict[str, Any], **options: str | int | None) -> dict[str, Any]:
-    """Apply sampler overrides without changing the checkpoint recipe in PolicyRuntime.config."""
+    """Apply sampler overrides while preserving the checkpoint recipe for the runtime."""
     overrides = {key: value for key, value in options.items() if value is not None}
     if not overrides:
         return cfg
-    policy = cfg["policy"]
-    decoder = policy.get("decoder", {})
+
+    policy_cfg = cfg["policy"]
+    decoder = policy_cfg.get("decoder", {})
     for key in overrides:
         if key not in decoder:
             raise ValueError(f"{cfg['policy_name']} does not support overriding {key}")
-    return dict(cfg, policy=dict(policy, decoder=decoder | overrides))
+
+    policy_cfg = dict(policy_cfg, decoder=decoder | overrides)
+    return dict(cfg, policy=policy_cfg)
 
 
 def build_policy_info(
@@ -85,12 +92,14 @@ def build_policy_info(
     action_steps: int | None,
     compile_mode: str | None,
 ) -> PolicyInfo:
-    """Describe the effective sampler, sensor history and physical action layout for this deployment."""
     decoder = cfg["policy"].get("decoder", {})
-    steps = cfg["n_action_steps"] if action_steps is None else action_steps
+    execution_steps = cfg["n_action_steps"] if action_steps is None else action_steps
+    action_modes = {"action": "joint", "action_ee": "eef", "action_rotvec": "eef_rotvec"}
+
     return PolicyInfo(
         checkpoint_path=str(path),
         weights=weights,
+        # Direct predictors generate the full sequence in one pass.
         inference_steps=decoder["num_inference_steps"] if model.noise_shape is not None else 1,
         sampler=decoder.get("sampler"),
         timestep_spacing=decoder.get("timestep_spacing"),
@@ -100,10 +109,11 @@ def build_policy_info(
         task_name=cfg["task_name"],
         observation_fields=tuple(cfg["dataset"]["sensor_modalities"]),
         n_obs_steps=cfg["n_obs_steps"],
-        n_action_steps=validate_action_steps(steps, model.future_steps),
+        # Replanning can leave a tail of predicted actions unexecuted.
+        n_action_steps=validate_action_steps(execution_steps, model.future_steps),
         future_steps=model.future_steps,
         control_action_dim=cfg["shape_meta"]["action"][-1],
-        action_mode={"action": "joint", "action_ee": "eef", "action_rotvec": "eef_rotvec"}[cfg["action_key"]],
+        action_mode=action_modes[cfg["action_key"]],
         supports_rtc=model.supports_rtc,
         control_dt_s=cfg["control_dt_s"],
         data_processing=cfg["data_processing"],
@@ -124,22 +134,10 @@ def load_policy(
     seed: int = 0,
     compile_mode: str | None = None,
 ) -> PolicyRuntime:
-    """Restore a policy with per-run sampling overrides.
+    """Restore a run directory or checkpoint file, preferring EMA weights when configured.
 
-    Args:
-        path: Run directory or checkpoint file.
-        weights: Use "ema" or "raw". Defaults to EMA when configured for training.
-        inference_steps: Number of diffusion or flow updates per prediction.
-        sampler: Diffusion sampler, either "ddim" or "ddpm".
-        timestep_spacing: Placement of diffusion steps on the training grid.
-        inference_init: Initial sample distribution for flow models that expose this option.
-        action_steps: Commands to execute before replanning. Prediction length stays fixed.
-        device: Target device for model weights and the sampling generator.
-        seed: Initial seed of the episode's sampling generator.
-        compile_mode: Optional torch.compile mode for the action backbone.
-
-    Returns:
-        A runtime with effective settings in `info` and the original training recipe in `config`.
+    The runtime exposes effective sampling settings in `info` and the training recipe
+    in `config`. Overriding `action_steps` changes only when to replan.
     """
     path = Path(path).expanduser()
     if path.is_dir():
@@ -147,24 +145,27 @@ def load_policy(
     path = path.resolve()
 
     checkpoint = load_checkpoint(path)
-    cfg = checkpoint["effective_config"]
-    step = checkpoint["global_step"]
-    weights, state = select_weights(checkpoint, weights)
-    del checkpoint
+    train_cfg = checkpoint["effective_config"]
+    global_step = checkpoint["global_step"]
+    weights, state_dict = select_weights(checkpoint, weights)
+    del checkpoint  # Release the optimizer state and unused weights before building the model.
 
     inference_cfg = inference_config(
-        cfg,
+        train_cfg,
         num_inference_steps=inference_steps,
         sampler=sampler,
         timestep_spacing=timestep_spacing,
         inference_init=inference_init,
     )
 
+    # Model initialization must leave the caller's CPU random stream unchanged.
     with torch.random.fork_rng(devices=[]):
-        model = cast("BasePolicy", build_policy(inference_cfg, state_dict=state))
+        model = cast("BasePolicy", build_policy(inference_cfg, state_dict=state_dict))
+
     model.to(device=device, dtype=torch.float32).eval()
     model.prepare_for_inference()
-    # RTC only differentiates the noisy action, never the deployed weights.
+
+    # RTC needs gradients only with respect to the noisy action.
     model.requires_grad_(False)
     if compile_mode is not None:
         model.compile_backbone(mode=compile_mode)
@@ -172,7 +173,7 @@ def load_policy(
     info = build_policy_info(
         inference_cfg, model, path, weights=weights, action_steps=action_steps, compile_mode=compile_mode
     )
-    return PolicyRuntime(model, info, config=cfg, global_step=step, seed=seed)
+    return PolicyRuntime(model, info, config=train_cfg, global_step=global_step, seed=seed)
 
 
 class PolicyRuntime:
@@ -191,30 +192,38 @@ class PolicyRuntime:
 
         self.observation_shapes = {key: tuple(config["shape_meta"][key]) for key in info.observation_fields}
         self.rgb_config = config["policy"]["encoder"]["rgb"] if "rgb" in self.observation_shapes else None
+        # The stored intrinsics refer to the original sensor resolution.
         self.calibrated_rgb_hw = (
             self.observation_shapes["rgb"][:2] if "camera_intrinsic" in self.observation_shapes else None
         )
-        self.generator = torch.Generator(device=next(model.parameters()).device).manual_seed(seed)
+
+        device = next(model.parameters()).device
+        self.generator = torch.Generator(device=device).manual_seed(seed)
 
     def check_point_count(self, available: int) -> None:
         self.model.check_point_count(available)
 
     def reset_episode(self, *, seed: int | None = None) -> None:
-        self.generator.manual_seed(self.generator.initial_seed() if seed is None else seed)
+        if seed is None:
+            seed = self.generator.initial_seed()
+        self.generator.manual_seed(seed)
 
-    def prepare_observations(self, observation: Mapping[str, NDArray[Any]]) -> dict[str, torch.Tensor]:
+    def prepare_observations(self, observation: Mapping[str, NDArray[Any]]) -> dict[str, Tensor]:
+        """Select the latest history and apply the same sensor layout as the training batches."""
         batch = {}
         for name, shape in self.observation_shapes.items():
             width = shape[-1]
-            value = np.asarray(observation[name])[-self.info.n_obs_steps :]
-            validate_frame_array(name, value, width=width)
+            frames = np.asarray(observation[name])[-self.info.n_obs_steps :]
+            validate_frame_array(name, frames, width=width)
+
             if name in POINT_CLOUD_FIELDS:
-                value = value[..., :width]
-            elif name == "rgb" and self.calibrated_rgb_hw is not None and value.shape[1:3] != self.calibrated_rgb_hw:
+                frames = frames[..., :width]
+            elif name == "rgb" and self.calibrated_rgb_hw is not None and frames.shape[1:3] != self.calibrated_rgb_hw:
                 raise ValueError(f"Calibrated RGB requires resolution {self.calibrated_rgb_hw}")
-            value = np.ascontiguousarray(value, dtype=frame_dtype(name))
-            validate_frames(name, value)
-            batch[name] = value[None]
+
+            frames = np.ascontiguousarray(frames, dtype=frame_dtype(name))
+            validate_frames(name, frames)
+            batch[name] = frames[None]
 
         tensors = observation_tensors(batch, self.rgb_config)
         return {name: tensor.to(self.generator.device, non_blocking=True) for name, tensor in tensors.items()}
@@ -223,41 +232,39 @@ class PolicyRuntime:
         self,
         observation: Mapping[str, NDArray[Any]],
         *,
-        noise: NDArray[np.float32] | torch.Tensor | None = None,
+        noise: NDArray[np.float32] | Tensor | None = None,
         rtc_prefix: NDArray[np.float32] | None = None,
         delay_steps: int = 0,
         rtc_guidance_cap: float = 0.0,
     ) -> NDArray[np.float32]:
-        """Predict a full physical action chunk starting at the last observed frame.
+        """Return float32 physical actions [future_steps, control_action_dim] from the last observation.
 
-        Args:
-            observation: Unbatched sensor histories, oldest frame first.
-            noise: Optional initial sample of shape `info.noise_shape` for paired trials.
-            rtc_prefix: Remaining physical commands from the previous plan, shaped [L, A].
-            delay_steps: Number of prefix steps already committed to the controller.
-            rtc_guidance_cap: Maximum RTC correction gain. Zero disables guidance.
-
-        Returns:
-            Float32 actions of shape [future_steps, control_action_dim]. The caller
-            chooses how many steps to execute before replanning.
+        Supply unbatched histories oldest first and optional noise of shape `info.noise_shape`.
+        For RTC, pass the previous plan's remaining commands [L, A] in physical units.
+        The first `delay_steps` are committed. A zero guidance cap disables correction.
         """
         observations = self.prepare_observations(observation)
-        options: dict[str, Any] = {}
+
+        sampling: dict[str, Any] = {}
         if self.info.noise_shape is not None:
-            options["generator"] = self.generator
+            sampling["generator"] = self.generator
         if noise is not None:
-            options["noise"] = torch.as_tensor(noise).unsqueeze(0)
+            sampling["noise"] = torch.as_tensor(noise).unsqueeze(0)
+
         if rtc_prefix is not None:
-            options["rtc_prefix"] = torch.from_numpy(np.ascontiguousarray(rtc_prefix)).unsqueeze(0)
+            sampling["rtc_prefix"] = torch.from_numpy(np.ascontiguousarray(rtc_prefix)).unsqueeze(0)
         if delay_steps or rtc_guidance_cap:
-            options.update(delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap)
+            sampling.update(delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap)
 
         with torch.inference_mode(), torch.autocast(device_type=self.generator.device.type, enabled=False):
-            prediction = self.model.predict_action(observations, **options)
+            prediction = self.model.predict_action(observations, **sampling)
 
-        expected = (1, self.info.future_steps, self.info.control_action_dim)
-        if prediction.shape != expected:
-            raise ValueError(f"Physical policy prediction requires shape {expected}, got {tuple(prediction.shape)}")
+        expected_shape = (1, self.info.future_steps, self.info.control_action_dim)
+        if prediction.shape != expected_shape:
+            raise ValueError(
+                f"Physical policy prediction requires shape {expected_shape}, got {tuple(prediction.shape)}"
+            )
+
         actions = prediction[0].to(device="cpu", dtype=torch.float32).contiguous().numpy()
         if not np.isfinite(actions).all():
             raise ValueError("Nonfinite physical policy prediction")

@@ -3,9 +3,9 @@
 import argparse
 import math
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from functools import cache
 from multiprocessing import get_context
 from pathlib import Path
@@ -14,6 +14,7 @@ import numpy as np
 import torch
 import zarr
 from numpy.typing import NDArray
+from torch import Tensor
 from tqdm import trange
 
 from dexmani_policy.common.observations import CORDVIP_FIELDS
@@ -32,7 +33,7 @@ def estimate_open3d_normals(points: NDArray[np.float32]) -> NDArray[np.float64]:
     return np.asarray(cloud.normals)
 
 
-def estimate_batch_normals(points: torch.Tensor) -> torch.Tensor:
+def estimate_batch_normals(points: Tensor) -> Tensor:
     """Estimate normals by local PCA. The contact score ignores their signs."""
     from pytorch3d.ops import estimate_pointcloud_normals
 
@@ -44,18 +45,19 @@ def estimate_batch_normals(points: torch.Tensor) -> torch.Tensor:
     )
 
 
-def compute_contact_scores(points: torch.Tensor, normals: torch.Tensor, hand: torch.Tensor) -> torch.Tensor:
+def compute_contact_scores(points: Tensor, normals: Tensor, hand: Tensor) -> Tensor:
     """Score each object point by its minimum normal-weighted distance to the hand.
 
-    Inputs are FP64 XYZ coordinates and normals in [frames, points, 3] order.
-    The hand and object can have different point counts.
+    FP64 inputs form pairs of shape [frames, object points, hand points, 3].
     """
     delta = hand[:, None, :, :] - points[:, :, None, :]
     projection = (delta * normals[:, :, None, :]).sum(dim=-1)
     distance = torch.linalg.vector_norm(delta, dim=-1)
-    cosine = projection.abs() / (distance + 1e-8)
-    minimum = (distance * (1 - cosine).exp()).amin(dim=-1)
-    return (2 * torch.sigmoid(-10 * minimum)).float()
+
+    # Penalize tangential offsets equally for either orientation of the surface normal.
+    alignment = projection.abs() / (distance + 1e-8)
+    min_distance = (distance * (1 - alignment).exp()).amin(dim=-1)
+    return (2 * torch.sigmoid(-10 * min_distance)).float()
 
 
 @cache
@@ -69,27 +71,60 @@ def compile_cpu_scores() -> Callable[
     def cpu_scores(
         points: NDArray[np.float64], normals: NDArray[np.float64], hand: NDArray[np.float64]
     ) -> NDArray[np.float32]:
-        """Keep only the minimum normal-weighted distance for each object point."""
-        frames, count, _ = points.shape
-        scores = np.empty((frames, count), dtype=np.float32)
-        for row in prange(frames * count):  # type: ignore[attr-defined]
-            frame, index = row // count, row % count
+        """Reduce over hand points without allocating the pairwise distance matrix."""
+        frames, num_points, _ = points.shape
+        scores = np.empty((frames, num_points), dtype=np.float32)
+
+        for row in prange(frames * num_points):  # type: ignore[attr-defined]
+            frame, index = row // num_points, row % num_points
             x, y, z = points[frame, index]
             nx, ny, nz = normals[frame, index]
 
-            minimum = math.inf
+            min_distance = math.inf
             for j in range(hand.shape[1]):
                 dx = hand[frame, j, 0] - x
                 dy = hand[frame, j, 1] - y
                 dz = hand[frame, j, 2] - z
-                distance = math.sqrt(dx * dx + dy * dy + dz * dz)
-                cosine = abs(dx * nx + dy * ny + dz * nz) / (distance + 1e-8)
-                minimum = min(minimum, distance * math.exp(1 - cosine))
 
-            scores[frame, index] = 2 / (1 + math.exp(10 * minimum))
+                distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+                projection = dx * nx + dy * ny + dz * nz
+                alignment = abs(projection) / (distance + 1e-8)
+                min_distance = min(min_distance, distance * math.exp(1 - alignment))
+
+            scores[frame, index] = 2 / (1 + math.exp(10 * min_distance))
         return scores
 
     return cpu_scores
+
+
+@contextmanager
+def contact_arrays(store: EpisodeStore, output: Path, num_frames: int) -> Iterator[dict[str, zarr.Array]]:
+    """Publish the Zarr only after all frames and their contact labels have been written."""
+    shapes = {**store.frame_shapes, "contact_map": store.frame_shapes["object_pointcloud"][:1]}
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix=".contact-", dir=output.parent) as directory:
+        temporary = Path(directory) / "data.zarr"
+        group = zarr.open_group(temporary, mode="w")
+        group.attrs.update(store.attrs, fields=list(shapes))
+        zarr.copy(store.meta, group)
+
+        fields = group.create_group("data")
+        yield {
+            key: fields.create_dataset(key, shape=(num_frames, *shape), chunks=(CHUNK_ROWS, *shape), dtype="float32")
+            for key, shape in shapes.items()
+        }
+        temporary.rename(output)
+
+
+def normal_workers(num_workers: int, *, pytorch3d_normals: bool) -> ProcessPoolExecutor | nullcontext[None]:
+    if pytorch3d_normals or num_workers == 1:
+        return nullcontext()
+
+    # Spawn Open3D workers to avoid inheriting the parent's OpenMP runtime.
+    return ProcessPoolExecutor(
+        max_workers=num_workers, mp_context=get_context("spawn"), initializer=torch.set_num_threads, initargs=(1,)
+    )
 
 
 def generate_contact_labels(
@@ -105,7 +140,7 @@ def generate_contact_labels(
     if output.exists():
         raise FileExistsError(f"Contact output already exists: {output}")
 
-    episode_store = EpisodeStore(source, keys=CORDVIP_FIELDS)
+    store = EpisodeStore(source, keys=CORDVIP_FIELDS)
     device = torch.device(device)
     if device.type == "cuda":
         # Fuse the pairwise computation and reduction without storing a dense distance matrix.
@@ -113,61 +148,34 @@ def generate_contact_labels(
     else:
         cpu_scores = compile_cpu_scores()
 
-    num_frames = int(episode_store.episode_offsets[-1])
-    shapes = {**episode_store.frame_shapes, "contact_map": episode_store.frame_shapes["object_pointcloud"][:1]}
-    output.parent.mkdir(parents=True, exist_ok=True)
+    num_frames = int(store.episode_offsets[-1])
+    with (
+        contact_arrays(store, output, num_frames) as outputs,
+        normal_workers(num_workers, pytorch3d_normals=pytorch3d_normals) as pool,
+    ):
+        map_normals = pool.map if pool else map
+        for start in trange(0, num_frames, CHUNK_ROWS, desc="Contact maps", mininterval=5):
+            stop = min(start + CHUNK_ROWS, num_frames)
+            batch = {key: store.read_chunk(key, start, stop) for key in CORDVIP_FIELDS}
 
-    with tempfile.TemporaryDirectory(prefix=".contact-", dir=output.parent) as directory:
-        temporary = Path(directory) / "data.zarr"
-        group = zarr.open_group(temporary, mode="w")
-        group.attrs.update(episode_store.attrs, fields=list(shapes))
-        zarr.copy(episode_store.meta, group)
+            object_points = torch.as_tensor(batch["object_pointcloud"], device=device)
+            if pytorch3d_normals:
+                normals = estimate_batch_normals(object_points)
+            else:
+                estimates = map_normals(estimate_open3d_normals, batch["object_pointcloud"])
+                normals = torch.as_tensor(np.stack(list(estimates)), device=device)
 
-        fields = group.create_group("data")
-        outputs = {
-            key: fields.create_dataset(key, shape=(num_frames, *shape), chunks=(CHUNK_ROWS, *shape), dtype="float32")
-            for key, shape in shapes.items()
-        }
+            hand_points = torch.as_tensor(batch["hand_pointcloud"], dtype=torch.float64, device=device)
+            if device.type == "cuda":
+                batch["contact_map"] = gpu_scores(object_points.double(), normals.double(), hand_points).cpu().numpy()
+            else:
+                batch["contact_map"] = cpu_scores(
+                    object_points.double().numpy(), normals.double().numpy(), hand_points.numpy()
+                )
 
-        # Spawn Open3D workers to avoid inheriting the parent's OpenMP runtime.
-        workers = (
-            nullcontext()
-            if pytorch3d_normals or num_workers == 1
-            else ProcessPoolExecutor(
-                max_workers=num_workers,
-                mp_context=get_context("spawn"),
-                initializer=torch.set_num_threads,
-                initargs=(1,),
-            )
-        )
+            for key, values in batch.items():
+                outputs[key][start:stop] = values
 
-        with workers as pool:
-            map_normals = pool.map if pool else map
-            for start in trange(0, num_frames, CHUNK_ROWS, desc="Contact maps", mininterval=5):
-                stop = min(start + CHUNK_ROWS, num_frames)
-                batch = {key: episode_store.read_chunk(key, start, stop) for key in CORDVIP_FIELDS}
-                object_points = torch.as_tensor(batch["object_pointcloud"], device=device)
-
-                if pytorch3d_normals:
-                    normals = estimate_batch_normals(object_points)
-                else:
-                    estimates = map_normals(estimate_open3d_normals, batch["object_pointcloud"])
-                    normals = torch.as_tensor(np.stack(list(estimates)), device=device)
-
-                hand_points = torch.as_tensor(batch["hand_pointcloud"], dtype=torch.float64, device=device)
-                if device.type == "cuda":
-                    batch["contact_map"] = (
-                        gpu_scores(object_points.double(), normals.double(), hand_points).cpu().numpy()
-                    )
-                else:
-                    batch["contact_map"] = cpu_scores(
-                        object_points.double().numpy(), normals.double().numpy(), hand_points.numpy()
-                    )
-
-                for key, values in batch.items():
-                    outputs[key][start:stop] = values
-
-        temporary.rename(output)
     print(f"Saved {output}")
 
 

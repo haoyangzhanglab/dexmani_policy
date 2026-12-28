@@ -4,16 +4,18 @@ defaults:
   - platform: dexmani_sim
 
 policy_name: dqrise
+
 horizon: 16
 n_obs_steps: 2
-n_action_steps: 8  # 默认执行步数，训练窗口末尾最多填充 n_action_steps - 1 帧。
+n_action_steps: 8  # 训练窗口末尾最多补 n_action_steps - 1 帧。
 
 initialization:
   _target_: dexmani_policy.policies.dqrise.initialize_dqrise
-  codebook: ???  # VQ-VAE 导出的 codebook.npz。拟合与选码用的示教合起来须与策略训练集相同。
+  codebook: ???  # codebook.npz 的拟合与选码示教合起来须与策略训练集一致。
 
 dataset:
   sensor_modalities: ["${policy.encoder.state_key}", point_cloud]
+
   augmentation_cfg:
     pc:
       coord_noise: {noise_std: 0.002, prob: 1.0}
@@ -47,11 +49,12 @@ policy:
     qk_norm: true
     timestep_embed_dim: 128
     n_layers: 6
-    factorized: false  # 分开编码手臂与手部动作。
+    factorized: false  # 启用后手臂与手部分别编码为 token。
 
   decoder:
-    action_repeat: 2  # 每条动作轨迹独立加噪的次数，复用观测特征。
+    action_repeat: 2  # 各副本独立加噪，共享观测特征。
     num_inference_steps: 10
+
     time_sample_mode: beta
     time_shift_alpha: 3.0  # 仅用于 shifted_uniform。
 
@@ -62,6 +65,7 @@ optimizer:
   lr: 1.0e-4
   weight_decay: 1.0e-3
   betas: [0.9, 0.95]
+
   obs_lr: 1.0e-4  # 设为 0 冻结整个观测编码器。
   obs_weight_decay: 1.0e-6
 
@@ -70,5 +74,6 @@ training:
   lr_warmup_steps: 5000
   lr_min_ratio: 0.005
   max_grad_norm: 1.0
+
   use_bfloat16: false
   compile_mode: reduce-overhead

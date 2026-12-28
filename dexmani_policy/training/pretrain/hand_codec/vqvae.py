@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from numpy.typing import NDArray
 from torch import Tensor
 from tqdm import trange
 
@@ -18,11 +19,8 @@ from dexmani_policy.common.validation import nonnegative_float, positive_int
 from dexmani_policy.datasets.episodes import EpisodeStore
 from dexmani_policy.datasets.loader import steps_per_epoch
 from dexmani_policy.datasets.sequence import min_episode_len
-from dexmani_policy.models.action.representations.hand_codebook import (
-    HandStateVQVAE,
-    codebook_distances,
-    reindex_hand_states,
-)
+from dexmani_policy.models.action.representations.hand_codebook import codebook_distances
+from dexmani_policy.models.action.representations.hand_vqvae import HandStateVQVAE
 from dexmani_policy.training.optim import build_lr_scheduler, optimizer_step
 from dexmani_policy.training.pretrain import pretraining_config
 from dexmani_policy.training.run import open_log
@@ -50,8 +48,9 @@ def prepare_hand_data(cfg: dict[str, Any]) -> tuple[Tensor, Tensor | None, Field
         if n_held_out >= len(train_ids):
             raise ValueError("XHand selection must leave at least one fitting demonstration")
 
-        training_data["selection_ids"] = train_ids[-n_held_out:]
-        held_out_mask = fit_mask & np.isin(store.episode_ids, training_data["selection_ids"])
+        selection_ids = train_ids[-n_held_out:]
+        training_data["selection_ids"] = selection_ids
+        held_out_mask = fit_mask & np.isin(store.episode_ids, selection_ids)
         held_out_hand = torch.from_numpy(store.read_episodes(action_key, held_out_mask)[:, arm_dim:].copy())
         fit_mask &= ~held_out_mask
 
@@ -97,9 +96,53 @@ def train_epoch(
     }
 
 
+def pc1_order(angles: Tensor) -> NDArray[np.intp]:
+    """Sort poses along the first principal axis of the joint angles in radians."""
+    angles_np = angles.double().numpy()
+    centered = angles_np - angles_np.mean(axis=0)
+    _, _, vh = np.linalg.svd(centered, full_matrices=False)
+    axis = vh[0]
+
+    # Fix the sign of PC1 so an SVD sign flip cannot reverse the codebook order.
+    if axis[np.abs(axis).argmax()] < 0:
+        axis = -axis
+    return np.argsort(centered @ axis, kind="stable")
+
+
+@torch.no_grad()
+def reindex_hand_states(
+    model: HandStateVQVAE, hand_bounds: Tensor, normalizer: FieldNormalizer, *, use_learned_weights: bool
+) -> Tensor:
+    """Decode every RVQ combination and rank the resulting poses in physical coordinates."""
+    embeddings = torch.stack([layer.embed for layer in model.quantizer.layers]).cpu()
+    num_groups, codebook_size, _ = embeddings.shape
+    codes = torch.arange(codebook_size)
+    indices = torch.cartesian_prod(*([codes] * num_groups)).reshape(-1, num_groups)
+    combinations = embeddings[torch.arange(num_groups), indices]
+
+    if use_learned_weights:
+        weights = model.quantizer.layer_weights.cpu().softmax(0)
+        latents = (combinations * weights[:, None]).sum(dim=1)
+    else:
+        latents = combinations.mean(dim=1)
+
+    # Score snapshots with the same CPU decoder arithmetic used by export.
+    decoder_state = {name: tensor.cpu() for name, tensor in model.decoder.state_dict().items()}
+    poses = torch.func.functional_call(model.decoder, decoder_state, (latents,)).float()
+    if not torch.isfinite(poses).all():
+        raise ValueError("VQ decoder produced non-finite hand states")
+    poses.clamp_(min=hand_bounds[0], max=hand_bounds[1])
+
+    # The learned table stores float32 radians. The equal-weight table stores normalized poses.
+    angles = normalizer.unnormalize(poses if use_learned_weights else poses.double())
+    pose_order = pc1_order(angles)
+    return (angles if use_learned_weights else poses)[pose_order]
+
+
 def xhand_mae_rad(poses: Tensor, targets: Tensor) -> float:
     # Limit each FP32 distance matrix to 16 MiB.
-    batches = targets.split(max(1, (16 << 20) // (4 * len(poses))))
+    bytes_per_target = 4 * len(poses)
+    batches = targets.split(max(1, (16 << 20) // bytes_per_target))
     nearest = torch.cat([codebook_distances(batch, poses).argmin(1) for batch in batches])
     return (targets - poses[nearest]).abs_().mean().item()
 
@@ -118,13 +161,13 @@ def train_vqvae(cfg: dict[str, Any]) -> None:
         eval_every = positive_int(training["selection_every_epochs"], "selection_every_epochs")
 
     batch_size = cfg["dataloader"]["batch_size"]
-    epoch_steps = steps_per_epoch(len(train_hand), batch_size)
+    updates_per_epoch = steps_per_epoch(len(train_hand), batch_size)
     train_hand = train_hand.to(device)
 
     model_config = dict(cfg["model"], hand_dim=train_hand.shape[1])
     vqvae = HandStateVQVAE(**model_config).to(device)
     optimizer = torch.optim.AdamW(vqvae.parameters(), **cfg["optimizer"], fused=device.type == "cuda")
-    scheduler = build_lr_scheduler(optimizer, training, epoch_steps * num_epochs)
+    scheduler = build_lr_scheduler(optimizer, training, total_steps=updates_per_epoch * num_epochs)
 
     best_mae = float("inf")
     with open_log(cfg) as log, trange(1, num_epochs + 1, desc="Epochs", mininterval=5) as epochs:
@@ -133,7 +176,8 @@ def train_vqvae(cfg: dict[str, Any]) -> None:
 
             if held_out_hand is not None and (epoch % eval_every == 0 or epoch == num_epochs):
                 poses = reindex_hand_states(vqvae, hand_bounds, hand_norm, use_learned_weights=True)
-                mae = metrics["val_mae_rad"] = xhand_mae_rad(poses, held_out_hand)
+                mae = xhand_mae_rad(poses, held_out_hand)
+                metrics["val_mae_rad"] = mae
                 if mae < best_mae:
                     best_mae, export_poses, export_epoch = mae, poses, epoch
 

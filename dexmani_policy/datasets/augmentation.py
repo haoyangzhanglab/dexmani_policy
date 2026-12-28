@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 import torch
 from numpy.typing import NDArray
+from torch import nn
 
 Augmentation = tuple[str, slice, float, Callable[[NDArray[np.float32], np.random.RandomState], None]]
 
@@ -49,7 +50,7 @@ def add_noise(values: NDArray[np.float32], rng: np.random.RandomState, *, noise_
 
 def build_rgb_augmentation(
     brightness: float, contrast: float, saturation: float, hue: float, grayscale_prob: float, prob: float
-) -> torch.nn.Module | None:
+) -> nn.Module | None:
     """Bind one torchvision transform for all batches of uint8 RGB windows."""
     jitter = any((brightness, contrast, saturation, hue))
     if not prob or not (jitter or grayscale_prob):
@@ -57,7 +58,7 @@ def build_rgb_augmentation(
 
     from torchvision.transforms import v2
 
-    operations: list[torch.nn.Module] = [v2.ToDtype(torch.float32, scale=True)]
+    operations: list[nn.Module] = [v2.ToDtype(torch.float32, scale=True)]
     if jitter:
         operations.append(v2.ColorJitter(brightness=brightness, contrast=contrast, saturation=saturation, hue=hue))
     if grayscale_prob:

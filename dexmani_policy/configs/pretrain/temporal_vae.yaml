@@ -5,6 +5,7 @@ defaults:
   - _self_
 
 policy_name: pretrain/temporal_vae
+
 horizon: 16
 n_obs_steps: 2
 n_action_steps: 8
@@ -44,5 +45,6 @@ training:
   lr_warmup_steps: 150
   lr_min_ratio: 0.0
   max_grad_norm: 1.0
+
   use_bfloat16: false
   compile_mode: null

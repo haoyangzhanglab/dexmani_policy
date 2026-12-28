@@ -6,7 +6,7 @@
 
 1. 配好 SSH 登录，两端安装 `rsync`，服务器另需 `tmux` 和 Python 环境。
 2. 在 [`scripts/remote.sh`](scripts/remote.sh) 中填写 SSH 主机名 `HOST`、远端独立项目目录 `REPO` 和解释器 `PYTHON`。后两项用绝对路径。
-3. 执行 `./scripts/remote.sh sync`，再登录服务器，在 `REPO` 中用指定环境执行 `python -m pip install -r requirements.txt -e .`。无需安装模拟器。
+3. 执行 `./scripts/remote.sh sync`，再登录服务器，在 `REPO` 中用指定环境安装[训练依赖](UPGRADE.md)。点云下采样需要单独安装 [PyTorch3D](UPGRADE.md#点云策略)。无需安装模拟器。
 
 > **代码以本地为准。** `sync`、`train` 和 `resume` 都会同步未提交的修改，并删除远端 `dexmani_policy/` 和 `scripts/` 下本地没有的文件。
 

@@ -1,4 +1,4 @@
-"""Atomic writes and CPU checkpoint loading shared by training and inference."""
+"""Output directories, atomic writes and CPU checkpoint loading."""
 
 from __future__ import annotations
 
@@ -9,8 +9,18 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+# Replay and JSON tools share this module and can run without loading PyTorch.
 if TYPE_CHECKING:
-    import torch
+    from torch import Tensor
+
+
+def output_path(directory: str | Path) -> Path:
+    """Check the destination and create its parent before writing or staging results."""
+    path = Path(directory).expanduser().resolve()
+    if path.exists() and any(path.iterdir()):
+        raise FileExistsError(f"Output directory must be empty: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 @contextmanager
@@ -32,7 +42,7 @@ def write_json(path: str | Path, record: dict[str, Any]) -> None:
         temporary.write_text(json.dumps(record, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
 
 
-def module_state(state: Mapping[str, torch.Tensor], name: str) -> dict[str, torch.Tensor]:
+def module_state(state: Mapping[str, Tensor], name: str) -> dict[str, Tensor]:
     """Extract one submodule's state with names relative to that module."""
     prefix = name + "."
     return {key[len(prefix) :]: value for key, value in state.items() if key.startswith(prefix)}

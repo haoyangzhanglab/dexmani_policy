@@ -7,6 +7,8 @@ _target_: dexmani_policy.training.pretrain.obs.cordvip.train_cordvip
 policy_name: pretrain/cordvip
 task_name: pick_apple_messy
 zarr_path: robot_data/dexmani_sim/cordvip/${task_name}.zarr
+
+# 按下游策略的窗口筛选示教，预训练历史长度由 dataset.history_steps 决定。
 horizon: 16
 n_obs_steps: 3
 n_action_steps: 8
@@ -23,7 +25,7 @@ model:
   hand_loss_weight: 1.0
 
 dataset:
-  history_steps: 4  # 编码器预训练的历史长度，独立于策略窗口。
+  history_steps: 4
   stream_fields: []  # 内存受限时可设为 [hand_pointcloud, object_pointcloud, contact_map]。
 
 dataloader:
@@ -42,6 +44,7 @@ training:
   lr_warmup_steps: 500
   lr_min_ratio: 0.0
   max_grad_norm: 0.0
+
   cudnn_benchmark: true
   cudnn_deterministic: false
   use_bfloat16: false

@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import torch
 from einops import rearrange
-from torch import nn
+from torch import Tensor, nn
 from torch.nn import functional as F
 
 from dexmani_policy.common.actions import arm_hand_dims
@@ -36,7 +36,7 @@ class CrossAttentionTransformer(nn.Module):
         self.decoder_norm3 = SampleLayerNorm(emb_dim)
         self.decoder_norm = SampleLayerNorm(emb_dim)
 
-    def forward(self, query: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
+    def forward(self, query: Tensor, context: Tensor) -> Tensor:
         normalized = self.encoder_norm1(context)
         context = context + self.encoder_attention(normalized, normalized)
         context = self.encoder_norm(context + self.encoder_ffn(self.encoder_norm2(context)))
@@ -53,7 +53,7 @@ class SampleLayerNorm(nn.LayerNorm):
     def __init__(self, features: int) -> None:
         super().__init__(features, eps=1e-6)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: Tensor) -> Tensor:
         # Sample std and eps outside the square root are part of the original model.
         std, mean = torch.std_mean(x, dim=-1, correction=1, keepdim=True)
         return self.weight * (x - mean) / (std + self.eps) + self.bias
@@ -68,7 +68,7 @@ class CordViPAttention(nn.Module):
         linear = nn.Linear(features, features)
         self.linears = nn.ModuleList([linear, *(deepcopy(linear) for _ in range(3))])
 
-    def forward(self, query: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
+    def forward(self, query: Tensor, context: Tensor) -> Tensor:
         to_q, to_k, to_v, out_proj = self.linears
         q, k, v = (
             rearrange(x, "b n (h d) -> b h n d", h=self.heads) for x in (to_q(query), to_k(context), to_v(context))
@@ -102,7 +102,7 @@ class CordViPEncoder(nn.Module):
         )
         self.out_dim = n_obs_steps * sum(self.output_dims)
 
-    def encode_points(self, observations: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+    def encode_points(self, observations: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
         robot_features = self.encoder_robot(observations["hand_pointcloud"])
         object_features = self.encoder_object(observations["object_pointcloud"])
 
@@ -110,9 +110,7 @@ class CordViPEncoder(nn.Module):
         object_embedding = object_features + self.transformer_object(object_features, robot_features)
         return robot_embedding, object_embedding
 
-    def encode_joints(
-        self, joint_state: torch.Tensor, *, joint_history_mask: torch.Tensor | None = None
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    def encode_joints(self, joint_state: Tensor, *, joint_history_mask: Tensor | None = None) -> tuple[Tensor, Tensor]:
         arm, hand = joint_state.split((ARM_DIM, HAND_DIM), dim=-1)
         hand_features = self.hand_projection(hand)
         arm_features = self.arm_projection(arm)
@@ -128,7 +126,7 @@ class CordViPEncoder(nn.Module):
         arm_embedding = arm_features + self.attn_arm(arm_features, hand_context)
         return hand_embedding, arm_embedding
 
-    def forward(self, observations: dict[str, torch.Tensor]) -> torch.Tensor:
+    def forward(self, observations: dict[str, Tensor]) -> Tensor:
         obs = {key: value.unflatten(0, (-1, self.n_obs_steps)) for key, value in observations.items()}
         obs_features = (*self.encode_points(obs), *self.encode_joints(obs["joint_state"]))
         return torch.cat(obs_features, dim=-1).flatten(1)

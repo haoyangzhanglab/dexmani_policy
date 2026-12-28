@@ -7,6 +7,7 @@ import numpy as np
 import torch
 import zarr
 from numpy.typing import NDArray
+from torch import Tensor
 
 from dexmani_policy.common.observations import PolicyBatch
 from dexmani_policy.datasets.demo import DemoDataset
@@ -16,10 +17,10 @@ from dexmani_policy.datasets.sequence import BatchIndex
 class GAPBatch(PolicyBatch):
     """The future geometry is a training target, never an observation."""
 
-    future_pi3_features: torch.Tensor
+    future_pi3_features: Tensor
 
 
-def read_features(features: zarr.Array, rows: NDArray[np.int64]) -> torch.Tensor:
+def read_features(features: zarr.Array, rows: NDArray[np.int64]) -> Tensor:
     """Decompress each one-frame chunk directly into its slot in the batch."""
     batch = np.empty((len(rows), *features.shape[1:]), dtype=features.dtype)
     for row, out in zip(rows, batch):

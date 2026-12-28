@@ -4,13 +4,15 @@ defaults:
   - platform: dexjoco
 
 policy_name: hantoken
-# 33 帧含 1 帧历史，预测从最后一帧观测开始的 32 步。
+
+# 窗口包含 1 帧历史，从最后一帧观测开始预测 32 步。
 horizon: 33
 n_obs_steps: 2
-n_action_steps: 16  # 每次默认执行的步数。训练时按有效帧掩码忽略填充动作。
+n_action_steps: 16  # 训练时用掩码排除填充动作。
 
 dataset:
   sensor_modalities: ["${policy.encoder.state_key}", point_cloud]
+
   augmentation_cfg:
     pc:
       coord_noise: {noise_std: 0.002, prob: 1.0}
@@ -25,7 +27,7 @@ policy:
 
   encoder:
     state_out_dim: 64
-    state_dropout_prob: 0.0  # 仅丢弃点云中的状态特征，保留构造动作查询的当前位姿与关节。
+    state_dropout_prob: 0.0  # 仅影响点云分支，动作查询始终使用实测状态。
 
     pc_dim: 6
     num_points: 256
@@ -46,6 +48,7 @@ optimizer:
   lr: 1.0e-4
   weight_decay: 1.0e-3
   betas: [0.9, 0.95]
+
   obs_lr: 1.0e-4  # 设为 0 冻结整个观测编码器。
   obs_weight_decay: 1.0e-6
 
@@ -54,5 +57,6 @@ training:
   lr_warmup_steps: 5000
   lr_min_ratio: 0.005
   max_grad_norm: 1.0
+
   use_bfloat16: false
   compile_mode: default

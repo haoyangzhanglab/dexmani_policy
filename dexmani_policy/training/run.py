@@ -18,8 +18,9 @@ from dexmani_policy.common.runtime import get_rng_state
 
 if TYPE_CHECKING:
     import torch
+    from torch import nn
 
-    from dexmani_policy.training.optim import EMA
+    from dexmani_policy.training.ema import EMA
 
 
 @contextmanager
@@ -61,7 +62,7 @@ class TrainingRun:
         record = {"step": step, **{f"train/{key}": value for key, value in scalars.items()}}
         print(json.dumps(record, allow_nan=False), file=self.metrics)
 
-    def save(self, step: int, model: torch.nn.Module, optimizer: torch.optim.Optimizer, ema: EMA | None) -> None:
+    def save(self, step: int, model: nn.Module, optimizer: torch.optim.Optimizer, ema: EMA | None) -> None:
         path = Path(self.cfg["output_dir"]) / "checkpoints/latest.pt"
         save_checkpoint(
             path,

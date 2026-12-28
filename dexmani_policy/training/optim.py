@@ -1,17 +1,18 @@
-"""AdamW parameter groups, cosine decay and the EMA teacher."""
+"""AdamW parameter groups, cosine scheduling and optimizer updates."""
 
 from __future__ import annotations
 
-from copy import deepcopy
 from itertools import chain
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
-from torch import nn
-from torch.nn.modules.batchnorm import _BatchNorm
+from torch import Tensor, nn
 from torch.nn.modules.conv import _ConvNd
 
 from dexmani_policy.common.validation import nonnegative_float
+
+if TYPE_CHECKING:
+    from dexmani_policy.training.ema import EMA
 
 
 def adamw_groups(module: nn.Module, lr: float, weight_decay: float, *, decay_all: bool) -> list[dict[str, Any]]:
@@ -21,12 +22,11 @@ def adamw_groups(module: nn.Module, lr: float, weight_decay: float, *, decay_all
         return [{"params": [p for _, p in parameters], "lr": lr, "weight_decay": weight_decay}]
 
     modules = dict(module.named_modules())
+    decay_layers = (nn.Linear, _ConvNd, nn.MultiheadAttention)
     decay, no_decay = [], []
     for name, param in sorted(parameters):
         module_name, _, param_name = name.rpartition(".")
-        if param_name.endswith("weight") and isinstance(
-            modules[module_name], (nn.Linear, _ConvNd, nn.MultiheadAttention)
-        ):
+        if param_name.endswith("weight") and isinstance(modules[module_name], decay_layers):
             decay.append(param)
         else:
             no_decay.append(param)
@@ -40,14 +40,17 @@ def adamw_groups(module: nn.Module, lr: float, weight_decay: float, *, decay_all
 def build_optimizer(model: nn.Module, *, obs_lr: float | None = None, **adamw: Any) -> torch.optim.AdamW:
     """Optimize the action decoder and optionally fine-tune the observation encoder."""
     groups = adamw_groups(
-        model.action_decoder, adamw["lr"], adamw["weight_decay"], decay_all=model.decay_all_decoder_params
+        model.action_decoder,
+        lr=adamw["lr"],
+        weight_decay=adamw["weight_decay"],
+        decay_all=model.decay_all_decoder_params,
     )
 
     if obs_lr is not None:
         obs_weight_decay = adamw.pop("obs_weight_decay")
         if nonnegative_float(obs_lr, "optimizer.obs_lr") > 0:
             groups += adamw_groups(
-                model.obs_encoder, obs_lr, obs_weight_decay, decay_all=model.decay_all_encoder_params
+                model.obs_encoder, lr=obs_lr, weight_decay=obs_weight_decay, decay_all=model.decay_all_encoder_params
             )
         else:
             model.obs_encoder.requires_grad_(False).eval()
@@ -57,72 +60,52 @@ def build_optimizer(model: nn.Module, *, obs_lr: float | None = None, **adamw: A
     return torch.optim.AdamW(groups, **adamw, fused=next(model.parameters()).is_cuda)
 
 
+def record_param_names(model: nn.Module, optimizer: torch.optim.Optimizer) -> None:
+    """Record each group's parameter order and check coverage of trainable parameters."""
+    unassigned = {param: name for name, param in model.named_parameters() if param.requires_grad}
+    for group in optimizer.param_groups:
+        group["param_names"] = [unassigned.pop(param) for param in group["params"]]
+
+    if unassigned:
+        raise ValueError(f"Trainable parameters missing from optimizer: {list(unassigned.values())}")
+
+
+def load_optimizer_state(optimizer: torch.optim.Optimizer, state: dict[str, Any]) -> None:
+    """Reject reordered parameters before AdamW attaches moments by position."""
+    current_names = [group["param_names"] for group in optimizer.param_groups]
+    saved_names = [group["param_names"] for group in state["param_groups"]]
+    if current_names != saved_names:
+        raise ValueError("Optimizer parameter groups changed")
+
+    optimizer.load_state_dict(state)
+
+
 def build_lr_scheduler(
     optimizer: torch.optim.Optimizer, training: dict[str, Any], total_steps: int, global_step: int = 0
 ) -> torch.optim.lr_scheduler.LRScheduler:
-    from transformers.optimization import get_cosine_with_min_lr_schedule_with_warmup
+    from transformers.optimization import get_cosine_with_min_lr_schedule_with_warmup as cosine_schedule
 
-    warmup_steps, min_lr_ratio = training["lr_warmup_steps"], training["lr_min_ratio"]
+    warmup_steps = training["lr_warmup_steps"]
+    min_lr_ratio = training["lr_min_ratio"]
     if not 0 <= warmup_steps < total_steps:
         raise ValueError(f"Expected 0 <= training.lr_warmup_steps < {total_steps} total steps, got {warmup_steps}")
     if not 0 <= min_lr_ratio <= 1:
         raise ValueError("training.lr_min_ratio must be in [0, 1]")
 
     # LambdaLR advances once at construction. AdamW restores each group's initial_lr.
-    return get_cosine_with_min_lr_schedule_with_warmup(
-        optimizer, warmup_steps, total_steps, last_epoch=global_step - 1, min_lr_rate=min_lr_ratio
+    return cosine_schedule(
+        optimizer,
+        num_warmup_steps=warmup_steps,
+        num_training_steps=total_steps,
+        last_epoch=global_step - 1,
+        min_lr_rate=min_lr_ratio,
     )
-
-
-class EMA:
-    """Exponential moving average with power-law warmup and direct BatchNorm sync."""
-
-    def __init__(self, model: torch.nn.Module, cfg: dict[str, Any]) -> None:
-        self.cfg = cfg
-
-        # A frozen backbone is identical in both models. Share its weights, keep buffers independent.
-        frozen_params = {id(p): p for p in model.parameters() if not p.requires_grad}
-        self.model = deepcopy(model, memo=frozen_params).eval().requires_grad_(False)
-
-        # Pair each tensor once, including tied weights. BatchNorm tracks live statistics.
-        ema_pairs: dict[torch.Tensor, torch.Tensor] = {}
-        batch_norm_pairs: dict[torch.Tensor, torch.Tensor] = {}
-
-        for live_module, ema_module in zip(model.modules(), self.model.modules()):
-            is_batch_norm = isinstance(live_module, _BatchNorm)
-            if is_batch_norm and live_module.training:
-                batch_norm_pairs.update(zip(live_module.buffers(recurse=False), ema_module.buffers(recurse=False)))
-
-            pairs = batch_norm_pairs if is_batch_norm else ema_pairs
-            for param, shadow in zip(live_module.parameters(recurse=False), ema_module.parameters(recurse=False)):
-                if param.requires_grad:
-                    pairs[param] = shadow
-
-        self.parameters, self.ema_parameters = tuple(ema_pairs), tuple(ema_pairs.values())
-        self.batch_norm_state, self.ema_batch_norm_state = tuple(batch_norm_pairs), tuple(batch_norm_pairs.values())
-
-    def get_decay(self, global_step: int) -> float:
-        """The first update_after_step + 2 optimizer updates have zero decay."""
-        cfg = self.cfg
-        decay_step = global_step - cfg["update_after_step"] - 1
-        if decay_step <= 0:
-            return 0.0
-
-        decay = 1 - (1 + decay_step / cfg["inv_gamma"]) ** -cfg["power"]
-        return max(cfg["min_value"], min(decay, cfg["max_value"]))
-
-    @torch.no_grad()
-    def step(self, global_step: int) -> None:
-        if self.parameters:
-            torch._foreach_lerp_(self.ema_parameters, self.parameters, 1 - self.get_decay(global_step))
-        if self.batch_norm_state:
-            torch._foreach_copy_(self.ema_batch_norm_state, self.batch_norm_state)
 
 
 def optimizer_step(
     optimizer: torch.optim.Optimizer,
     scheduler: torch.optim.lr_scheduler.LRScheduler,
-    loss: torch.Tensor,
+    loss: Tensor,
     max_grad_norm: float,
     *,
     ema: EMA | None = None,

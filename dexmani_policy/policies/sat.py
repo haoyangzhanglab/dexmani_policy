@@ -2,10 +2,30 @@
 
 from typing import Any
 
-from dexmani_policy.models.action.backbones.sat import PANDA_EEF_ALLEGRO_JOINTS, XARM7_XHAND_JOINTS, SATBackbone
+from dexmani_policy.models.action.backbones.sat import SATBackbone
 from dexmani_policy.models.action.denoising.flow import RectifiedFlow
 from dexmani_policy.models.obs.point_tokens import ProjectedPointTokenizer
 from dexmani_policy.policies.base import DenoisingPolicy
+
+# (robot type, joint role) in simulator action order. Roles 57 to 64 extend SAT.
+# fmt: off
+XARM7_XHAND_JOINTS = (
+    (10, 37), (10, 38), (10, 57), (10, 39), (10, 40), (10, 41), (10, 42),  # xArm7, J3 is the extra swivel
+    (11, 58), (11, 3), (11, 4),  # Thumb base, MCP, IP
+    (11, 9), (11, 8), (11, 11),  # Index abduction, MCP, PIP
+    (11, 16), (11, 19),  # Middle
+    (11, 24), (11, 27),  # Ring
+    (11, 32), (11, 35),  # Little
+)
+
+PANDA_EEF_ALLEGRO_JOINTS = (
+    (3, 59), (3, 60), (3, 61), (3, 62), (3, 63), (3, 64),  # Wrist XYZ and rotation vector
+    (1, 10), (1, 8), (1, 11), (1, 12),  # Index
+    (1, 18), (1, 16), (1, 19), (1, 20),  # Middle
+    (1, 26), (1, 24), (1, 27), (1, 28),  # Ring
+    (1, 2), (1, 0), (1, 3), (1, 4),  # Thumb
+)
+# fmt: on
 
 
 class SATPolicy(DenoisingPolicy):
@@ -29,6 +49,9 @@ class SATPolicy(DenoisingPolicy):
         if action_dim != len(joints):
             raise ValueError("SAT actions must match the single-arm joint layout")
 
-        self.obs_encoder = ProjectedPointTokenizer(n_obs_steps, backbone["hidden_dim"], **encoder)
-        action_backbone = SATBackbone(horizon=horizon, joints=joints, **backbone)
-        self.action_decoder = RectifiedFlow(action_backbone, **decoder)
+        self.obs_encoder = ProjectedPointTokenizer(
+            n_obs_steps=n_obs_steps, hidden_dim=backbone["hidden_dim"], **encoder
+        )
+
+        model = SATBackbone(horizon=horizon, joints=joints, **backbone)
+        self.action_decoder = RectifiedFlow(model, **decoder)

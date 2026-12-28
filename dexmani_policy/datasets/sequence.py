@@ -1,11 +1,12 @@
 """Fixed-length sequences with episode-local padding and aligned observation prefixes."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any, TypeVar
 
 import numpy as np
 import torch
 from numpy.typing import NDArray
+from torch import Tensor
 from torch.utils.data import Dataset
 
 from dexmani_policy.common.actions import action_window, validate_action_steps, validate_control_dt
@@ -21,18 +22,16 @@ BatchIndex = tuple[NDArray[np.int64], np.uint64]  # Flat sequence indices and th
 
 def min_episode_len(cfg: dict[str, Any], *, mask_action_padding: bool = False) -> int:
     """Count the real targets needed by one policy window."""
-    _, future = action_window(cfg["horizon"], cfg["n_obs_steps"])
-    executed = validate_action_steps(cfg["n_action_steps"], future)
-    # Masked losses need only the current target. Otherwise pad at most executed - 1 actions.
-    return 1 if mask_action_padding else future - executed + 1
+    _, future_steps = action_window(cfg["horizon"], cfg["n_obs_steps"])
+    action_steps = validate_action_steps(cfg["n_action_steps"], future_steps)
+    # Masked losses need only the current target. Otherwise pad at most action_steps - 1 actions.
+    return 1 if mask_action_padding else future_steps - action_steps + 1
 
 
 class SequenceDataset(Dataset[Batch]):
-    """Split by source and align each window at the last observation, time t.
+    """Align the current action with the last observation at index n_obs_steps - 1.
 
-    Observations and actions both start at t - n_obs_steps + 1. Only actions
-    extend to the full horizon. Pad with the first or last frame of this episode.
-    The loader indexes a batch of sequences in one call to share Zarr reads.
+    Pad only within each episode. Batch indexing lets overlapping windows share Zarr reads.
     """
 
     sensor_modalities: list[str] | tuple[str, ...]
@@ -52,6 +51,8 @@ class SequenceDataset(Dataset[Batch]):
         min_frames = min_episode_len(cfg, mask_action_padding=mask_action_padding)
         self.episode_mask, self.train_ids, self.validation_ids = store.split(data, min_frames)
         self.uncached_fields = set(data["stream_fields"])
+
+        # Source offsets include excluded episodes. Packed offsets count only selected frames.
         self.starts = store.episode_offsets[:-1][self.episode_mask]
         self.lengths = store.episode_lengths[self.episode_mask]
         self.packed_starts = np.r_[0, self.lengths[:-1].cumsum()]
@@ -59,14 +60,15 @@ class SequenceDataset(Dataset[Batch]):
         if self.action_key is None:
             # Pretrain on every frame of the eligible demos, with an independent history length.
             horizon = self.n_obs_steps = data["history_steps"]
-            counts = self.lengths
+            window_counts = self.lengths
         else:
             horizon = cfg["horizon"]
             self.n_obs_steps = cfg["n_obs_steps"]
-            counts = self.lengths - min_frames + 1
+            window_counts = self.lengths - min_frames + 1
 
+        # Offset zero pairs the last observation with the first action to execute.
         self.frame_offsets = np.arange(horizon) - (self.n_obs_steps - 1)
-        self.window_offsets = np.r_[0, counts.cumsum()]
+        self.window_offsets = np.r_[0, window_counts.cumsum()]
         self.cache: dict[str, NDArray[Any]] = {}
 
     def cache_episodes(self) -> None:
@@ -78,6 +80,39 @@ class SequenceDataset(Dataset[Batch]):
 
     def __len__(self) -> int:
         return int(self.window_offsets[-1])
+
+    def read_sequences(
+        self, indices: NDArray[np.int64], keys: Iterable[str] | None = None
+    ) -> tuple[dict[str, NDArray[Any]], NDArray[np.int64], NDArray[np.bool_] | None]:
+        """Return aligned windows, packed frame indices and the pre-padding action mask."""
+        # One current frame per window [B, 1] anchors all observation and action offsets [H].
+        window_ids = indices[:, None]
+        episode_idx = np.searchsorted(self.window_offsets[1:], window_ids, side="right")
+        current_frame = window_ids - self.window_offsets[episode_idx]
+        local_frames = current_frame + self.frame_offsets
+        lengths = self.lengths[episode_idx]
+
+        # Mark real targets before clipping turns padding into repeated boundary frames.
+        action_valid = None
+        if self.mask_action_padding:
+            action_valid = (local_frames >= 0) & (local_frames < lengths)
+        np.clip(local_frames, 0, lengths - 1, out=local_frames)
+
+        packed_rows = self.packed_starts[episode_idx] + local_frames
+        batch = {}
+        store = self.episode_store
+        fields = store.data if keys is None else keys
+
+        # Only the action target may extend beyond the last observation.
+        for key in fields:
+            frame_stop = None if key == self.action_key else self.n_obs_steps
+            if key in self.cache:
+                batch[key] = np.take(self.cache[key], packed_rows[:, :frame_stop], axis=0)
+            else:
+                store_rows = self.starts[episode_idx] + local_frames[:, :frame_stop]
+                batch[key] = store.read_rows(key, store_rows)
+
+        return batch, packed_rows, action_valid
 
     def bind_config(self, cfg: dict[str, Any], *, resume: bool) -> None:
         """Record the split for a new run or verify it before loading frames on resume."""
@@ -96,7 +131,8 @@ class SequenceDataset(Dataset[Batch]):
             metadata["train_group"] = store.dexjoco_group
         else:
             sources = self.field_sources.values()
-            metadata["data_processing"] = {k: store.processing[k] for k in sources if k in store.processing}
+            metadata["data_processing"] = {key: store.processing[key] for key in sources if key in store.processing}
+
         if not resume:
             cfg.update(metadata)
             return
@@ -108,11 +144,22 @@ class SequenceDataset(Dataset[Batch]):
                 raise ValueError(f"Dataset or sampling differs from the checkpoint: {key}")
         self.cache_episodes()
 
+    def normalization_chunks(self, source: str) -> Iterator[Tensor]:
+        """Use each training frame once, independent of window overlap and padding."""
+        chunks: Iterable[NDArray[Any]]
+        if source in self.cache:
+            chunks = (self.cache[source],)
+        else:
+            chunks = self.episode_store.iter_chunks(source, self.episode_mask)
+
+        # Each point contributes a sample to the per-channel statistics.
+        return (torch.from_numpy(chunk).flatten(0, -2) for chunk in chunks)
+
     def fit_normalizer(
         self,
         normalizer: LinearNormalizer,
         *,
-        inherited: Mapping[str, Mapping[str, torch.Tensor]] | None = None,
+        inherited: Mapping[str, Mapping[str, Tensor]] | None = None,
         center_rotvec: bool = False,
     ) -> None:
         """Load training frames once and fit only fields without pretrained coordinates."""
@@ -124,16 +171,11 @@ class SequenceDataset(Dataset[Batch]):
                 continue
 
             source = self.field_sources[key]
-            # Fit once per frame, irrespective of window overlap or padding.
-            chunks: Iterable[NDArray[Any]]
-            if source in self.cache:
-                chunks = (self.cache[source],)
-            else:
-                chunks = self.episode_store.iter_chunks(source, self.episode_mask)
+            values = self.normalization_chunks(source)
+            if key == "action" and center_rotvec:
+                values = map(rebase_eef_rotvec, values)
 
-            values = (torch.from_numpy(chunk).flatten(0, -2) for chunk in chunks)
-            fit = normalizer.fitters[key]
-            scale, offset = fit(map(rebase_eef_rotvec, values) if key == "action" and center_rotvec else values)
+            scale, offset = normalizer.fitters[key](values)
             field.scale.copy_(scale)
             field.offset.copy_(offset)
             if source == "action_ee":
@@ -142,32 +184,3 @@ class SequenceDataset(Dataset[Batch]):
                 field.offset[3:9] = 0
 
         normalizer.validate()
-
-    def read_sequences(
-        self, indices: NDArray[np.int64], keys: Iterable[str] | None = None
-    ) -> tuple[dict[str, NDArray[Any]], NDArray[np.int64], NDArray[np.bool_] | None]:
-        """Return aligned windows, packed frame indices and the pre-padding action mask."""
-        indices = indices[:, None]
-        episode_indices = np.searchsorted(self.window_offsets[1:], indices, side="right")
-        local_frames = indices - self.window_offsets[episode_indices] + self.frame_offsets
-        lengths = self.lengths[episode_indices]
-
-        # Mark real targets before clipping turns padding into repeated boundary frames.
-        valid = (local_frames >= 0) & (local_frames < lengths) if self.mask_action_padding else None
-        np.clip(local_frames, 0, lengths - 1, out=local_frames)
-
-        # The cache packs training episodes together. Streamed fields keep their original Zarr rows.
-        packed_rows = self.packed_starts[episode_indices] + local_frames
-        batch = {}
-        store = self.episode_store
-        fields = store.data if keys is None else keys
-
-        for key in fields:
-            frame_stop = None if key == self.action_key else self.n_obs_steps
-            if key in self.cache:
-                batch[key] = np.take(self.cache[key], packed_rows[:, :frame_stop], axis=0)
-            else:
-                store_rows = self.starts[episode_indices] + local_frames[:, :frame_stop]
-                batch[key] = store.read_rows(key, store_rows)
-
-        return batch, packed_rows, valid

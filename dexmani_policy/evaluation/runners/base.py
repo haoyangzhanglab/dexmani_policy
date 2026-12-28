@@ -15,7 +15,17 @@ from dexmani_policy.evaluation import recording
 if TYPE_CHECKING:
     from dexmani_policy.deployment import PolicyRuntime
 
-Episode = tuple[int, Any, dict[str, NDArray[Any]], dict[str, Any] | None]
+Observation = dict[str, NDArray[Any]]
+Episode = tuple[int, Any, Observation, dict[str, Any] | None]
+
+
+def copy_observation(history: Observation, observation: Observation, *, index: int) -> None:
+    """Copy one frame before the simulator reuses its buffers, without broadcasting or casting."""
+    for name, frames in history.items():
+        frame = observation[name]
+        if frame.shape != frames.shape[1:]:
+            raise ValueError(f"{name} changed shape from {frames.shape[1:]} to {frame.shape}")
+        np.copyto(frames[index], frame, casting="no")
 
 
 class EpisodeRunner:
@@ -59,7 +69,8 @@ class EpisodeRunner:
     def check_scene_seeds(self, seeds: Iterable[int]) -> None:
         """Reject training scenes without resampling a different plan for each policy."""
         cfg = self.policy.config
-        excluded = {row[0] for row in cfg["training_windows"]["episodes"]} | set(cfg["validation_ids"])
+        training_ids = {row[0] for row in cfg["training_windows"]["episodes"]}
+        excluded = training_ids | set(cfg["validation_ids"])
         if overlap := excluded.intersection(seeds):
             raise ValueError(f"{self.simulator} evaluation includes training or validation scenes: {sorted(overlap)}")
 
@@ -82,10 +93,11 @@ class EpisodeRunner:
         episode_seed: int,
         actions: list[NDArray[Any]] | None,
     ) -> dict[str, Any]:
+        """Replan from the latest observation history after executing each action prefix."""
         policy_info = self.policy.info
         n_obs_steps, n_action_steps = policy_info.n_obs_steps, policy_info.n_action_steps
 
-        # Pad once at reset. Environments may overwrite their arrays on the next step.
+        # Match the left padding of demonstration windows at the start of an episode.
         history = {
             name: np.repeat(initial_observation[name][None], n_obs_steps, axis=0)
             for name in policy_info.observation_fields
@@ -107,34 +119,32 @@ class EpisodeRunner:
                 for frames in history.values():
                     frames[:-n_action_steps] = frames[n_action_steps:]
 
-            # Index from the end so the last command always writes to history[-1].
-            for history_index, action in enumerate(plan[:n_action_steps], start=-n_action_steps):
-                keep_frame = history_index >= -n_obs_steps
+            prefix = plan[:n_action_steps]
+            # Negative indices align the last executed action with the newest history slot.
+            for frame_idx, action in enumerate(prefix, start=-n_action_steps):
+                keep_frame = frame_idx >= -n_obs_steps
                 if self.skip_intermediate_observations and not keep_frame:
-                    _, _, done, truncated, info = env.step_physics(action, **self.physics_kwargs)
+                    _, _, terminated, truncated, info = env.step_physics(action, **self.physics_kwargs)
                 else:
-                    obs, _, done, truncated, info = env.step(action)
+                    obs, _, terminated, truncated, info = env.step(action)
                     # Video may need all frames. Only the last n_obs_steps enter the next plan.
-                    if keep_frame and not (done or truncated):
-                        for name, frames in history.items():
-                            frame = obs[name]
-                            if frame.shape != frames.shape[1:]:
-                                raise ValueError(f"{name} changed shape from {frames.shape[1:]} to {frame.shape}")
-                            np.copyto(frames[history_index], frame, casting="no")
+                    if keep_frame and not (terminated or truncated):
+                        copy_observation(history, obs, index=frame_idx)
 
                 if actions is not None:
                     action_key = self.executed_action_key
                     actions.append(action.copy() if action_key is None else info[action_key])
 
+                # A task can require sustained success after the first qualifying step.
                 if info["success_condition"] and first_success_step is None:
                     first_success_step = env.action_cnt
 
-                if done or truncated:
+                if terminated or truncated:
                     return {
                         "steps": first_success_step,
                         "total_steps": env.action_cnt,
                         **self.outcome(env, info),
-                        "terminated": bool(done),
+                        "terminated": bool(terminated),
                         "truncated": bool(truncated),
                     }
 
@@ -153,6 +163,7 @@ class EpisodeRunner:
                     path = Path("videos") / f"seed_{eval_seed}" / f"episode_{index}.mp4"
                     recording.save_episode_video(env.get_video(), self.video_fps(env), eval_dir / path)
                     result["video"] = path.as_posix()
+
                 if state is not None:
                     path = Path("replay") / f"seed_{eval_seed}" / f"episode_{index:03d}.npz"
                     recording.save_replay(eval_dir / path, np.stack(actions), state)

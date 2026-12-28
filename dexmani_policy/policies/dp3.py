@@ -4,7 +4,7 @@ from typing import Any
 
 import torch
 from einops import rearrange
-from torch import nn
+from torch import Tensor, nn
 
 from dexmani_policy.models.action.backbones.unet1d import ConditionalUnet1D
 from dexmani_policy.models.action.denoising.diffusion import DiffusionDecoder
@@ -34,19 +34,21 @@ class PointStateEncoder(nn.Module):
         pointnet_cls = {"dp3": GlobalPointNetEncoder, "idp3": MultiStagePointNetEncoder}[encoder_type]
         self.pc_encoder = pointnet_cls(pc_dim, pc_out_dim)
         self.state_encoder = StateEncoder(state_dim, state_out_dim, n_obs_steps, state_dropout_prob)
+
         self.state_key = state_key
         self.num_points = num_points
         self.n_obs_steps = n_obs_steps
         self.fps_random_start = fps_random_start
         self.out_dim = n_obs_steps * (self.pc_encoder.out_dim + self.state_encoder.out_dim)
 
-    def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-        sampled_points = subsample_points(
+    def forward(self, obs: dict[str, Tensor]) -> Tensor:
+        points = subsample_points(
             obs["point_cloud"], self.num_points, random_start=self.training and self.fps_random_start
         )
-        scene_features = self.pc_encoder(sampled_points)
+        scene_features = self.pc_encoder(points)
         state_features = self.state_encoder(obs[self.state_key])
-        return rearrange(torch.cat((scene_features, state_features), dim=-1), "(b t) d -> b (t d)", t=self.n_obs_steps)
+        frame_features = torch.cat((scene_features, state_features), dim=-1)
+        return rearrange(frame_features, "(b t) d -> b (t d)", t=self.n_obs_steps)
 
 
 class DP3Policy(DenoisingPolicy):
@@ -66,7 +68,9 @@ class DP3Policy(DenoisingPolicy):
         center_rotvec: bool = False,
     ) -> None:
         super().__init__(horizon, n_obs_steps, center_rotvec=center_rotvec)
+
         self.obs_encoder = PointStateEncoder(n_obs_steps=n_obs_steps, **encoder)
+
         model = ConditionalUnet1D(
             horizon=horizon, input_dim=action_dim, context_dim=self.obs_encoder.out_dim, **backbone
         )

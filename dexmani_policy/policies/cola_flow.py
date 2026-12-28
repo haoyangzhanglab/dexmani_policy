@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import torch
+from torch import Tensor
 
 from dexmani_policy.common.actions import validate_single_arm_dexjoco
 from dexmani_policy.common.io import load_checkpoint, module_state
@@ -63,22 +64,23 @@ class CoLAFlowPolicy(DenoisingPolicy):
         return self
 
     @torch.no_grad()
-    def posterior_mean(self, actions: torch.Tensor) -> torch.Tensor:
+    def posterior_mean(self, actions: Tensor) -> Tensor:
         # Fit the latent normalizer and form training targets with the same FP32 posterior.
         with torch.autocast(device_type=actions.device.type, enabled=False):
-            mu, _ = self.action_vae.encode(super().encode_actions(actions))
+            normalized = super().encode_actions(actions)
+            mu, _ = self.action_vae.encode(normalized)
         return mu
 
-    def encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
+    def encode_actions(self, actions: Tensor) -> Tensor:
         return self.latent_normalizer.normalize(self.posterior_mean(actions))
 
-    def decode_actions(self, latents: torch.Tensor) -> torch.Tensor:
+    def decode_actions(self, latents: Tensor) -> Tensor:
         """Expand the full sequence of segments before the policy drops the observation prefix."""
         latents = self.latent_normalizer.unnormalize(latents)
         return super().decode_actions(self.action_vae.decode(latents))
 
 
-def iter_posterior_means(model: CoLAFlowPolicy, dataset: DemoDataset) -> Iterator[torch.Tensor]:
+def iter_posterior_means(model: CoLAFlowPolicy, dataset: DemoDataset) -> Iterator[Tensor]:
     """Encode only the actions of each training window for latent scaling."""
     device = model.normalizer["action"].scale.device
     batch_size = 1024

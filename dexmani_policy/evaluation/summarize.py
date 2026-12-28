@@ -5,12 +5,16 @@ import csv
 import json
 import re
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from statistics import mean, stdev
 from typing import Any
 
 from dexmani_policy.evaluation import INFERENCE_FIELDS
+
+MetricsBySeed = dict[int, dict[str, Any]]  # One set of evaluation statistics per training seed.
+RunGroups = dict[tuple[str, ...], tuple[dict[str, Any], MetricsBySeed]]
+EpisodePlan = list[tuple[int, list[int]]]  # Each evaluation seed has an ordered list of episode seeds.
 
 # Policies can use different cameras, point clouds and control interfaces on the same trials.
 POLICY_ENV_KEYS = {
@@ -68,13 +72,12 @@ def remove_run_settings(cfg: dict[str, Any]) -> None:
         decoder.pop("time_shift_alpha", None)
 
 
-def summarize(root: Path, *, by: Sequence[str], evaluation: str) -> Iterator[tuple[str | float | int, ...]]:
-    # Resolve list indices such as policy.backbone.down_dims[0] once for the table.
-    variant_paths = [re.sub(r"\[(-?\d+)\]", r".\1", key).split(".") for key in by]
-    groups: dict[tuple[str, ...], tuple[dict[str, Any], dict[int, dict[str, Any]]]] = {}
-    plans: dict[tuple[str, str], tuple[dict[str, Any], list[tuple[int, list[int]]]]] = {}
+def group_runs(paths: Iterable[Path], variant_paths: Sequence[Sequence[str]]) -> RunGroups:
+    """Pair trials across policies and check experiment settings across training seeds."""
+    groups: RunGroups = {}
+    plans: dict[tuple[str, str], tuple[dict[str, Any], EpisodePlan]] = {}
 
-    for path in sorted(root.rglob(f"eval/{evaluation}/result_details.json")):
+    for path in paths:
         result = json.loads(path.read_text())
         if "statistics" not in result:
             raise ValueError(f"Incomplete evaluation: {path}")
@@ -82,16 +85,20 @@ def summarize(root: Path, *, by: Sequence[str], evaluation: str) -> Iterator[tup
         cfg = result["config"]
         cfg.update(protocol=result["protocol"], global_step=result["global_step"], weights=result["weights"])
         task = (result["protocol"]["simulator"], cfg["task_name"])
-        group = (*task, cfg["policy_name"], *(variant_value(cfg, parts) for parts in variant_paths))
-        seed = cfg["training"]["seed"]
+        variants = (variant_value(cfg, parts) for parts in variant_paths)
+        group = (*task, cfg["policy_name"], *variants)
+        train_seed = cfg["training"]["seed"]
 
         remove_run_settings(cfg)
-        reference, runs = groups.setdefault(group, (cfg, {}))
-        if seed in runs:
-            raise ValueError(f"{group} repeats training seed {seed}. Select one --eval or split variants with --by.")
+        reference_cfg, runs = groups.setdefault(group, (cfg, {}))
+        if train_seed in runs:
+            raise ValueError(
+                f"{group} repeats training seed {train_seed}. Select one --eval or split variants with --by."
+            )
 
         # Identical seeds only pair trials under the same scene and dynamics settings.
-        scene = {k: v for k, v in cfg["protocol"]["env_kwargs"].items() if k not in POLICY_ENV_KEYS}
+        env_kwargs = cfg["protocol"]["env_kwargs"]
+        scene = {key: value for key, value in env_kwargs.items() if key not in POLICY_ENV_KEYS}
         episode_plan = [
             (seed_result["eval_seed"], [trial["episode_seed"] for trial in seed_result["episodes"]])
             for seed_result in result["seed_results"]
@@ -102,19 +109,28 @@ def summarize(root: Path, *, by: Sequence[str], evaluation: str) -> Iterator[tup
         if episode_plan != ref_plan:
             raise ValueError(f"Different episode plans for {task}. Check {path} or select one --eval.")
 
-        if reference != cfg:
+        if reference_cfg != cfg:
             raise ValueError(f"Inconsistent settings in {group}. Check {path} or split variants with --by.")
-        runs[seed] = result["statistics"]
+        runs[train_seed] = result["statistics"]
 
+    return groups
+
+
+def summarize(root: Path, *, by: Sequence[str], evaluation: str) -> Iterator[tuple[str | float | int, ...]]:
+    # Resolve list indices such as policy.backbone.down_dims[0] once for the table.
+    variant_paths = [re.sub(r"\[(-?\d+)\]", r".\1", key).split(".") for key in by]
+    paths = sorted(root.rglob(f"eval/{evaluation}/result_details.json"))
+    groups = group_runs(paths, variant_paths)
     if not groups:
         raise FileNotFoundError(f"No eval/{evaluation}/result_details.json under {root}")
 
     for group, (cfg, runs) in sorted(groups.items()):
-        # Each model contributes one success rate, already averaged over its evaluation seeds.
-        success_rates = [100 * stats["success_rate_mean"] for stats in runs.values()]
+        # Each trained model contributes one rate, already averaged over its evaluation seeds.
+        success_pct = [100 * stats["success_rate_mean"] for stats in runs.values()]
         steps_by_seed = [stats["avg_steps"] for stats in runs.values() if stats["avg_steps"] is not None]
         train_seeds = " ".join(map(str, sorted(runs)))
-        success_std = round(stdev(success_rates), 2) if len(success_rates) > 1 else ""
+        train_std_pp = round(stdev(success_pct), 2) if len(success_pct) > 1 else ""
+
         num_demos = len({episode[0] for episode in cfg["training_windows"]["episodes"]})
         num_episodes = next(iter(runs.values()))["n_episodes"]
 
@@ -123,8 +139,8 @@ def summarize(root: Path, *, by: Sequence[str], evaluation: str) -> Iterator[tup
             train_seeds,
             num_demos,
             num_episodes,
-            round(mean(success_rates), 2),
-            success_std,
+            round(mean(success_pct), 2),
+            train_std_pp,
             round(mean(steps_by_seed), 2) if steps_by_seed else "",
         )
 

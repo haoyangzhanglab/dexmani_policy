@@ -1,8 +1,7 @@
 """Temporal action VAE with a GRU encoder and an MLP segment decoder."""
 
-import torch
 from einops import rearrange
-from torch import nn
+from torch import Tensor, nn
 
 from dexmani_policy.models.layers import build_mlp
 
@@ -25,10 +24,10 @@ class TemporalVAE(nn.Module):
         self.posterior = nn.Linear(hidden_dim, 2 * latent_dim)
         self.decoder = build_mlp([latent_dim, hidden_dim, hidden_dim, segment_length * action_dim], activation=nn.ReLU)
 
-    def encode(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def encode(self, actions: Tensor) -> tuple[Tensor, Tensor]:
         segments = self.embedding(actions.transpose(1, 2)).transpose(1, 2)
         history, _ = self.gru(segments)
         return self.posterior(history).chunk(2, dim=-1)
 
-    def decode(self, latent: torch.Tensor) -> torch.Tensor:
+    def decode(self, latent: Tensor) -> Tensor:
         return rearrange(self.decoder(latent), "b segment (step d) -> b (segment step) d", step=self.segment_length)

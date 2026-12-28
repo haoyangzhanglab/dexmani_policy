@@ -7,68 +7,16 @@ from typing import TYPE_CHECKING, Any, cast
 
 import torch
 from torch import Tensor
-from torch.nn import functional as F
 
 from dexmani_policy.common.observations import PolicyBatch
-from dexmani_policy.common.validation import positive_int
 from dexmani_policy.models.action.backbones.gr00t_dit import GR00TDiT
-from dexmani_policy.models.action.denoising.base import ActionDenoiser
-from dexmani_policy.models.action.denoising.flow import flow_matching_pair
+from dexmani_policy.models.action.denoising.gr00t_flowmatch import FlowMatchingActionHead
 from dexmani_policy.models.obs.rgb.build import build_rgb_encoder, resolve_rgb_architecture
 from dexmani_policy.policies.base import BasePolicy
 from dexmani_policy.training.initialization import initialize_policy
 
 if TYPE_CHECKING:
     from dexmani_policy.datasets.demo import DemoDataset
-
-
-def sample_time(actions: Tensor) -> Tensor:
-    """Reverse the capped Beta(1.5, 1) draw in HIVE-Bench Eq. 3, with noise at t=0."""
-    # Use (0, 1] for the inverse CDF so the last time bucket stays below t=1.
-    cap = 0.999
-    beta = (1 - torch.rand(len(actions), device=actions.device)).pow(2 / 3)
-    return (cap - beta.clamp_max(cap)) / cap
-
-
-class FlowMatchingActionHead(ActionDenoiser):
-    """Fit a straight noise-to-action path and integrate its velocity with Euler steps."""
-
-    def __init__(
-        self, model: GR00TDiT, action_repeat: int, num_timestep_buckets: int, num_inference_steps: int
-    ) -> None:
-        super().__init__(model, num_inference_steps, action_repeat)
-        self.num_timestep_buckets = positive_int(num_timestep_buckets, "num_timestep_buckets")
-
-    def forward(self, visual_tokens: Tensor, state: Tensor | None, actions: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
-        actions = self.repeat_actions(visual_tokens, actions)
-        cond = self.model.prepare_condition(visual_tokens, state, self.action_repeat)
-
-        # Interpolate at continuous flow time. Only the DiT input uses integer buckets.
-        t = sample_time(actions)
-        x_t, v_target = flow_matching_pair(actions, torch.randn_like(actions), t)
-        bucket = (t * self.num_timestep_buckets).long()
-
-        v_pred = self.model(x_t, bucket, *cond)
-        return F.mse_loss(v_pred.float(), v_target.float()), {}
-
-    @torch.no_grad()
-    def conditional_sample(
-        self,
-        visual_tokens: Tensor,
-        state: Tensor | None,
-        *,
-        noise: Tensor | None = None,
-        generator: torch.Generator | None = None,
-    ) -> Tensor:
-        cond = self.model.prepare_condition(visual_tokens, state)
-        x_t = self.initial_sample(visual_tokens, noise, generator)
-        steps = self.num_inference_steps
-        buckets = torch.arange(steps, device=x_t.device) * self.num_timestep_buckets // steps
-
-        for bucket in buckets:
-            v_pred = self.model(x_t, bucket.expand(len(x_t)), *cond)
-            x_t = torch.add(x_t, v_pred, alpha=1 / steps)
-        return x_t
 
 
 class HivePolicy(BasePolicy):
@@ -130,19 +78,22 @@ class HivePolicy(BasePolicy):
     def forward(self, batch: PolicyBatch) -> tuple[Tensor, dict[str, Tensor]]:
         obs = batch["obs"]
         actions = self.encode_actions(batch["action"])
-        return self.action_decoder(self.encode_obs(obs), self.normalize_state(obs), actions)
+        visual_tokens = self.encode_obs(obs)
+        state = self.normalize_state(obs)
+        return self.action_decoder(visual_tokens, state, actions)
 
     @torch.no_grad()
     def predict_action(
         self, obs_dict: dict[str, Tensor], *, generator: torch.Generator | None = None, noise: Tensor | None = None
     ) -> Tensor:
-        actions = self.action_decoder.conditional_sample(
-            self.encode_obs(obs_dict), self.normalize_state(obs_dict), noise=noise, generator=generator
-        )
+        visual_tokens = self.encode_obs(obs_dict)
+        state = self.normalize_state(obs_dict)
+        actions = self.action_decoder.conditional_sample(visual_tokens, state, noise=noise, generator=generator)
 
         # Preserve nonfinite values for the runtime's physical action check.
         bounded = actions.clamp(*self.action_bounds.unbind())
-        return self.decode_actions(torch.where(actions.isfinite(), bounded, actions))
+        actions = torch.where(actions.isfinite(), bounded, actions)
+        return self.decode_actions(actions)
 
 
 def initialize_hive_policy(cfg: dict[str, Any], dataset: DemoDataset) -> HivePolicy:
@@ -155,16 +106,18 @@ def initialize_hive_policy(cfg: dict[str, Any], dataset: DemoDataset) -> HivePol
         raise ValueError("HivePolicy accepts RGB alone or with joint_state or proprio")
 
     del cfg["vision_architectures"]
-    source = cfg["initialization"]["rgb"]
-    resolve_rgb_architecture(encoder["rgb"], source)
-    policy = deepcopy(cfg["policy"])
-    policy["encoder"]["rgb"]["weights"] = source
-    model = cast(HivePolicy, initialize_policy(dict(cfg, policy=policy), dataset))
+    rgb_weights = cfg["initialization"]["rgb"]
+    resolve_rgb_architecture(encoder["rgb"], rgb_weights)
+
+    policy_cfg = deepcopy(cfg["policy"])
+    policy_cfg["encoder"]["rgb"]["weights"] = rgb_weights
+    model = cast(HivePolicy, initialize_policy(dict(cfg, policy=policy_cfg), dataset))
 
     # Nearly constant joints occupy a much narrower interval than [-1, 1].
     values = dataset.cache.get(dataset.action_key)
     if values is None:
         values = dataset.episode_store.read_episodes(dataset.action_key, dataset.episode_mask)
     actions = torch.as_tensor(values, device=model.action_bounds.device)
-    model.action_bounds.copy_(torch.stack(torch.aminmax(model.encode_actions(actions), dim=0)))
+    bounds = torch.aminmax(model.encode_actions(actions), dim=0)
+    model.action_bounds.copy_(torch.stack(bounds))
     return model

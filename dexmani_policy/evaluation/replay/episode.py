@@ -5,19 +5,35 @@ import warnings
 from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 from dexmani_policy.common.actions import validate_control_dt
-from dexmani_policy.common.io import write_json
+from dexmani_policy.common.io import output_path, write_json
 from dexmani_policy.evaluation import CAMERA_MODALITIES, EXPORT_MODALITIES
-from dexmani_policy.evaluation.recording import load_replay, output_path
-
-from .dexjoco import DexJoCoReplay
-from .dexmani_sim import DexManiSimReplay
-from .frames import camera_views, export_frames
+from dexmani_policy.evaluation.recording import load_replay
+from dexmani_policy.evaluation.replay.dexjoco import DexJoCoReplay
+from dexmani_policy.evaluation.replay.dexmani_sim import DexManiSimReplay
+from dexmani_policy.evaluation.replay.frames import export_frames
 
 REPLAYS: dict[str, type[DexManiSimReplay | DexJoCoReplay]] = {"dexmani_sim": DexManiSimReplay, "dexjoco": DexJoCoReplay}
+
+
+def camera_views(views: tuple[str, ...], task: str, cameras: Sequence[str]) -> tuple[str, ...]:
+    if tuple(cameras) == ("all",):
+        return views
+    if not cameras or not set(cameras).issubset(views):
+        raise ValueError(f"Available cameras for {task}: {list(views)}")
+    return tuple(dict.fromkeys(cameras))
+
+
+def validate_replay_actions(actions: NDArray[Any], action_dim: int) -> None:
+    if actions.shape[1:] != (action_dim,) or not len(actions):
+        raise ValueError(f"Expected replay actions with shape (steps>0, {action_dim}), got {actions.shape}")
+    if actions.dtype.kind not in "fiu" or not np.isfinite(actions).all():
+        raise ValueError("Replay actions must be finite real numbers")
 
 
 def replay_episode(
@@ -64,11 +80,10 @@ def replay_episode(
         "episode_index": episode_index,
     }
 
-    views = (
-        camera_views(replay_cls.views(task), task, cameras)
-        if selected_modalities.intersection(CAMERA_MODALITIES)
-        else ()
-    )
+    views: tuple[str, ...] = ()
+    if selected_modalities.intersection(CAMERA_MODALITIES):
+        views = camera_views(replay_cls.views(task), task, cameras)
+
     replay_context = replay_cls.open(
         protocol,
         state,
@@ -80,7 +95,9 @@ def replay_episode(
 
     if output_dir is None:
         name = f"episode_{episode_index:03d}_{width}x{height}"
-        output_dir = directory / "exports" / f"seed_{eval_seed}" / (name + "_rrd" if rrd else name)
+        if rrd:
+            name += "_rrd"
+        output_dir = directory / "exports" / f"seed_{eval_seed}" / name
     output = output_path(output_dir)
 
     with TemporaryDirectory(dir=output.parent, prefix=f".{output.name}-") as temporary:
@@ -88,13 +105,7 @@ def replay_episode(
         with replay_context as scene:
             metadata["action_space"] = scene.action_space
             validate_control_dt(scene.dt, protocol["control_dt_s"])
-
-            if actions.shape[1:] != (scene.action_dim,) or not len(actions):
-                raise ValueError(
-                    f"Expected replay actions with shape (steps>0, {scene.action_dim}), got {actions.shape}"
-                )
-            if actions.dtype.kind not in "fiu" or not np.isfinite(actions).all():
-                raise ValueError("Replay actions must be finite real numbers")
+            validate_replay_actions(actions, scene.action_dim)
 
             frames, outcome = export_frames(
                 staging,

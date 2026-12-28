@@ -1,7 +1,7 @@
 """Batch and sampling conventions shared by action denoisers."""
 
 import torch
-from torch import nn
+from torch import Tensor, nn
 
 from dexmani_policy.common.validation import positive_int
 
@@ -18,17 +18,15 @@ class ActionDenoiser(nn.Module):
         self.num_inference_steps = positive_int(num_inference_steps, "num_inference_steps")
         self.action_repeat = positive_int(action_repeat, "action_repeat")
 
-    def repeat_actions(self, cond: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
-        """Draw independent noise per repeat while keeping one context per observation."""
+    def repeat_actions(self, cond: Tensor, actions: Tensor) -> Tensor:
+        """Repeat action targets for independent noise draws while sharing observation features."""
         # A single target step would otherwise broadcast across the full horizon.
         expected = (len(cond), *self.noise_shape)
         if actions.shape != expected:
             raise ValueError(f"Expected actions of shape {expected}, got {tuple(actions.shape)}")
         return actions if self.action_repeat == 1 else actions.repeat_interleave(self.action_repeat, dim=0)
 
-    def initial_sample(
-        self, cond: torch.Tensor, noise: torch.Tensor | None, generator: torch.Generator | None
-    ) -> torch.Tensor:
+    def initial_sample(self, cond: Tensor, noise: Tensor | None, generator: torch.Generator | None) -> Tensor:
         """Start in the decoder's coordinates, which may be latent or quantized."""
         shape = (len(cond), *self.noise_shape)
         if noise is not None:

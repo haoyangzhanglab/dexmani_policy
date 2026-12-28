@@ -1,10 +1,10 @@
-"""Resolve and build the RGB backbone for Diffusion Policy."""
+"""Resolve pretrained RGB architectures and build image encoders."""
 
 from collections.abc import Sequence
 from os.path import expanduser
 from typing import Any, Literal
 
-from .base import RGBEncoder
+from dexmani_policy.models.obs.rgb.base import RGBEncoder
 
 
 def resolve_rgb_architecture(rgb: dict[str, Any], source: str | None) -> None:
@@ -28,10 +28,10 @@ def build_rgb_encoder(
     del config["interpolation"], config["antialias"]
 
     if name == "resnet":
-        from .resnet import ResNetEncoder
+        from dexmani_policy.models.obs.rgb.resnet import ResNetEncoder
 
         return ResNetEncoder(**architecture, **config)
 
-    from .vit import ViTEncoder
+    from dexmani_policy.models.obs.rgb.vit import ViTEncoder
 
     return ViTEncoder(name, architecture=architecture, image_size=image_size, **config)

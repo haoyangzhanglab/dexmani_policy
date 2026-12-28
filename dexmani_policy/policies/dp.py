@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 from einops import rearrange
-from torch import nn
+from torch import Tensor, nn
 
 from dexmani_policy.models.action.backbones.unet1d import ConditionalUnet1D
 from dexmani_policy.models.action.denoising.diffusion import DiffusionDecoder
@@ -35,14 +35,16 @@ class RGBStateEncoder(nn.Module):
         super().__init__()
         self.rgb_encoder = build_rgb_encoder(**rgb)
         self.state_encoder = StateEncoder(state_dim, state_out_dim, n_obs_steps, state_dropout_prob)
+
         self.state_key = state_key
         self.n_obs_steps = n_obs_steps
         self.out_dim = n_obs_steps * (self.rgb_encoder.out_dim + self.state_encoder.out_dim)
 
-    def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
+    def forward(self, obs: dict[str, Tensor]) -> Tensor:
         rgb_features = self.rgb_encoder(obs["rgb"])
         state_features = self.state_encoder(obs[self.state_key])
-        return rearrange(torch.cat((rgb_features, state_features), dim=-1), "(b t) d -> b (t d)", t=self.n_obs_steps)
+        frame_features = torch.cat((rgb_features, state_features), dim=-1)
+        return rearrange(frame_features, "(b t) d -> b (t d)", t=self.n_obs_steps)
 
 
 class DiffusionPolicy(DenoisingPolicy):
@@ -62,7 +64,9 @@ class DiffusionPolicy(DenoisingPolicy):
         center_rotvec: bool = False,
     ) -> None:
         super().__init__(horizon, n_obs_steps, center_rotvec=center_rotvec)
+
         self.obs_encoder = RGBStateEncoder(n_obs_steps=n_obs_steps, **encoder)
+
         model = ConditionalUnet1D(
             horizon=horizon, input_dim=action_dim, context_dim=self.obs_encoder.out_dim, **backbone
         )
@@ -74,14 +78,14 @@ class DiffusionPolicy(DenoisingPolicy):
 
 def initialize_dp(cfg: dict[str, Any], dataset: DemoDataset) -> nn.Module:
     """Save the RGB architecture so restoring a policy needs no external vision weights."""
-    # Hydra has resolved the chosen backbone. Unused options must not affect experiment comparisons.
+    # Exclude unused backbones from experiment comparisons.
     del cfg["vision_options"]
     rgb_weights = cfg["initialization"]["rgb"]
     rgb = cfg["policy"]["encoder"]["rgb"]
     resolve_rgb_architecture(rgb, rgb_weights)
 
     if rgb_weights is not None and rgb["name"] != "resnet":
-        # Only a fresh DINO run reads external weights. Keep them out of the saved architecture.
+        # DINO needs the external weights only for initialization.
         policy_cfg = deepcopy(cfg["policy"])
         policy_cfg["encoder"]["rgb"]["weights"] = rgb_weights
         return initialize_policy(dict(cfg, policy=policy_cfg), dataset)

@@ -4,11 +4,11 @@ from functools import partial
 from typing import Any, Literal
 
 import torch
-from torch import nn
+from torch import Tensor, nn
 from torchvision.models import get_model
 from torchvision.ops import FrozenBatchNorm2d
 
-from .base import RGBEncoder
+from dexmani_policy.models.obs.rgb.base import RGBEncoder
 
 
 class SpatialSoftmax(nn.Module):
@@ -18,7 +18,7 @@ class SpatialSoftmax(nn.Module):
         super().__init__()
         self.heatmaps = nn.Conv2d(channels, num_keypoints, kernel_size=1, bias=False)
 
-    def forward(self, features: torch.Tensor) -> torch.Tensor:
+    def forward(self, features: Tensor) -> Tensor:
         logits = self.heatmaps(features)
         height, width = logits.shape[-2:]
         if height * width == 1:
@@ -26,7 +26,10 @@ class SpatialSoftmax(nn.Module):
                 "SpatialSoftmax produces constant keypoints on 1x1 heatmaps. Increase image_size or set readout=avg."
             )
 
-        weights = logits.flatten(2).softmax(dim=-1, dtype=torch.float32).view_as(logits)
+        # Normalize over the whole image before marginalizing either spatial axis.
+        weights = logits.flatten(2).softmax(dim=-1, dtype=torch.float32)
+        weights = weights.view_as(logits)
+
         x = torch.linspace(-1, 1, width, device=logits.device)
         y = torch.linspace(-1, 1, height, device=logits.device)
         mean_x = (weights.sum(dim=2) * x).sum(dim=-1)
@@ -81,7 +84,9 @@ class ResNetEncoder(RGBEncoder):
         state = dict(trunk.named_parameters()) if self.norm_mode == "group_norm" else trunk.state_dict()
         self.backbone.load_state_dict(state)
 
-    def forward(self, rgb: torch.Tensor) -> torch.Tensor:
+    def forward(self, rgb: Tensor) -> Tensor:
         # Match the convolution weights' layout for fused AdamW on CUDA.
-        feature_map = self.backbone(self.preprocess(rgb).contiguous())
-        return self.proj(self.pool(feature_map))
+        images = self.preprocess(rgb).contiguous()
+        feature_map = self.backbone(images)
+        features = self.pool(feature_map)
+        return self.proj(features)

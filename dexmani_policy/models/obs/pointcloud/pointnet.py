@@ -1,7 +1,7 @@
 """Global, per-point and multi-stage PointNet features."""
 
 import torch
-from torch import nn
+from torch import Tensor, nn
 from torch.nn import functional as F
 
 from dexmani_policy.models.layers import build_mlp
@@ -24,8 +24,9 @@ class GlobalPointNetEncoder(nn.Module):
         self.out_dim = output_channels
         self.mlp, self.output_projection = build_pointnet_layers(input_channels, output_channels)
 
-    def forward(self, pointcloud: torch.Tensor) -> torch.Tensor:
-        return self.output_projection(self.mlp(pointcloud).max(dim=-2).values)
+    def forward(self, pointcloud: Tensor) -> Tensor:
+        pooled = self.mlp(pointcloud).max(dim=-2).values
+        return self.output_projection(pooled)
 
 
 class PointNetTokenEncoder(nn.Sequential):
@@ -51,19 +52,21 @@ class MultiStagePointNetEncoder(nn.Module):
             nn.Conv1d(hidden_channels * 2, hidden_channels, 1) for _ in range(num_layers)
         )
 
-    def forward(self, pointcloud: torch.Tensor) -> torch.Tensor:
+    def forward(self, pointcloud: Tensor) -> Tensor:
         point_features = F.relu(self.input_projection(pointcloud.transpose(1, 2)))
 
         stage_features = []
-        for point_layer, global_fusion_layer in zip(self.point_layers, self.global_fusion_layers):
+        for point_layer, fusion in zip(self.point_layers, self.global_fusion_layers):
             point_features = F.relu(point_layer(point_features))
-            pooled_features = point_features.amax(dim=-1, keepdim=True)
+            pooled = point_features.amax(dim=-1, keepdim=True)
 
-            point_weight, global_weight = global_fusion_layer.weight.chunk(2, dim=1)
+            # Project the global context once per cloud instead of once per point.
+            point_weight, global_weight = fusion.weight.chunk(2, dim=1)
             local_features = F.conv1d(point_features, point_weight)
-            global_context = F.conv1d(pooled_features, global_weight, global_fusion_layer.bias)
+            global_context = F.conv1d(pooled, global_weight, fusion.bias)
 
             point_features = F.relu(local_features + global_context)
             stage_features.append(point_features)
 
-        return self.output_projection(torch.cat(stage_features, dim=1)).amax(dim=-1)
+        features = self.output_projection(torch.cat(stage_features, dim=1))
+        return features.amax(dim=-1)

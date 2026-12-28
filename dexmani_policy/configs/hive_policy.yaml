@@ -4,11 +4,12 @@ defaults:
   - platform: dexmani_sim
 
 policy_name: hive_policy
+
 horizon: 16
 n_obs_steps: 1
-n_action_steps: 8
+n_action_steps: 8  # 训练窗口末尾最多补 n_action_steps - 1 帧。
 
-vision: dinov2  # dinov2 或 dinov3
+vision: dinov2
 vision_architectures:
   dinov2: null  # 从预训练权重目录读取。
   dinov3: {model_name: vit_small_patch16_dinov3}
@@ -18,7 +19,7 @@ initialization:
   rgb: data/pretrained/${vision}-small
 
 dataset:
-  sensor_modalities: ["${policy.encoder.state_key}", rgb]  # 仅支持 RGB 或 RGB 加本体状态，纯视觉使用 [rgb]。
+  sensor_modalities: ["${policy.encoder.state_key}", rgb]  # 纯视觉实验设为 [rgb]。
 
 normalization:
   action: limits
@@ -28,10 +29,11 @@ policy:
 
   encoder:
     state_key: joint_state  # DexJoCo 使用 proprio。
+
     rgb:
       name: ${vision}
       architecture: ${vision_architectures.${vision}}
-      tune_mode: freeze  # freeze、full 或 lora
+      tune_mode: freeze  # 只冻结视觉骨干，可切换为 full 或 lora。
 
       image_size: [224, 224]
       image_mean: [0.485, 0.456, 0.406]
@@ -49,10 +51,10 @@ policy:
     mlp_ratio: 4.0
     dropout: 0.2
     num_future_tokens: 32
-    state_dropout_prob: 0.0  # 训练时按观测丢弃整个状态 token，同一观测的所有动作副本共享。
+    state_dropout_prob: 0.0  # 同一观测的动作副本共享状态 token 的丢弃掩码。
 
   decoder:
-    action_repeat: 2  # 每条动作轨迹独立加噪的次数，复用观测特征。
+    action_repeat: 2  # 各副本独立加噪，共享观测特征。
     num_timestep_buckets: 1000
     num_inference_steps: 10
 
@@ -63,7 +65,8 @@ optimizer:
   lr: 1.0e-4
   weight_decay: 1.0e-3
   betas: [0.9, 0.95]
-  obs_lr: 1.0e-5
+
+  obs_lr: 1.0e-5  # 设为 0 冻结整个观测编码器。
   obs_weight_decay: 1.0e-6
 
 training:
@@ -71,5 +74,6 @@ training:
   lr_warmup_steps: 5000
   lr_min_ratio: 0.005
   max_grad_norm: 1.0
+
   use_bfloat16: false
   compile_mode: reduce-overhead

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 from numpy.typing import NDArray
+from torch import Tensor, nn
 from torch.nn import functional as F
 from typing_extensions import NotRequired, TypedDict
 
@@ -16,17 +17,9 @@ if TYPE_CHECKING:
 class PolicyBatch(TypedDict):
     """A history of sensor frames paired with its full action window."""
 
-    obs: dict[str, torch.Tensor]
-    action: torch.Tensor
-    action_valid: NotRequired[torch.Tensor]
-
-
-class CordViPBatch(TypedDict):
-    """Joint-history supervision with optional per-point contact labels."""
-
-    obs: dict[str, torch.Tensor]
-    joint_history_mask: torch.Tensor
-    contact_map: NotRequired[torch.Tensor]
+    obs: dict[str, Tensor]
+    action: Tensor
+    action_valid: NotRequired[Tensor]
 
 
 FIXED_VECTOR_WIDTHS = {"joint_state": 19, "camera_intrinsic": 9, "camera_extrinsic": 12}
@@ -43,29 +36,33 @@ def observation_tensors(
     batch: dict[str, NDArray[Any]],
     rgb_config: dict[str, Any] | None,
     *,
-    color_aug: torch.nn.Module | None = None,
+    color_aug: nn.Module | None = None,
     seeds: Sequence[int] = (),
-) -> dict[str, torch.Tensor]:
-    """Convert a sensor batch and fit RGB to the encoder before padding."""
+) -> dict[str, Tensor]:
+    """Keep sensor histories in [B, T, ...] order and return RGB as [B, T, C, H, W]."""
     obs = {key: torch.from_numpy(values) for key, values in batch.items()}
     if "rgb" not in obs:
         return obs
 
     assert rgb_config is not None
     rgb = obs["rgb"].movedim(-1, 2)
+
+    # Fit the complete image without changing its aspect ratio.
     target_h, target_w = rgb_config["image_size"]
     src_h, src_w = rgb.shape[-2:]
     scale = min(target_h / src_h, target_w / src_w)
-    resized_hw = max(1, round(src_h * scale)), max(1, round(src_w * scale))
+    resized_h = max(1, round(src_h * scale))
+    resized_w = max(1, round(src_w * scale))
 
-    if resized_hw != (src_h, src_w):
-        rgb = F.interpolate(
+    if (resized_h, resized_w) != (src_h, src_w):
+        resized = F.interpolate(
             rgb.flatten(0, 1),
-            size=resized_hw,
+            size=(resized_h, resized_w),
             mode=rgb_config["interpolation"],
             align_corners=False,
             antialias=rgb_config["antialias"],
-        ).unflatten(0, rgb.shape[:2])
+        )
+        rgb = resized.unflatten(0, rgb.shape[:2])
 
     if color_aug is not None:
         # Share color jitter across a window and exclude padding from color statistics.
@@ -74,7 +71,7 @@ def observation_tensors(
                 torch.default_generator.manual_seed(seed)
                 window.copy_(color_aug(window))
 
-    pad_h, pad_w = target_h - resized_hw[0], target_w - resized_hw[1]
+    pad_h, pad_w = target_h - resized_h, target_w - resized_w
     if pad_h or pad_w:
         top, left = pad_h // 2, pad_w // 2
         rgb = F.pad(rgb, (left, pad_w - left, top, pad_h - top))

@@ -83,7 +83,8 @@ class EpisodeStore:
             if source != key:
                 self.processing[key] = self.processing[source]
 
-            array = self.data[key] = fields[source]
+            array = fields[source]
+            self.data[key] = array
             width = None
             if key in POINT_CLOUD_FIELDS:
                 # Hand and object geometry always uses XYZ, including contact pretraining.
@@ -120,40 +121,48 @@ class EpisodeStore:
     def training_windows(self, mask: NDArray[np.bool_], count: int) -> dict[str, Any]:
         """Bind selected segments and their supervision to the checkpoint."""
         windows: dict[str, Any] = {"episodes": self.episode_ranges(mask), "num_windows": count}
-        if self.is_real:
-            attrs = self.attrs
-            windows.update(supervision=attrs["supervision"], holdout_ids=sorted(attrs["holdout_ids"]))
-            for name in dict.fromkeys(attrs["source_episodes"][i] for i in np.flatnonzero(mask)):
-                source = attrs["source_metadata"][name]
-                used = {k: v for k, v in source.get("annotations", {}).items() if k in self.data}
-                if used:
-                    windows.setdefault("annotations", {})[source["episode_id"]] = used
+        if not self.is_real:
+            return windows
+
+        attrs = self.attrs
+        windows.update(supervision=attrs["supervision"], holdout_ids=sorted(attrs["holdout_ids"]))
+
+        # Several segments may share the same Raw annotations.
+        selected = (attrs["source_episodes"][i] for i in np.flatnonzero(mask))
+        for name in dict.fromkeys(selected):
+            source = attrs["source_metadata"][name]
+            annotations = source.get("annotations", {})
+            used = {key: value for key, value in annotations.items() if key in self.data}
+            if used:
+                windows.setdefault("annotations", {})[source["episode_id"]] = used
         return windows
 
     def split(
         self, data: dict[str, Any], min_frames: int
     ) -> tuple[NDArray[np.bool_], list[str | int], list[str | int]]:
         """Split source demonstrations once and keep every segment of a source together."""
-        order = list(dict.fromkeys(self.episode_ids))
+        source_ids = list(dict.fromkeys(self.episode_ids))
         if self.is_real:
-            order.sort()  # Real UUIDs do not depend on export order or directory names.
+            source_ids.sort()  # Real UUIDs do not depend on export order or directory names.
             if self.attrs["supervision"] is None:
                 raise ValueError("Real pretraining requires the policy's action-supervised Zarr")
-        np.random.default_rng(data["seed"]).shuffle(order)
-        usable = self.episode_lengths >= min_frames
-        eligible = {uid for uid, ok in zip(self.episode_ids, usable) if ok}
+
+        np.random.default_rng(data["seed"]).shuffle(source_ids)
+        usable_segments = self.episode_lengths >= min_frames
+        eligible_ids = {uid for uid, keep in zip(self.episode_ids, usable_segments) if keep}
 
         # Reserve whole sources before filtering so holdouts are independent of the policy window.
-        split = len(order) - data["val_episodes"]
+        val_start = len(source_ids) - data["val_episodes"]
         budget = data["max_train_episodes"]
-        if not 0 < split <= len(order) or (budget is not None and budget < 1):
+        if not 0 < val_start <= len(source_ids) or (budget is not None and budget < 1):
             raise ValueError("Need at least one training source after reserving holdouts")
 
-        train_ids = [uid for uid in order[:split] if uid in eligible][:budget]
+        train_ids = [uid for uid in source_ids[:val_start] if uid in eligible_ids][:budget]
         if not train_ids:
             raise ValueError(f"No usable training source (min_frames={min_frames})")
-        train_mask = usable & np.isin(self.episode_ids, train_ids)
-        return train_mask, train_ids, order[split:]
+
+        train_mask = usable_segments & np.isin(self.episode_ids, train_ids)
+        return train_mask, train_ids, source_ids[val_start:]
 
     def read_episodes(self, key: str, episode_mask: NDArray[np.bool_]) -> NDArray[Any]:
         """Pack a split once, before DataLoader workers fork. Windows use independent gathers."""
@@ -166,11 +175,11 @@ class EpisodeStore:
         chunk_bytes = chunk_rows * prod(array.shape[1:]) * array.dtype.itemsize
         rows_per_read = chunk_rows * max(1, (8 << 20) // chunk_bytes)
 
-        offset = 0
+        packed_start = 0
         for start, stop in self.chunk_ranges(episode_mask, rows_per_read):
-            end = offset + (stop - start)
-            self.read_chunk(key, start, stop, out=values[offset:end])
-            offset = end
+            packed_stop = packed_start + (stop - start)
+            self.read_chunk(key, start, stop, out=values[packed_start:packed_stop])
+            packed_start = packed_stop
         return values
 
     def read_rows(self, key: str, rows: NDArray[np.int64]) -> NDArray[Any]:

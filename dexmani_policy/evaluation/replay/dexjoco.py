@@ -82,20 +82,19 @@ class DexJoCoReplay:
         camera_data["valid_mask"] = policy_env.valid_depth(depth, far_m)
 
         if "point_cloud" in fields:
-            num_valid_points = np.count_nonzero(camera_data["valid_mask"])
-            camera_data["point_cloud"] = (
-                policy_env.depth_to_point_cloud(
+            num_valid = np.count_nonzero(camera_data["valid_mask"])
+            if num_valid:
+                camera_data["point_cloud"] = policy_env.depth_to_point_cloud(
                     camera_data["rgb"],
                     depth,
                     intrinsic=camera_data["camera_intrinsic"],
                     position=env.data.cam_xpos[cam_id],
                     rotation=env.data.cam_xmat[cam_id].reshape(3, 3),
                     far=far_m,
-                    num_points=num_valid_points,
+                    num_points=num_valid,
                 )
-                if num_valid_points
-                else np.empty((0, 6), dtype=np.float32)
-            )
+            else:
+                camera_data["point_cloud"] = np.empty((0, 6), dtype=np.float32)
 
         return camera_data
 

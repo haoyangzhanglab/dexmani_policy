@@ -7,9 +7,9 @@ normalization:
   proprio: limits
 
 dataset:
-  point_cloud_key: point_cloud  # 可选 point_cloud_dense，使用 4096 点的稠密点云。
+  point_cloud_key: point_cloud  # 4096 点输入使用 point_cloud_dense。
   augmentation_cfg:
-    state: null
+    state: null  # 关节噪声不适用于包含腕部四元数的 proprio。
 
 policy:
   encoder:
@@ -19,6 +19,6 @@ policy:
 env_runner:
   _target_: dexmani_policy.evaluation.runners.dexjoco.DexJoCoRunner
   env_kwargs:
-    randomize: null  # 默认跟随示教组（rand_obj 关闭，rand_full 开启），可显式指定 true 或 false。
+    randomize: null  # 默认跟随示教组，rand_obj 关闭，rand_full 开启。
     randomize_dynamics: false
     offsamples: 0

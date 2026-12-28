@@ -31,7 +31,9 @@ class CordViPPolicy(DenoisingPolicy):
         if action_dim != 19:
             raise ValueError("CordViP uses arm7+hand12 actions")
         super().__init__(horizon, n_obs_steps)
+
         self.obs_encoder = CordViPEncoder(n_obs_steps)
+
         model = ConditionalUnet1D(
             horizon=horizon, input_dim=action_dim, context_dim=self.obs_encoder.out_dim, **backbone
         )

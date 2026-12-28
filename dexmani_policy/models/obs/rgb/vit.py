@@ -6,11 +6,11 @@ from typing import Any, Literal
 
 import torch
 from safetensors.torch import load_model
-from torch import nn
+from torch import Tensor, nn
 from transformers import AutoConfig, AutoModel
 from transformers.utils import SAFE_WEIGHTS_NAME, cached_file
 
-from .base import RGBEncoder
+from dexmani_policy.models.obs.rgb.base import RGBEncoder
 
 
 def apply_lora(backbone: nn.Module, kind: str) -> nn.Module:
@@ -73,7 +73,6 @@ class ViTEncoder(RGBEncoder):
         if height % patch_h or width % patch_w:
             raise ValueError(f"RGB image_size {image_size} must be divisible by patch size {(patch_h, patch_w)}")
 
-        # Patch tokens follow the class token and any register tokens in both DINO encoders.
         self.num_patches = (height // patch_h) * (width // patch_w)
         self.out_dim = hidden_dim if out_dim is None else out_dim
         self.proj = nn.Identity() if self.out_dim == hidden_dim else nn.Linear(hidden_dim, self.out_dim)
@@ -89,7 +88,7 @@ class ViTEncoder(RGBEncoder):
         else:
             self.set_tune_mode(tune_mode)
 
-    def forward(self, rgb: torch.Tensor) -> torch.Tensor:
+    def forward(self, rgb: Tensor) -> Tensor:
         rgb = self.preprocess(rgb)
         if self.kind == "dinov3":
             tokens = self.backbone.forward_features(rgb)
@@ -97,7 +96,10 @@ class ViTEncoder(RGBEncoder):
             tokens = self.backbone(pixel_values=rgb, return_dict=True).last_hidden_state
 
         if self.readout == "cls":
-            return self.proj(tokens[:, 0])
+            features = tokens[:, 0]
+        else:
+            # Taking the final grid excludes both the class token and any DINO register tokens.
+            patches = tokens[:, -self.num_patches :]
+            features = patches.mean(dim=1) if self.readout == "avg" else patches
 
-        patches = tokens[:, -self.num_patches :]
-        return self.proj(patches.mean(dim=1) if self.readout == "avg" else patches)
+        return self.proj(features)

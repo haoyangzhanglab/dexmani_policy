@@ -1,7 +1,7 @@
 """Encode per-frame robot state and attach it to visual tokens."""
 
 import torch
-from torch import nn
+from torch import Tensor, nn
 
 
 class StateEncoder(nn.Sequential):
@@ -17,7 +17,7 @@ class StateEncoder(nn.Sequential):
         self.n_obs_steps = n_obs_steps
         self.state_dropout_prob = state_dropout_prob
 
-    def forward(self, state: torch.Tensor) -> torch.Tensor:
+    def forward(self, state: Tensor) -> Tensor:
         features = super().forward(state)
 
         if self.training and self.state_dropout_prob:
@@ -29,7 +29,7 @@ class StateEncoder(nn.Sequential):
         return features
 
 
-def fuse_frame_tokens(scene: torch.Tensor, state: torch.Tensor, n_obs_steps: int) -> torch.Tensor:
+def fuse_frame_tokens(scene: Tensor, state: Tensor, n_obs_steps: int) -> Tensor:
     """Append same-frame state to point or patch tokens and restore [B, T, N, D]."""
     state = state.unsqueeze(1).expand(-1, scene.size(1), -1)
     return torch.cat((scene, state), dim=-1).unflatten(0, (-1, n_obs_steps))

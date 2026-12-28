@@ -53,28 +53,35 @@ class GAPTransformer(nn.Module):
     def forward(
         self, x: Tensor, timestep: Tensor, context: Tensor, *, predict_geometry: bool = False
     ) -> Tensor | tuple[Tensor, Tensor]:
-        batch, horizon, _ = x.shape
-        # Match GAPObsEncoder's key/value order. Only the key includes a positional embedding.
+        batch_size, horizon, _ = x.shape
+
+        # The timestep joins the observation tokens with its position on the key only.
         obs_k, obs_v = context.unbind(dim=1)
-        time = self.timestep_embed(self.time_encoding(timestep.expand(batch)))[:, None]
-        obs_k = torch.cat((obs_k, time + self.timestep_pos_embed.weight), dim=1)
-        obs_v = torch.cat((obs_v, time), dim=1)
+        time_features = self.time_encoding(timestep.expand(batch_size))
+        time_token = self.timestep_embed(time_features)[:, None]
+        obs_k = torch.cat((obs_k, time_token + self.timestep_pos_embed.weight), dim=1)
+        obs_v = torch.cat((obs_v, time_token), dim=1)
 
         # Geometry queries participate in self-attention even when inference skips the Pi3 readout.
-        pi3_queries = self.pi3_query_embed.flatten(0, 1).expand(batch, -1, -1)
+        pi3_queries = self.pi3_query_embed.flatten(0, 1).expand(batch_size, -1, -1)
         tokens = torch.cat((self.action_embed(x), pi3_queries), dim=1)
-        query_pos = torch.cat((self.action_pos_embed.weight, self.pi3_query_pos_embed.flatten(0, 1)))
+        pi3_pos = self.pi3_query_pos_embed.flatten(0, 1)
+        query_pos = torch.cat((self.action_pos_embed.weight, pi3_pos))
 
         for layer in self.transformer_decoder.layers:
             value = layer.norm1(tokens)
-            query = value + query_pos
-            tokens = tokens + layer.dropout1(layer.self_attn(query, query, value, need_weights=False)[0])
+            qk = value + query_pos
+            update = layer.self_attn(qk, qk, value, need_weights=False)[0]
+            tokens = tokens + layer.dropout1(update)
 
             query = layer.norm2(tokens) + query_pos
-            tokens = tokens + layer.dropout2(layer.multihead_attn(query, obs_k, obs_v, need_weights=False)[0])
+            update = layer.multihead_attn(query, obs_k, obs_v, need_weights=False)[0]
+            tokens = tokens + layer.dropout2(update)
 
-            hidden = layer.activation(layer.linear1(layer.norm3(tokens)))
-            tokens = tokens + layer.dropout3(layer.linear2(layer.dropout(hidden)))
+            update = layer.norm3(tokens)
+            update = layer.activation(layer.linear1(update))
+            update = layer.linear2(layer.dropout(update))
+            tokens = tokens + layer.dropout3(update)
 
         actions = self.action_head(tokens[:, :horizon])
         if predict_geometry:

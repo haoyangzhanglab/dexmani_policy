@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
-from dexmani_policy.common.actions import validate_control_dt
+from dexmani_policy.common.actions import DEXJOCO_ACTION_DIM, validate_control_dt
 from dexmani_policy.evaluation.runners.base import Episode, EpisodeRunner
 
 if TYPE_CHECKING:
@@ -19,10 +19,9 @@ RNG_NAMES = ("reset_rng", "dynamics_rng", "visual_rng")
 
 
 def blend_action_overlap(previous: NDArray[np.float32], current: NDArray[np.float32]) -> None:
-    """Blend time-aligned physical actions into the new plan, preserving both endpoints."""
+    """Blend in place, anchoring the overlap at previous[0] and current[-1]."""
     from scipy.spatial.transform import Rotation
 
-    # Keep the first command from the previous plan and the last from the new one.
     current[0] = previous[0]
     if len(current) == 2:
         return
@@ -31,12 +30,13 @@ def blend_action_overlap(previous: NDArray[np.float32], current: NDArray[np.floa
     old, new = previous[1:-1], current[1:-1]
     blended = (1 - new_weight) * old + new_weight * new
 
-    # Each arm stores [xyz, rotvec, 16 fingers]. Follow the shortest rotation across ±pi.
-    for rot_start in range(3, current.shape[1], 22):
-        wrist_slice = slice(rot_start, rot_start + 3)
-        previous_rotation = Rotation.from_rotvec(old[:, wrist_slice])
-        relative_rotvec = (previous_rotation.inv() * Rotation.from_rotvec(new[:, wrist_slice])).as_rotvec()
-        blended[:, wrist_slice] = (previous_rotation * Rotation.from_rotvec(new_weight * relative_rotvec)).as_rotvec()
+    # Interpolate each wrist on SO(3) to follow the shortest rotation across ±pi.
+    for offset in range(3, current.shape[1], DEXJOCO_ACTION_DIM):
+        wrist = slice(offset, offset + 3)
+        start = Rotation.from_rotvec(old[:, wrist])
+        delta_rotvec = (start.inv() * Rotation.from_rotvec(new[:, wrist])).as_rotvec()
+        rotation_step = Rotation.from_rotvec(new_weight * delta_rotvec)
+        blended[:, wrist] = (start * rotation_step).as_rotvec()
 
     current[1:-1] = blended
 

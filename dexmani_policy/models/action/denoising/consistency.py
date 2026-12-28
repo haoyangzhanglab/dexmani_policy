@@ -8,7 +8,12 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .flow import FlowDecoder, flow_matching_pair, linear_interpolate, sample_timesteps
+from dexmani_policy.models.action.denoising.flow import (
+    FlowDecoder,
+    flow_matching_pair,
+    linear_interpolate,
+    sample_timesteps,
+)
 
 FlowTargets = tuple[Tensor, Tensor, Tensor, Tensor]  # x_t, t, target_t, v_target
 
@@ -49,35 +54,38 @@ class ConsistencyFlow(FlowDecoder):
 
     def sample_flow_targets(self, actions: Tensor) -> FlowTargets:
         t = sample_timesteps(actions, self.t_sample_mode_for_flow, num_steps=self.denoise_timesteps)
+
+        # Instantaneous velocity corresponds to a zero interval.
         target_t = torch.zeros_like(t) if self.target_t_sample_mode == "relative" else t
-        x_t, v_target = flow_matching_pair(actions, torch.randn_like(actions), t)
+        noise = torch.randn_like(actions)
+        x_t, v_target = flow_matching_pair(actions, noise, t)
         return x_t, t, target_t, v_target
 
     def sample_consistency_targets(self, actions: Tensor, cond: Tensor, ema_model: nn.Module) -> FlowTargets:
-        """Match the endpoint predicted by the EMA teacher at a later flow time.
-
-        Both samples use the same noise and demonstration. Return the student
-        input, current time, target time embedding input and target velocity.
-        """
+        """Match the EMA teacher's endpoint along the same noise-to-action path."""
         t = sample_timesteps(actions, self.t_sample_mode_for_consistency, num_steps=self.denoise_timesteps)
         dt = sample_timesteps(actions, self.dt_sample_mode_for_consistency, num_steps=self.denoise_timesteps)
         t_next = torch.clamp(t + dt, max=1.0)
 
+        # The teacher still looks a full dt ahead when t_next is clipped.
         if self.target_t_sample_mode == "relative":
             target_t = ema_target_t = dt
         else:
-            # ManiFlow clips the interpolation time only. The teacher looks one more dt ahead.
-            target_t, ema_target_t = t_next, t_next + dt
+            target_t = t_next
+            ema_target_t = t_next + dt
 
-        x0 = torch.randn_like(actions)
-        x_t = linear_interpolate(x0, actions, t)
-        x_next = linear_interpolate(x0, actions, t_next)
+        noise = torch.randn_like(actions)
+        x_t = linear_interpolate(noise, actions, t)
+        x_next = linear_interpolate(noise, actions, t_next)
 
-        # Match endpoints: x_t + (1-t) v_target = x_next + (1-t_next) v_ema.
         with torch.no_grad():
             v_ema = ema_model(x=x_next, timestep=t_next, target_t=ema_target_t, context=cond)
+
+        # Choose v_target so the student reaches the teacher's predicted action at t=1.
         x1_ema = x_next + v_ema * (1.0 - t_next[:, None, None])
-        v_target = (x1_ema - x_t) / (1.0 - t[:, None, None]).clamp_min(1e-6)
+        displacement = x1_ema - x_t
+        remaining = (1.0 - t[:, None, None]).clamp_min(1e-6)
+        v_target = displacement / remaining
         return x_t, t, target_t, v_target
 
     def forward(self, cond: Tensor, actions: Tensor, *, ema_model: nn.Module) -> tuple[Tensor, dict[str, Tensor]]:
@@ -85,7 +93,7 @@ class ConsistencyFlow(FlowDecoder):
         if batch_size < 2:
             raise ValueError("ConsistencyFlow needs at least two samples per batch to form both training groups")
 
-        # Each observation keeps one objective across all its noisy action copies.
+        # Split by observation first so all noisy copies share the same training objective.
         n_flow_obs = max(1, min(batch_size - 1, int(batch_size * self.flow_batch_ratio)))
         actions = self.repeat_actions(cond, actions)
         n_flow_paths = n_flow_obs * self.action_repeat
@@ -95,14 +103,13 @@ class ConsistencyFlow(FlowDecoder):
             actions[n_flow_paths:], cond[n_flow_obs:], ema_model
         )
 
-        v_pred = self.model(
-            x=torch.cat((x_flow, x_cons)),
-            timestep=torch.cat((t_flow, t_cons)),
-            target_t=torch.cat((target_t_flow, target_t_cons)),
-            context=cond,
-        )
+        # Preserve observation order for the shared cross-attention keys and values.
+        x_t = torch.cat((x_flow, x_cons))
+        t = torch.cat((t_flow, t_cons))
+        target_t = torch.cat((target_t_flow, target_t_cons))
+        v_pred = self.model(x=x_t, timestep=t, target_t=target_t, context=cond)
 
-        # Keep both group means differentiable so a policy can weight them independently.
+        # Each objective contributes equally regardless of its share of the batch.
         loss_flow = F.mse_loss(v_pred[:n_flow_paths].float(), v_flow.float())
         loss_cons = F.mse_loss(v_pred[n_flow_paths:].float(), v_cons.float())
         return loss_flow + loss_cons, {"loss_flow": loss_flow, "loss_consistency": loss_cons}

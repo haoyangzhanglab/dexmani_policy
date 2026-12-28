@@ -1,15 +1,14 @@
 """Encode local XYZ geometry, patch centers and a learned RGB residual."""
 
 import torch
-from torch import nn
+from torch import Tensor, nn
 
 from dexmani_policy.common.validation import positive_float
 from dexmani_policy.models.layers import build_mlp
+from dexmani_policy.models.obs.pointcloud.sampling import gather_points, subsample_points
 
-from .sampling import gather_points, subsample_points
 
-
-def pool_patch(features: torch.Tensor) -> torch.Tensor:
+def pool_patch(features: Tensor) -> Tensor:
     return torch.cat((features.mean(dim=2), features.amax(dim=2)), dim=-1)
 
 
@@ -22,7 +21,7 @@ class GeometryEmbedding(nn.Module):
         self.point_mlp = build_mlp([3, local_hidden_dim, local_hidden_dim], activate_last=True)
         self.projection = nn.Linear(2 * local_hidden_dim, channels)
 
-    def forward(self, xyz: torch.Tensor, centers: torch.Tensor) -> torch.Tensor:
+    def forward(self, xyz: Tensor, centers: Tensor) -> Tensor:
         relative_xyz = (xyz - centers.unsqueeze(2)) / self.geometry_scale
         return self.projection(pool_patch(self.point_mlp(relative_xyz)))
 
@@ -74,7 +73,7 @@ class PatchTokenizer(nn.Module):
         if not (1 <= self.num_patches <= candidates and 1 <= self.group_size <= candidates):
             raise ValueError(f"Cannot sample {self.num_patches} patches of {self.group_size} from {candidates} points")
 
-    def sample_patches(self, pointcloud: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def sample_patches(self, pointcloud: Tensor) -> tuple[Tensor, Tensor]:
         """Select FPS centers and KNN neighborhoods in XYZ, retaining all point features."""
         from pytorch3d.ops import knn_points, sample_farthest_points
 
@@ -83,12 +82,14 @@ class PatchTokenizer(nn.Module):
         with torch.autocast(device_type=pointcloud.device.type, enabled=False):
             points = subsample_points(pointcloud, self.num_points, random_start=random_start)
             xyz = points[..., :3]
+
             with torch.no_grad():
                 centers, _ = sample_farthest_points(xyz, K=self.num_patches, random_start_point=random_start)
                 neighbors = knn_points(centers, xyz, K=self.group_size, return_sorted=False).idx
+
             return gather_points(points, neighbors), centers
 
-    def forward(self, pointcloud: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, pointcloud: Tensor) -> tuple[Tensor, Tensor]:
         patches, centers = self.sample_patches(pointcloud)
         xyz, rgb = patches.split(3, dim=-1)
         geometry = self.geometry_embedding(xyz, centers) + self.position_embedding(centers)
@@ -98,10 +99,10 @@ class PatchTokenizer(nn.Module):
         rgb_residual = self.rgb_projection(pool_patch(rgb_features))
 
         if self.training and self.appearance_dropout_prob:
-            # One decision per observation window, shared across frames, patches and channels.
+            # Share the mask across frames so dropout cannot introduce artificial color changes.
             rgb_residual = rgb_residual.unflatten(0, (-1, self.n_obs_steps))
-            keep = (
-                torch.rand((rgb_residual.shape[0], 1, 1, 1), device=rgb_residual.device) >= self.appearance_dropout_prob
-            )
-            rgb_residual = (rgb_residual * keep).flatten(0, 1)
+            mask_shape = (rgb_residual.shape[0], 1, 1, 1)
+            keep_rgb = torch.rand(mask_shape, device=rgb_residual.device) >= self.appearance_dropout_prob
+            rgb_residual = (rgb_residual * keep_rgb).flatten(0, 1)
+
         return geometry + rgb_residual, centers

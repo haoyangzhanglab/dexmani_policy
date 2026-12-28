@@ -23,7 +23,7 @@ class ActionTransformer(nn.Module):
         cached: tuple[Tensor, tuple[KeyValue, ...]] | None = None,
         **time_kwargs: Tensor,
     ) -> Tensor:
-        """Use raw times and observations for training or a cached (modulation, K/V) pair for sampling."""
+        """Use per-trajectory times in training and cached conditioning during sampling."""
         if cached is None:
             modulation = self.compute_time_modulation(timestep, **time_kwargs)
             context_kv = self.iter_context_kv(context)
@@ -34,13 +34,15 @@ class ActionTransformer(nn.Module):
     def prepare_sampling(
         self, context: Tensor, timesteps: Tensor, **time_kwargs: Tensor
     ) -> Callable[[Tensor, int], Tensor]:
-        """Cache the observation and time grid for one action chunk."""
+        """Reuse each layer's observation K/V and precompute modulation over the Euler grid."""
         context_kv = tuple(self.iter_context_kv(context))
-        modulations = self.compute_time_modulation(timesteps, **time_kwargs)
+        grid_modulations = self.compute_time_modulation(timesteps, **time_kwargs)
 
         def predict(x: Tensor, step: int) -> Tensor:
+            # Keep the step axis for broadcasting across trajectories.
+            modulation = grid_modulations[step : step + 1]
             # Call the module so compile_backbone covers each denoising step.
-            return self(x, cached=(modulations[step : step + 1], context_kv))
+            return self(x, cached=(modulation, context_kv))
 
         return predict
 
@@ -66,8 +68,10 @@ class CrossAttention(nn.Module):
 
     def forward(self, x: Tensor, context_kv: KeyValue) -> Tensor:
         k, v = context_kv
-        # Fold repeats into the query axis so all r trajectories read the same observation K/V.
-        # Each query attends only to observation tokens, keeping the noisy trajectories independent.
+
+        # Folding repeats into the query axis shares observation K/V without mixing trajectories.
         q = rearrange(self.q(x), "(b r) t (h d) -> b h (r t) d", b=k.size(0), h=self.num_heads)
         update = F.scaled_dot_product_attention(self.q_norm(q), k, v)
-        return self.proj(rearrange(update, "b h (r t) d -> (b r) t (h d)", t=x.size(1)))
+
+        update = rearrange(update, "b h (r t) d -> (b r) t (h d)", t=x.size(1))
+        return self.proj(update)

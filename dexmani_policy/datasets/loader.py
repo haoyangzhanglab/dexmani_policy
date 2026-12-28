@@ -38,10 +38,11 @@ def build_dataloader(
             epoch_key, shuffle_seed = np.random.SeedSequence((seed, epoch)).generate_state(2, dtype=np.uint64)
             order = np.random.default_rng(shuffle_seed).permutation(len(dataset))
 
-            # Convert the global update range [start, stop) to batch indices within this epoch.
+            # A resumed run must skip the same windows even when it starts mid-epoch.
             first_batch = max(0, start - epoch * per_epoch)
             stop_batch = min(per_epoch, stop - epoch * per_epoch)
-            for indices in order[first_batch * batch_size : stop_batch * batch_size].reshape(-1, batch_size):
+            windows = order[first_batch * batch_size : stop_batch * batch_size]
+            for indices in windows.reshape(-1, batch_size):
                 yield indices, epoch_key
 
     # Each index already represents a full batch. Keep worker seeds independent of the model RNG.

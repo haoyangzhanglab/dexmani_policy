@@ -2,7 +2,7 @@
 
 from typing import Any
 
-import torch
+from torch import Tensor
 
 from dexmani_policy.common.actions import arm_hand_dims
 from dexmani_policy.models.action.backbones.ditx import DiTX
@@ -11,7 +11,7 @@ from dexmani_policy.models.obs.point_tokens import PointTokenizer
 from dexmani_policy.policies.base import DenoisingPolicy
 
 
-def hand_as_one_mse(prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+def hand_as_one_mse(prediction: Tensor, target: Tensor) -> Tensor:
     """Match the weight of DQ-RISE's single hand rank while retaining every joint."""
     arm_dim, hand_dim = arm_hand_dims(target.shape[-1])
     arm_sq, hand_sq = (prediction - target).square().split((arm_dim, hand_dim), dim=-1)
@@ -40,17 +40,18 @@ class FlowMatchPolicy(DenoisingPolicy):
             raise ValueError("Joint-state FlowMatch requires the 7+12 joint action layout")
 
         self.obs_encoder = PointTokenizer(n_obs_steps=n_obs_steps, **encoder)
+
         if hand_loss_as_one:
             decoder = dict(decoder, loss_fn=hand_as_one_mse)
 
-        backbone = backbone.copy()
-        factorized = backbone.pop("factorized")
+        backbone_cfg = backbone.copy()
+        factorized = backbone_cfg.pop("factorized")
         model = DiTX(
             horizon=horizon,
             action_dim=action_dim,
             n_obs_steps=n_obs_steps,
             obs_token_dim=self.obs_encoder.out_dim,
             arm_dim=arm_hand_dims(action_dim)[0] if factorized else None,
-            **backbone,
+            **backbone_cfg,
         )
         self.action_decoder = RectifiedFlow(model, **decoder)

@@ -1,4 +1,4 @@
-"""Train observation and action representations and initialize policies from their weights."""
+"""Pretrain observation encoders and action representations."""
 
 from typing import Any
 

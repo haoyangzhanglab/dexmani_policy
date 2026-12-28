@@ -3,10 +3,10 @@
 from collections.abc import Iterable, Mapping, Sequence
 
 import torch
-from torch import nn
+from torch import Tensor, nn
 
 
-def limits_affine(low: torch.Tensor, high: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def limits_affine(low: Tensor, high: Tensor) -> tuple[Tensor, Tensor]:
     low, high = low.float(), high.float()
     span = high - low
     # Map [low, high] to [-1, 1]. For nearly fixed joints, subtract low with unit scale.
@@ -16,7 +16,7 @@ def limits_affine(low: torch.Tensor, high: torch.Tensor) -> tuple[torch.Tensor, 
     return scale, offset
 
 
-def fit_limits(chunks: Iterable[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+def fit_limits(chunks: Iterable[Tensor]) -> tuple[Tensor, Tensor]:
     extrema = (torch.aminmax(values, dim=0) for values in chunks)
     low, high = next(extrema)
     for chunk_min, chunk_max in extrema:
@@ -25,7 +25,7 @@ def fit_limits(chunks: Iterable[torch.Tensor]) -> tuple[torch.Tensor, torch.Tens
     return limits_affine(low, high)
 
 
-def fit_mean_std(chunks: Iterable[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+def fit_mean_std(chunks: Iterable[Tensor]) -> tuple[Tensor, Tensor]:
     """Fit population moments per channel without concatenating point-cloud frames."""
     # Bound the temporary FP64 copy even when all episodes are cached together.
     moments = (
@@ -34,14 +34,19 @@ def fit_mean_std(chunks: Iterable[torch.Tensor]) -> tuple[torch.Tensor, torch.Te
         for block in chunk.split(1 << 20)
     )
 
+    # M2 is the sum of squared deviations from the running mean.
     count, (variance, mean) = next(moments)
     m2 = variance * count
-    for block_size, (variance, block_mean) in moments:
-        # Merge sums of squared deviations, including the distance between block means.
+
+    for block_size, (block_var, block_mean) in moments:
+        total = count + block_size
         delta = block_mean - mean
-        m2 += variance * block_size + delta.square() * (count * block_size / (count + block_size))
-        mean += delta * (block_size / (count + block_size))
-        count += block_size
+
+        # Centering each block independently omits the separation between the two means.
+        block_m2 = block_var * block_size
+        m2 += block_m2 + delta.square() * (count * block_size / total)
+        mean += delta * (block_size / total)
+        count = total
 
     std = (m2 / count).sqrt()
     scale = std.masked_fill(std < 1e-4, 1).reciprocal()
@@ -54,7 +59,7 @@ FITTERS = {"limits": fit_limits, "mean_std": fit_mean_std}
 class FieldNormalizer(nn.Module):
     """Apply the same affine transform at every time step and point of a field."""
 
-    def __init__(self, scale: torch.Tensor, offset: torch.Tensor) -> None:
+    def __init__(self, scale: Tensor, offset: Tensor) -> None:
         super().__init__()
         self.register_buffer("scale", torch.as_tensor(scale, dtype=torch.float32))
         self.register_buffer("offset", torch.as_tensor(offset, dtype=torch.float32))
@@ -66,16 +71,16 @@ class FieldNormalizer(nn.Module):
         if not valid.all():
             raise ValueError(f"Invalid affine parameters for {key}: expected finite values and nonzero scale")
 
-    def check_width(self, value: torch.Tensor) -> None:
+    def check_width(self, value: Tensor) -> None:
         # A single state or output channel must never broadcast to all joints.
         if value.shape[-1:] != self.scale.shape:
             raise ValueError(f"Expected {self.scale.numel()} channels, got {tuple(value.shape)}")
 
-    def normalize(self, value: torch.Tensor) -> torch.Tensor:
+    def normalize(self, value: Tensor) -> Tensor:
         self.check_width(value)
         return torch.addcmul(self.offset, value, self.scale)
 
-    def unnormalize(self, value: torch.Tensor) -> torch.Tensor:
+    def unnormalize(self, value: Tensor) -> Tensor:
         self.check_width(value)
         return (value - self.offset).div_(self.scale)
 
@@ -100,7 +105,7 @@ class LinearNormalizer(nn.ModuleDict):
             width = shape[-1]
             self[key] = FieldNormalizer(torch.ones(width), torch.zeros(width))
 
-    def normalize(self, observations: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    def normalize(self, observations: dict[str, Tensor]) -> dict[str, Tensor]:
         """Apply the learned affine transforms and pass identity fields through."""
         return {key: self[key].normalize(value) if key in self else value for key, value in observations.items()}
 

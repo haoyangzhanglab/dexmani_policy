@@ -6,11 +6,10 @@ from diffusers.models.embeddings import TimestepEmbedding, Timesteps
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from dexmani_policy.models.action.backbones.transformer import CrossAttention, KeyValue
 from dexmani_policy.models.embeddings import POS_ENCODING_BASE
 from dexmani_policy.models.layers import WEIGHT_INIT_STD, build_mlp, modulate
 from dexmani_policy.models.obs.proprio import StateEncoder
-
-from .transformer import CrossAttention, KeyValue
 
 VisualKV = tuple[KeyValue | None, ...]
 
@@ -29,10 +28,14 @@ class ActionEncoder(nn.Module):
         self.register_buffer("frequencies", torch.exp(-step * torch.arange(half_dim)), persistent=False)
 
     def forward(self, actions: Tensor, timestep: Tensor) -> Tensor:
-        features = self.action_proj(actions)
+        action_features = self.action_proj(actions)
+
+        # One flow time conditions every action in a trajectory.
         angles = timestep.float()[:, None] * self.frequencies
-        time = torch.cat((angles.sin(), angles.cos()), dim=-1).to(features.dtype)
-        return self.fusion(torch.cat((features, time[:, None].expand_as(features)), dim=-1))
+        time_features = torch.cat((angles.sin(), angles.cos()), dim=-1).to(action_features.dtype)
+        time_features = time_features[:, None].expand_as(action_features)
+
+        return self.fusion(torch.cat((action_features, time_features), dim=-1))
 
 
 class AdaLayerNorm(nn.Module):
@@ -54,11 +57,12 @@ class DiTBlock(nn.Module):
     def __init__(self, hidden_dim: int, n_head: int, mlp_ratio: float, dropout: float, vision_dim: int | None) -> None:
         super().__init__()
         self.norm1 = AdaLayerNorm(hidden_dim)
-        self.attn = (
-            CrossAttention(hidden_dim, n_head, qkv_bias=True, qk_norm=False, context_dim=vision_dim)
-            if vision_dim is not None
-            else Attention(query_dim=hidden_dim, heads=n_head, dim_head=hidden_dim // n_head, bias=True)
-        )
+
+        self.attn: CrossAttention | Attention
+        if vision_dim is not None:
+            self.attn = CrossAttention(hidden_dim, n_head, qkv_bias=True, qk_norm=False, context_dim=vision_dim)
+        else:
+            self.attn = Attention(query_dim=hidden_dim, heads=n_head, dim_head=hidden_dim // n_head, bias=True)
 
         # GR00T drops the output projection and the residual update independently.
         self.proj_dropout = nn.Dropout(dropout)
@@ -124,10 +128,17 @@ class GR00TDiT(nn.Module):
         self.timestep_encoder = nn.Sequential(
             Timesteps(256, flip_sin_to_cos=True, downscale_freq_shift=1), TimestepEmbedding(256, hidden_dim)
         )
+
         # Even layers read visual patches, odd layers mix state and action tokens.
         self.blocks = nn.ModuleList(
-            DiTBlock(hidden_dim, n_head, mlp_ratio, dropout, vision_dim=vision_dim if i % 2 == 0 else None)
-            for i in range(n_layers)
+            DiTBlock(
+                hidden_dim,
+                n_head,
+                mlp_ratio=mlp_ratio,
+                dropout=dropout,
+                vision_dim=vision_dim if layer_idx % 2 == 0 else None,
+            )
+            for layer_idx in range(n_layers)
         )
 
         self.norm_out = nn.LayerNorm(hidden_dim, eps=1e-6, elementwise_affine=False)
@@ -139,7 +150,8 @@ class GR00TDiT(nn.Module):
         self, visual_tokens: Tensor, state: Tensor | None, action_repeat: int = 1
     ) -> tuple[Tensor, VisualKV]:
         """Share each layer's visual keys and values across noisy copies and Euler steps."""
-        prefix = self.future_tokens.expand(len(visual_tokens) * action_repeat, -1, -1)
+        num_trajectories = len(visual_tokens) * action_repeat
+        prefix = self.future_tokens.expand(num_trajectories, -1, -1)
         if self.state_encoder is not None:
             # Encode once so all noisy copies of an observation share its state dropout mask.
             state_token = self.state_encoder(state)
@@ -147,7 +159,7 @@ class GR00TDiT(nn.Module):
                 state_token = state_token.repeat_interleave(action_repeat, dim=0)
             prefix = torch.cat((state_token, prefix), dim=1)
 
-        # Keep one entry per block. None selects self-attention in the matching block.
+        # None keeps self-attention blocks aligned with their position in the stack.
         visual_kv = tuple(
             block.attn.prepare_kv(visual_tokens) if isinstance(block.attn, CrossAttention) else None
             for block in self.blocks
@@ -163,6 +175,8 @@ class GR00TDiT(nn.Module):
         for block, kv in zip(self.blocks, visual_kv):
             tokens = block(tokens, time, kv)
 
+        # The output head packs shift before scale, opposite to the attention blocks.
         shift, scale = self.modulation(time).chunk(2, dim=-1)
-        action_tokens = modulate(self.norm_out(tokens[:, -actions.size(1) :]), shift, scale)
+        action_tokens = tokens[:, -actions.size(1) :]
+        action_tokens = modulate(self.norm_out(action_tokens), shift, scale)
         return self.action_decoder(self.proj_out(action_tokens))

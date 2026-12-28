@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import torch
-from torch import nn
+from torch import Tensor, nn
 
 
 class RGBEncoder(nn.Module):
@@ -29,7 +29,7 @@ class RGBEncoder(nn.Module):
         if self.tune_mode == "lora":
             self.backbone = self.backbone.merge_and_unload(safe_merge=True)
 
-    def preprocess(self, images: torch.Tensor) -> torch.Tensor:
+    def preprocess(self, images: Tensor) -> Tensor:
         return images.float().div_(255).sub_(self.image_mean).div_(self.image_std)
 
     def set_tune_mode(self, tune_mode: str) -> None:

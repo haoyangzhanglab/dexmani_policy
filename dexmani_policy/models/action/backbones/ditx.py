@@ -8,10 +8,9 @@ from timm.layers import GELUTanh, Mlp, RmsNorm
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from dexmani_policy.models.action.backbones.transformer import ActionTransformer, CrossAttention, KeyValue
 from dexmani_policy.models.embeddings import FlowTimePosEmb, TimestepEncoder, add_frame_pos_emb
 from dexmani_policy.models.layers import WEIGHT_INIT_STD, initialize_linear, modulate
-
-from .transformer import ActionTransformer, CrossAttention, KeyValue
 
 
 class AdaLNModulation(nn.Module):
@@ -23,7 +22,8 @@ class AdaLNModulation(nn.Module):
         self.layer_shape = (n_layers, 9, hidden_dim)
 
     def forward(self, condition: Tensor) -> Tensor:
-        return self.projection(F.silu(condition)).unflatten(-1, self.layer_shape)
+        modulations = self.projection(F.silu(condition))
+        return modulations.unflatten(-1, self.layer_shape)
 
 
 class DiTXBlock(nn.Module):
@@ -43,17 +43,18 @@ class DiTXBlock(nn.Module):
         self.norm3 = nn.LayerNorm(hidden_size, elementwise_affine=False, eps=1e-6)
 
     def forward(self, x: Tensor, modulation: Tensor, context_kv: KeyValue) -> Tensor:
-        (shift_sa, scale_sa, gate_sa, shift_ca, scale_ca, gate_ca, shift_mlp, scale_mlp, gate_mlp) = (
-            modulation.unsqueeze(1).unbind(dim=2)
-        )
+        params = modulation.unsqueeze(1).unbind(dim=2)
+        shift_sa, scale_sa, gate_sa, shift_ca, scale_ca, gate_ca, shift_mlp, scale_mlp, gate_mlp = params
 
-        query = modulate(self.norm1(x), shift_sa, scale_sa)
-        x = x + gate_sa * self.self_attn(query, query, query, need_weights=False)[0]
+        tokens = modulate(self.norm1(x), shift_sa, scale_sa)
+        attended, _ = self.self_attn(tokens, tokens, tokens, need_weights=False)
+        x = x + gate_sa * attended
 
         query = modulate(self.norm2(x), shift_ca, scale_ca)
         x = x + gate_ca * self.cross_attn(query, context_kv)
 
-        return x + gate_mlp * self.mlp(modulate(self.norm3(x), shift_mlp, scale_mlp))
+        hidden = modulate(self.norm3(x), shift_mlp, scale_mlp)
+        return x + gate_mlp * self.mlp(hidden)
 
 
 class DiTXFinalLayer(nn.Sequential):
@@ -85,14 +86,16 @@ class ArmHandTokens(nn.Module):
 
     def embed_actions(self, x: Tensor) -> Tensor:
         arm, hand = x.split((self.arm_embedder.in_features, self.hand_embedder.in_features), dim=-1)
-        arm, hand = self.arm_embedder(arm), self.hand_embedder(hand)
-        position = self.time_pos_embed[:, : x.shape[1]].to(arm.dtype)
-        # Keep all arm steps together, then all hand steps. Both halves share the same time positions.
-        return torch.cat((arm + position, hand + position), dim=1)
+        arm_tokens = self.arm_embedder(arm)
+        hand_tokens = self.hand_embedder(hand)
+
+        # Both halves of [arm_1 ... arm_H, hand_1 ... hand_H] use the same time positions.
+        position = self.time_pos_embed[:, : x.shape[1]].to(arm_tokens.dtype)
+        return torch.cat((arm_tokens + position, hand_tokens + position), dim=1)
 
     def decode_tokens(self, tokens: Tensor) -> Tensor:
-        arm, hand = tokens.chunk(2, dim=1)
-        return torch.cat((self.arm_head(arm), self.hand_head(hand)), dim=-1)
+        arm_tokens, hand_tokens = tokens.chunk(2, dim=1)
+        return torch.cat((self.arm_head(arm_tokens), self.hand_head(hand_tokens)), dim=-1)
 
 
 class DiTXBackbone(ActionTransformer):
@@ -146,14 +149,19 @@ class DiTXBackbone(ActionTransformer):
 
     def forward_conditioned(self, x: Tensor, modulations: Tensor, context_kv: Iterable[KeyValue]) -> Tensor:
         if self.action_io is None:
-            x = self.input_embedder(x)
-            x = x + self.input_pos_embed[:, : x.shape[1]].to(x.dtype)
+            tokens = self.input_embedder(x)
+            position = self.input_pos_embed[:, : tokens.shape[1]].to(tokens.dtype)
+            tokens = tokens + position
         else:
-            x = self.action_io.embed_actions(x)
+            tokens = self.action_io.embed_actions(x)
 
-        for block, modulation, kv in zip(self.ditx_blocks, modulations.unbind(1), context_kv):
-            x = block(x, modulation, kv)
-        return self.final_layer(x) if self.action_io is None else self.action_io.decode_tokens(x)
+        block_mods = modulations.unbind(1)
+        for block, modulation, kv in zip(self.ditx_blocks, block_mods, context_kv):
+            tokens = block(tokens, modulation, kv)
+
+        if self.action_io is None:
+            return self.final_layer(tokens)
+        return self.action_io.decode_tokens(tokens)
 
 
 class DiTX(DiTXBackbone):
@@ -222,5 +230,6 @@ class ConsistencyDiTX(DiTXBackbone):
     def compute_time_modulation(self, timestep: Tensor, target_t: Tensor) -> Tensor:
         t_embed = self.timestep_embedder(timestep)
         target_t_embed = self.target_t_embedder(target_t)
-        time_cond = self.timestep_and_target_t_fusion(torch.cat((t_embed, target_t_embed), dim=-1))
+        time_pair = torch.cat((t_embed, target_t_embed), dim=-1)
+        time_cond = self.timestep_and_target_t_fusion(time_pair)
         return self.adaln_modulation(time_cond)

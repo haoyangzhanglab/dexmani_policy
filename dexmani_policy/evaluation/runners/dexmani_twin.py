@@ -16,13 +16,12 @@ from numpy.typing import NDArray
 
 from dexmani_policy.common.actions import validate_control_dt
 from dexmani_policy.evaluation import validate_seeds
-from dexmani_policy.evaluation.runners.base import Episode, EpisodeRunner
+from dexmani_policy.evaluation.runners.base import Episode, EpisodeRunner, Observation
 
 if TYPE_CHECKING:
     from dexmani_policy.deployment import PolicyRuntime
 
 TWIN_ROOT = Path(os.environ.get("DEXMANI_TWIN_ROOT", Path(__file__).resolve().parents[4] / "dexmani_twin")).resolve()
-Observation = dict[str, NDArray[Any]]
 
 
 class TwinEnv:
@@ -45,12 +44,12 @@ class TwinEnv:
         self, action: NDArray[Any], *, observe: bool = True
     ) -> tuple[Observation, float, bool, bool, dict[str, Any]]:
         self.pipe.send(("step" if observe else "physics", action))
-        obs, reward, done, truncated, info = self.pipe.recv()
+        obs, reward, terminated, truncated, info = self.pipe.recv()
         self.action_cnt = info["step"]
         info["success_condition"] = info["success"]
         if self.video:
             self.frames.append(obs["rgb"])
-        return obs, reward, done, truncated, info
+        return obs, reward, terminated, truncated, info
 
     step_physics = partialmethod(step, observe=False)
 
@@ -101,7 +100,7 @@ class DexManiTwinRunner(EpisodeRunner):
             parent_pipe, child_pipe = Pipe()
             cmd = [str(TWIN_ROOT / ".venv/bin/python"), "-m", "scripts.policy_env", str(child_pipe.fileno())]
 
-            # Close the parent endpoint before waiting so the child sees EOF and exits make_env.
+            # Close the pipe before waiting so the child receives EOF.
             with Popen(cmd, cwd=TWIN_ROOT, pass_fds=(child_pipe.fileno(),)) as proc, parent_pipe:
                 child_pipe.close()
                 parent_pipe.send((info.task_name, settings))

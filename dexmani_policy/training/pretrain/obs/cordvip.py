@@ -7,13 +7,12 @@ from pathlib import Path
 from typing import Any
 
 import torch
-from torch import nn
+from torch import Tensor, nn
 from torch.nn import functional as F
 
 from dexmani_policy.common.io import module_state, save_checkpoint
 from dexmani_policy.common.normalizer import LinearNormalizer
-from dexmani_policy.common.observations import CordViPBatch
-from dexmani_policy.datasets.variants.cordvip import CordViPDataset
+from dexmani_policy.datasets.variants.cordvip import CordViPBatch, CordViPDataset
 from dexmani_policy.models.layers import build_mlp
 from dexmani_policy.models.obs.cordvip import ARM_DIM, HAND_DIM, CordViPEncoder
 from dexmani_policy.training.pretrain import pretraining_config
@@ -29,7 +28,7 @@ class ContactHead(nn.Module):
         self.context_projection = nn.Linear(context_dim, 128)
         self.score = build_mlp([128, 64, 1], activation=nn.ReLU, normalize=False)
 
-    def forward(self, object_points: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
+    def forward(self, object_points: Tensor, context: Tensor) -> Tensor:
         features = self.point_projection(object_points) + self.context_projection(context).unsqueeze(-2)
         return self.score(F.relu(features)).squeeze(-1)
 
@@ -74,7 +73,7 @@ class CordViPPretraining(nn.Module):
         self.arm_loss_weight = arm_loss_weight
         self.hand_loss_weight = hand_loss_weight
 
-    def forward(self, batch: CordViPBatch) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    def forward(self, batch: CordViPBatch) -> tuple[Tensor, dict[str, Tensor]]:
         obs = self.normalizer.normalize(batch["obs"])
         robot_embedding, object_embedding = self.encoder.encode_points(obs)
         loss = robot_embedding.new_zeros(())
@@ -87,30 +86,31 @@ class CordViPPretraining(nn.Module):
             )
             arm_target, hand_target = joints[:, -1].split((ARM_DIM, HAND_DIM), dim=-1)
 
-            def joint_context(other_limb: torch.Tensor) -> torch.Tensor:
+            def joint_context(other_limb: Tensor) -> Tensor:
                 return torch.cat(
                     (robot_embedding.flatten(1), object_embedding.flatten(1), other_limb.flatten(1)), dim=1
                 )
 
             if self.arm_loss_weight:
-                losses["arm"] = F.mse_loss(self.arm_head(joint_context(hand_embedding)), arm_target)
+                arm_pred = self.arm_head(joint_context(hand_embedding))
+                losses["arm"] = F.mse_loss(arm_pred, arm_target)
                 loss = loss + self.arm_loss_weight * losses["arm"]
 
             if self.hand_loss_weight:
-                losses["hand"] = F.mse_loss(self.hand_head(joint_context(arm_embedding)), hand_target)
+                hand_pred = self.hand_head(joint_context(arm_embedding))
+                losses["hand"] = F.mse_loss(hand_pred, hand_target)
                 loss = loss + self.hand_loss_weight * losses["hand"]
 
         if self.contact_loss_weight:
-            contact_pred = self.contact_head(
-                obs["object_pointcloud"], torch.cat((robot_embedding, object_embedding), dim=-1)
-            )
+            visual_context = torch.cat((robot_embedding, object_embedding), dim=-1)
+            contact_pred = self.contact_head(obs["object_pointcloud"], visual_context)
             losses["contact"] = F.mse_loss(contact_pred, batch["contact_map"])
             loss = loss + self.contact_loss_weight * losses["contact"]
 
         return loss, losses
 
 
-def export_encoder(path: Path, state: dict[str, torch.Tensor], cfg: dict[str, Any]) -> None:
+def export_encoder(path: Path, state: dict[str, Tensor], cfg: dict[str, Any]) -> None:
     windows = cfg["training_windows"]
     save_checkpoint(
         path,

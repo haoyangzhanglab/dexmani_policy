@@ -1,11 +1,10 @@
-"""Shared action coordinates, observation history and denoising-based prediction."""
+"""Observation history and denoising-based action prediction."""
 
 import torch
-from torch import nn
+from torch import Tensor, nn
 
 from dexmani_policy.common.actions import action_window
 from dexmani_policy.common.observations import PolicyBatch
-from dexmani_policy.common.rotation import rebase_eef_rotvec
 from dexmani_policy.common.validation import nonnegative_float
 from dexmani_policy.models.action.base import ActionModel
 from dexmani_policy.models.action.denoising.base import ActionDenoiser
@@ -36,14 +35,11 @@ class BasePolicy(ActionModel):
     def check_point_count(self, available: int) -> None:
         """Check the acquisition budget for policies that require a minimum point count."""
 
-    def encode_obs(self, obs_dict: dict[str, torch.Tensor]) -> torch.Tensor:
-        """Map [B, T, ...] sensor histories to global features or frame-major tokens.
-
-        Encoders process B*T frames and restore the batch axis before returning
-        [B, D] global conditions or [B, T*N, D] tokens for cross-attention.
-        """
-        # Flattening without checking the history can mix frames from different samples.
+    def encode_obs(self, obs_dict: dict[str, Tensor]) -> Tensor:
+        """Normalize aligned [B, T, ...] histories and flatten frames for the observation encoder."""
         frames = self.normalizer.normalize(obs_dict)
+
+        # A mismatched history length would mix frames across samples after flattening.
         expected = (next(iter(frames.values())).shape[0], self.n_obs_steps)
         for key, value in frames.items():
             if value.shape[:2] != expected:
@@ -51,14 +47,11 @@ class BasePolicy(ActionModel):
             frames[key] = value.flatten(0, 1)
 
         if len(self.state_fields) > 1:
-            # Fuse same-frame tactile readings with normalized joints before the state MLP.
-            frames[self.state_fields[0]] = torch.cat([frames[k] for k in self.state_fields], dim=-1)
-        return self.obs_encoder(frames)
+            # The state MLP expects tactile channels after the normalized joints.
+            state_key = self.state_fields[0]
+            frames[state_key] = torch.cat([frames[key] for key in self.state_fields], dim=-1)
 
-    def decode_actions(self, actions: torch.Tensor) -> torch.Tensor:
-        """Restore physical units and the robot's rotation reference."""
-        actions = self.normalizer["action"].unnormalize(actions)
-        return rebase_eef_rotvec(actions) if self.center_rotvec else actions
+        return self.obs_encoder(frames)
 
     def compile_backbone(self, *, mode: str) -> None:
         self.action_decoder.compile(mode=mode)
@@ -79,15 +72,13 @@ class DenoisingPolicy(BasePolicy):
         """Shape of a single initial noise trajectory, before decoding or cropping."""
         return self.action_decoder.noise_shape
 
-    def forward(self, batch: PolicyBatch, **loss_inputs: nn.Module) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    def forward(self, batch: PolicyBatch, **loss_inputs: nn.Module) -> tuple[Tensor, dict[str, Tensor]]:
         """Train on the full horizon in the policy's continuous, rank or latent coordinates."""
         condition = self.encode_obs(batch["obs"])
         targets = self.encode_actions(batch["action"])
         return self.action_decoder(condition, targets, **loss_inputs)
 
-    def prepare_rtc_prefix(
-        self, prefix: torch.Tensor | None, delay_steps: int, cap: float, batch_size: int
-    ) -> torch.Tensor | None:
+    def prepare_rtc_prefix(self, prefix: Tensor | None, delay_steps: int, cap: float, batch_size: int) -> Tensor | None:
         """Check physical actions on the input device. Transfer only an active prefix."""
         if not self.supports_rtc and (prefix is not None or delay_steps or cap):
             raise NotImplementedError("This policy does not support RTC")
@@ -100,6 +91,7 @@ class DenoisingPolicy(BasePolicy):
         action_dim = scale.shape[-1]
         if prefix.ndim != 3 or prefix.shape[0] != batch_size or prefix.shape[-1] != action_dim:
             raise ValueError(f"Physical RTC prefix requires [{batch_size}, L, {action_dim}]")
+
         length = prefix.shape[1]
         if type(delay_steps) is not int or not 0 <= delay_steps <= length <= self.future_steps:
             raise ValueError("Require integer 0 <= delay_steps <= RTC prefix length <= future_steps")
@@ -116,27 +108,32 @@ class DenoisingPolicy(BasePolicy):
 
     def predict_action(
         self,
-        obs_dict: dict[str, torch.Tensor],
+        obs_dict: dict[str, Tensor],
         *,
         generator: torch.Generator | None = None,
-        noise: torch.Tensor | None = None,
-        rtc_prefix: torch.Tensor | None = None,
+        noise: Tensor | None = None,
+        rtc_prefix: Tensor | None = None,
         delay_steps: int = 0,
         rtc_guidance_cap: float = 0.0,
-    ) -> torch.Tensor:
+    ) -> Tensor:
         """Return physical actions starting at the last observation, before execution truncation."""
         batch_size = next(iter(obs_dict.values())).shape[0]
-        prefix = self.prepare_rtc_prefix(rtc_prefix, delay_steps, rtc_guidance_cap, batch_size)
+        physical_prefix = self.prepare_rtc_prefix(
+            rtc_prefix, delay_steps=delay_steps, cap=rtc_guidance_cap, batch_size=batch_size
+        )
 
         # CUDA graphs captured with inference tensors cannot switch to RTC gradients on PyTorch 2.4.
-        inference = torch.is_inference_mode_enabled() and prefix is None and not self.compiled
+        inference = torch.is_inference_mode_enabled() and physical_prefix is None and not self.compiled
         with torch.inference_mode(inference), torch.no_grad():
             rtc = None
-            if prefix is not None:
-                # The prefix starts at the current command. The denoiser also predicts the history.
-                prefix = self.encode_actions(prefix)
-                rtc = RTCGuidance(prefix, self.action_start_index, delay_steps, rtc_guidance_cap)
+            if physical_prefix is not None:
+                # RTC compares commands in the same coordinates used for training targets.
+                prefix = self.encode_actions(physical_prefix)
+                rtc = RTCGuidance(prefix, offset=self.action_start_index, delay=delay_steps, cap=rtc_guidance_cap)
 
             condition = self.encode_obs(obs_dict)
             prediction = self.action_decoder.conditional_sample(condition, noise=noise, generator=generator, rtc=rtc)
-            return self.decode_actions(prediction)[:, self.action_start_index :]
+
+            # A latent decoder can expand a single token into several physical steps.
+            actions = self.decode_actions(prediction)
+            return actions[:, self.action_start_index :]

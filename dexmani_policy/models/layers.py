@@ -2,9 +2,8 @@
 
 from itertools import pairwise
 
-import torch
 from einops import rearrange
-from torch import nn
+from torch import Tensor, nn
 
 WEIGHT_INIT_STD = 0.02
 
@@ -30,15 +29,15 @@ def initialize_linear(module: nn.Module) -> None:
             nn.init.zeros_(module.bias)
 
 
-def modulate(x: torch.Tensor, shift: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+def modulate(x: Tensor, shift: Tensor, scale: Tensor) -> Tensor:
     return x * (1 + scale) + shift
 
 
-def split_projections(x: torch.Tensor, num_heads: int, count: int) -> tuple[torch.Tensor, ...]:
+def split_projections(x: Tensor, num_heads: int, count: int) -> tuple[Tensor, ...]:
     """Split a fused projection into per-head views for KV, QKV or gated QKV."""
     return rearrange(x, "b n (p h d) -> p b h n d", p=count, h=num_heads).unbind(0)
 
 
-def merge_heads(x: torch.Tensor) -> torch.Tensor:
+def merge_heads(x: Tensor) -> Tensor:
     """Restore token features from multi-head attention."""
     return rearrange(x, "b h n d -> b n (h d)")

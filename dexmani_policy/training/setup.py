@@ -8,7 +8,8 @@ from dexmani_policy.datasets.demo import DemoDataset
 from dexmani_policy.models.action.base import ActionModel
 from dexmani_policy.models.action.denoising.consistency import ConsistencyFlow
 from dexmani_policy.policies.build import build_policy
-from dexmani_policy.training.optim import EMA, build_optimizer
+from dexmani_policy.training.ema import EMA
+from dexmani_policy.training.optim import build_optimizer
 from dexmani_policy.training.trainer import train_precision, train_steps
 
 

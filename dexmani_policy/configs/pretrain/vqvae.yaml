@@ -1,5 +1,4 @@
 # @package _global_
-# 等权 RVQ 使用最后一轮码本，导出 codebook.npz 供 DQ-RISE 读取。
 defaults:
   - /common/run
   - _self_
@@ -9,6 +8,8 @@ policy_name: pretrain/vqvae
 task_name: pick_apple_messy
 zarr_path: robot_data/dexmani_sim/${task_name}.zarr
 action_key: action
+
+# 等权 RVQ 导出最后一轮的码本供 DQ-RISE 使用。
 codebook_export: equal_weight_pc1_radians
 
 # 与下游策略使用相同的窗口筛选示教。
@@ -25,6 +26,7 @@ model:
   num_groups: 2  # 码本总大小为 codebook_size ** num_groups。
   codebook_size: 4
   num_layers: 6
+
   vq_decay: 0.8
   threshold_ema_dead_code: 0  # 正数启用替换，阈值作用于 EMA cluster_size。
 
@@ -45,10 +47,11 @@ optimizer:
 training:
   seed: 233
   device: cuda
+
   num_epochs: 1500
   lr_warmup_steps: 150
   lr_min_ratio: 0.0
   max_grad_norm: 0.0
 
   enc_loss_weight: 3.0  # L1 重建损失权重。
-  vq_loss_weight: 5.0   # commitment loss 权重。
+  vq_loss_weight: 5.0  # commitment loss 权重。

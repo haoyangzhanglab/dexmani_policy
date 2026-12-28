@@ -48,14 +48,14 @@ class ConditionalResidualBlock1D(nn.Module):
 
     def forward(self, x: Tensor, activated_cond: Tensor) -> Tensor:
         out = self.blocks[0](x)
-        embed = self.cond_encoder(activated_cond).unsqueeze(-1)
+        modulation = self.cond_encoder(activated_cond).unsqueeze(-1)
 
         if self.cond_predict_scale:
             # Diffusion Policy FiLM uses scale directly, without an identity offset.
-            scale, bias = embed.chunk(2, dim=1)
+            scale, bias = modulation.chunk(2, dim=1)
             out = torch.addcmul(bias, scale, out)
         else:
-            out = out + embed
+            out = out + modulation
 
         out = self.blocks[1](out)
         return out + self.residual_conv(x)
@@ -79,9 +79,9 @@ class ConditionalUnet1D(nn.Module):
         super().__init__()
 
         self.action_shape = (horizon, input_dim)
-        divisor = 2 ** (len(down_dims) - 1)
-        if horizon % divisor:
-            raise ValueError(f"UNet horizon must be divisible by {divisor}, got {horizon}")
+        downsample_factor = 2 ** (len(down_dims) - 1)
+        if horizon % downsample_factor:
+            raise ValueError(f"UNet horizon must be divisible by {downsample_factor}, got {horizon}")
 
         self.diffusion_step_encoder = TimestepEncoder(
             pos_emb_dim=diffusion_step_embed_dim, output_dim=diffusion_step_embed_dim
@@ -96,30 +96,31 @@ class ConditionalUnet1D(nn.Module):
         )
 
         levels = list(pairwise([input_dim, *down_dims]))
+
+        # Initialize the bottleneck before the down and up paths to preserve seeded weights.
         mid_dim = down_dims[-1]
         self.mid_modules = nn.ModuleList(res_block(mid_dim, mid_dim) for _ in range(2))
 
-        self.down_modules = nn.ModuleList(
-            nn.ModuleList(
-                [
-                    res_block(src, dst),
-                    res_block(dst, dst),
-                    nn.Conv1d(dst, dst, kernel_size=3, stride=2, padding=1) if i < len(levels) - 1 else nn.Identity(),
-                ]
+        down_stages = nn.ModuleList()
+        for level, (in_dim, out_dim) in enumerate(levels):
+            first = res_block(in_dim, out_dim)
+            second = res_block(out_dim, out_dim)
+            downsample = (
+                nn.Conv1d(out_dim, out_dim, kernel_size=3, stride=2, padding=1)
+                if level < len(levels) - 1
+                else nn.Identity()
             )
-            for i, (src, dst) in enumerate(levels)
-        )
+            down_stages.append(nn.ModuleList([first, second, downsample]))
+        self.down_modules = down_stages
 
-        self.up_modules = nn.ModuleList(
-            nn.ModuleList(
-                [
-                    res_block(2 * dst, src),
-                    res_block(src, src),
-                    nn.ConvTranspose1d(src, src, kernel_size=4, stride=2, padding=1),
-                ]
-            )
-            for src, dst in reversed(levels[1:])
-        )
+        # Skips enter before upsampling, so the full-resolution features have no matching stage.
+        up_stages = nn.ModuleList()
+        for out_dim, skip_dim in reversed(levels[1:]):
+            first = res_block(2 * skip_dim, out_dim)
+            second = res_block(out_dim, out_dim)
+            upsample = nn.ConvTranspose1d(out_dim, out_dim, kernel_size=4, stride=2, padding=1)
+            up_stages.append(nn.ModuleList([first, second, upsample]))
+        self.up_modules = up_stages
 
         start_dim = down_dims[0]
         self.final_conv = nn.Sequential(
@@ -129,27 +130,29 @@ class ConditionalUnet1D(nn.Module):
 
     def forward(self, x: Tensor, timestep: Tensor, context: Tensor) -> Tensor:
         x = x.transpose(1, 2)
-        t_embed = self.diffusion_step_encoder(timestep.expand(x.shape[0]))
-        if x.shape[0] != context.shape[0]:
-            # Each repeated trajectory needs its own copy of the global condition.
-            context = context.repeat_interleave(x.shape[0] // context.shape[0], dim=0)
+        num_paths = x.shape[0]
+        t_embed = self.diffusion_step_encoder(timestep.expand(num_paths))
+        if num_paths != context.shape[0]:
+            # Match the observation-major order of repeat_actions.
+            repeats = num_paths // context.shape[0]
+            context = context.repeat_interleave(repeats, dim=0)
         activated_cond = F.mish(torch.cat([t_embed, context], dim=-1))
 
         skips = []
-        for index, (first_block, second_block, downsample) in enumerate(self.down_modules):
-            x = first_block(x, activated_cond)
-            x = second_block(x, activated_cond)
-            if index > 0:
+        for level, (first, second, downsample) in enumerate(self.down_modules):
+            x = first(x, activated_cond)
+            x = second(x, activated_cond)
+            if level > 0:
                 skips.append(x)
             x = downsample(x)
 
-        for mid_module in self.mid_modules:
-            x = mid_module(x, activated_cond)
+        for block in self.mid_modules:
+            x = block(x, activated_cond)
 
-        for first_block, second_block, upsample in self.up_modules:
+        for first, second, upsample in self.up_modules:
             x = torch.cat((x, skips.pop()), dim=1)
-            x = first_block(x, activated_cond)
-            x = second_block(x, activated_cond)
+            x = first(x, activated_cond)
+            x = second(x, activated_cond)
             x = upsample(x)
 
         return self.final_conv(x).transpose(1, 2)

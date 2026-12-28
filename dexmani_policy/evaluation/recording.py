@@ -12,15 +12,6 @@ from numpy.typing import NDArray
 from dexmani_policy.common.io import atomic_path
 
 
-def output_path(directory: str | Path) -> Path:
-    """Check the destination and create its parent before writing or staging results."""
-    path = Path(directory).expanduser().resolve()
-    if path.exists() and any(path.iterdir()):
-        raise FileExistsError(f"Output directory must be empty: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return path
-
-
 def save_replay(path: Path, actions: NDArray[Any], state: dict[str, Any]) -> None:
     payload = json.dumps(state, default=lambda value: value.tolist(), allow_nan=False)
     with atomic_path(path) as temporary, temporary.open("wb") as stream:
@@ -45,6 +36,6 @@ def open_video(path: Path, fps: float, width: int, height: int) -> Iterator[Any]
 
 def save_episode_video(frames: NDArray[np.uint8], fps: float, path: Path) -> None:
     height, width, _ = frames[0].shape
-    with open_video(path, fps, width, height) as writer:
+    with open_video(path, fps=fps, width=width, height=height) as writer:
         for frame in frames:
             writer.write_frame(frame)
