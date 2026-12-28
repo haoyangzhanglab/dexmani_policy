@@ -24,6 +24,7 @@ class SemGeoFlowEncoder(nn.Module):
         *,
         state_key: str,
         state_out_dim: int,
+        state_dropout_prob: float,
         patch: dict[str, Any],
         appearance: dict[str, Any],
         appearance_dropout_prob: float,
@@ -36,14 +37,14 @@ class SemGeoFlowEncoder(nn.Module):
         self.state_key = state_key
         self.patch_encoder = PatchTokenizer(n_obs_steps, appearance_dropout_prob, **patch, **appearance)
         self.spatial_encoder = SpatialTransformer(channels=self.patch_encoder.out_dim, **spatial)
-        self.state_encoder = StateEncoder(state_dim, state_out_dim)
+        self.state_encoder = StateEncoder(state_dim, state_out_dim, n_obs_steps, state_dropout_prob)
         self.out_dim = self.spatial_encoder.out_dim + self.state_encoder.out_dim
 
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
         patches, centers = self.patch_encoder(obs["point_cloud"])
-        scene = self.spatial_encoder(patches, centers)
-        state = self.state_encoder(obs[self.state_key])
-        return fuse_frame_tokens(scene, state, self.n_obs_steps).flatten(1, 2)
+        scene_tokens = self.spatial_encoder(patches, centers)
+        state_features = self.state_encoder(obs[self.state_key])
+        return fuse_frame_tokens(scene_tokens, state_features, self.n_obs_steps).flatten(1, 2)
 
 
 class SemGeoFlowPolicy(DenoisingPolicy):

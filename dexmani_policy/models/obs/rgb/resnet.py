@@ -25,6 +25,7 @@ class SpatialSoftmax(nn.Module):
             raise ValueError(
                 "SpatialSoftmax produces constant keypoints on 1x1 heatmaps. Increase image_size or set readout=avg."
             )
+
         weights = logits.flatten(2).softmax(dim=-1, dtype=torch.float32).view_as(logits)
         x = torch.linspace(-1, 1, width, device=logits.device)
         y = torch.linspace(-1, 1, height, device=logits.device)
@@ -61,6 +62,7 @@ class ResNetEncoder(RGBEncoder):
         self.backbone = nn.Sequential(*list(backbone.children())[:-2])
         hidden_dim = backbone.fc.in_features
         self.out_dim = out_dim
+
         if readout == "avg":
             self.pool = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten(1))
             self.proj = nn.Identity() if out_dim == hidden_dim else nn.Linear(hidden_dim, out_dim)

@@ -8,4 +8,9 @@ policy_name: pretrain/vqvae_allegro
 
 model:
   # Allegro 食指、中指、无名指、拇指各 4 个关节，重建损失等权。
-  loss_weight: [1, 1, 1, 1,  1, 1, 1, 1,  1, 1, 1, 1,  1, 1, 1, 1]
+  loss_weight: [
+    1, 1, 1, 1,
+    1, 1, 1, 1,
+    1, 1, 1, 1,
+    1, 1, 1, 1
+  ]

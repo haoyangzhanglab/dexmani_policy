@@ -26,6 +26,7 @@ class EpisodeStore:
     ) -> None:
         if pc_dim not in (None, 3, 6):
             raise ValueError("Point clouds require XYZ or XYZRGB")
+
         self.path = str(Path(zarr_path).expanduser().resolve())
         group = zarr.open_group(self.path, mode="r")
         self.attrs = group.attrs.asdict()
@@ -35,19 +36,19 @@ class EpisodeStore:
         if not self.episode_lengths.size or np.any(self.episode_lengths <= 0):
             raise ValueError("Episode boundaries must be positive and strictly increasing")
 
-        self.read_sources()
+        self.is_real = self.attrs.get("format") == "dexmani.real.canonical"
+        self.episode_ids = self.read_sources()
         self.select_fields(group["data"], keys, pc_dim=pc_dim, point_cloud_key=point_cloud_key)
 
-    def read_sources(self) -> None:
+    def read_sources(self) -> list[str | int]:
         """Identify each source before splitting. Multiple real segments can share one Raw episode."""
         count = len(self.episode_lengths)
-        self.source_ranges: list[list[int]] | None = None
-        self.episode_ids: list[str | int]
-        if self.attrs.get("format") == "dexmani.real.canonical":
+        if self.is_real:
             sources = self.attrs["source_metadata"]
-            self.episode_ids = [sources[name]["episode_id"] for name in self.attrs["source_episodes"]]
-            if len(self.episode_ids) != count or not all(isinstance(uid, str) and uid for uid in self.episode_ids):
+            ids = [sources[name]["episode_id"] for name in self.attrs["source_episodes"]]
+            if len(ids) != count or not all(isinstance(uid, str) and uid for uid in ids):
                 raise ValueError("Every real segment requires a Raw episode ID")
+
             ranges = np.asarray(self.attrs["source_row_ranges"])
             if (
                 ranges.shape != (count, 2)
@@ -56,17 +57,17 @@ class EpisodeStore:
                 or not np.array_equal(ranges[:, 1] - ranges[:, 0], self.episode_lengths)
             ):
                 raise ValueError("Raw row ranges disagree with episode lengths")
-            self.source_ranges = ranges.tolist()
-            self.holdout_ids = sorted(self.attrs["holdout_ids"])
-            if set(self.episode_ids).intersection(self.holdout_ids):
+            if set(ids).intersection(self.attrs["holdout_ids"]):
                 raise ValueError("Training store contains a fixed holdout source")
-        elif self.attrs["action_space"] == "eef_rotvec":
-            self.episode_ids = list(range(count))  # DexJoCo preserves the original episode_index order.
-        else:
-            seeds = self.meta["episode_seeds"][:]
-            if seeds.shape != (count,) or seeds.dtype.kind not in "iu":
-                raise ValueError("episode_seeds must contain one integer per episode")
-            self.episode_ids = seeds.tolist()
+            return ids
+
+        if self.attrs["action_space"] == "eef_rotvec":
+            return list(range(count))  # DexJoCo preserves the original episode_index order.
+
+        seeds = self.meta["episode_seeds"][:]
+        if seeds.shape != (count,) or seeds.dtype.kind not in "iu":
+            raise ValueError("episode_seeds must contain one integer per episode")
+        return seeds.tolist()
 
     def select_fields(
         self, fields: zarr.Group, keys: Iterable[str], *, pc_dim: int | None, point_cloud_key: str | None
@@ -76,10 +77,12 @@ class EpisodeStore:
         self.processing = self.attrs.get("data_processing", {}).copy()
         self.data: dict[str, zarr.Array] = {}
         self.frame_shapes: dict[str, tuple[int, ...]] = {}
+
         for key in keys:
             source = point_cloud_key if key == "point_cloud" and point_cloud_key is not None else key
             if source != key:
                 self.processing[key] = self.processing[source]
+
             array = self.data[key] = fields[source]
             width = None
             if key in POINT_CLOUD_FIELDS:
@@ -90,9 +93,9 @@ class EpisodeStore:
                 raise ValueError(f"{key} must have {num_frames} frames, got {array.shape[0]}")
             self.frame_shapes[key] = array.shape[1:] if width is None else (array.shape[1], width)
 
-        if "rgb" in self.data and (self.source_ranges is not None or "rgb" in self.processing):
+        if "rgb" in self.data and (self.is_real or "rgb" in self.processing):
             rgb = self.processing["rgb"]
-            if self.source_ranges is not None and rgb["source"] != "camera_sequence":
+            if self.is_real and rgb["source"] != "camera_sequence":
                 raise ValueError("RGB source must be camera_sequence")
             size = rgb["size"]
             if tuple(size) != self.frame_shapes["rgb"][:2]:
@@ -109,16 +112,17 @@ class EpisodeStore:
     def episode_ranges(self, mask: NDArray[np.bool_]) -> list[list[str | int]]:
         """Keep each selected segment in storage order, including repeated source IDs."""
         selected = np.flatnonzero(mask).tolist()
-        if self.source_ranges is not None:
-            return [[self.episode_ids[i], *self.source_ranges[i]] for i in selected]
+        if self.is_real:
+            ranges = self.attrs["source_row_ranges"]
+            return [[self.episode_ids[i], *ranges[i]] for i in selected]
         return [[self.episode_ids[i], *self.episode_offsets[i : i + 2].tolist()] for i in selected]
 
     def training_windows(self, mask: NDArray[np.bool_], count: int) -> dict[str, Any]:
         """Bind selected segments and their supervision to the checkpoint."""
         windows: dict[str, Any] = {"episodes": self.episode_ranges(mask), "num_windows": count}
-        if self.source_ranges is not None:
+        if self.is_real:
             attrs = self.attrs
-            windows.update(supervision=attrs["supervision"], holdout_ids=self.holdout_ids)
+            windows.update(supervision=attrs["supervision"], holdout_ids=sorted(attrs["holdout_ids"]))
             for name in dict.fromkeys(attrs["source_episodes"][i] for i in np.flatnonzero(mask)):
                 source = attrs["source_metadata"][name]
                 used = {k: v for k, v in source.get("annotations", {}).items() if k in self.data}
@@ -131,18 +135,20 @@ class EpisodeStore:
     ) -> tuple[NDArray[np.bool_], list[str | int], list[str | int]]:
         """Split source demonstrations once and keep every segment of a source together."""
         order = list(dict.fromkeys(self.episode_ids))
-        if self.source_ranges is not None:
+        if self.is_real:
             order.sort()  # Real UUIDs do not depend on export order or directory names.
             if self.attrs["supervision"] is None:
                 raise ValueError("Real pretraining requires the policy's action-supervised Zarr")
         np.random.default_rng(data["seed"]).shuffle(order)
         usable = self.episode_lengths >= min_frames
         eligible = {uid for uid, ok in zip(self.episode_ids, usable) if ok}
+
         # Reserve whole sources before filtering so holdouts are independent of the policy window.
         split = len(order) - data["val_episodes"]
         budget = data["max_train_episodes"]
         if not 0 < split <= len(order) or (budget is not None and budget < 1):
             raise ValueError("Need at least one training source after reserving holdouts")
+
         train_ids = [uid for uid in order[:split] if uid in eligible][:budget]
         if not train_ids:
             raise ValueError(f"No usable training source (min_frames={min_frames})")
@@ -153,11 +159,13 @@ class EpisodeStore:
         """Pack a split once, before DataLoader workers fork. Windows use independent gathers."""
         count = self.episode_lengths[episode_mask].sum()
         values = np.empty((count, *self.frame_shapes[key]), dtype=frame_dtype(key))
+
         # Group small adjacent chunks into ~8 MiB reads without crossing split boundaries.
         array = self.data[key]
         chunk_rows = array.chunks[0]
         chunk_bytes = chunk_rows * prod(array.shape[1:]) * array.dtype.itemsize
         rows_per_read = chunk_rows * max(1, (8 << 20) // chunk_bytes)
+
         offset = 0
         for start, stop in self.chunk_ranges(episode_mask, rows_per_read):
             end = offset + (stop - start)
@@ -167,20 +175,23 @@ class EpisodeStore:
 
     def read_rows(self, key: str, rows: NDArray[np.int64]) -> NDArray[Any]:
         """Gather image, point or label windows with one read per touched Zarr chunk."""
-        flat = rows.ravel()
+        flat_rows = rows.ravel()
         shape = self.frame_shapes[key]
-        if np.all(np.diff(flat) == 1):
-            return self.read_chunk(key, flat[0], flat[-1] + 1).reshape(rows.shape + shape)
+        if np.all(np.diff(flat_rows) == 1):
+            return self.read_chunk(key, flat_rows[0], flat_rows[-1] + 1).reshape(rows.shape + shape)
 
         array = self.data[key]
-        output = np.empty((flat.size, *shape), dtype=frame_dtype(key))
+        output = np.empty((flat_rows.size, *shape), dtype=frame_dtype(key))
         chunk_size = array.chunks[0]
-        chunks, offsets = np.divmod(flat, chunk_size)
-        for chunk, positions in groupby(chunks.argsort(), key=chunks.__getitem__):
-            start = chunk * chunk_size
+        chunk_ids, row_offsets = np.divmod(flat_rows, chunk_size)
+
+        # Read in chunk order and scatter back to the requested order, including duplicate rows.
+        for chunk_id, positions in groupby(chunk_ids.argsort(), key=chunk_ids.__getitem__):
+            start = chunk_id * chunk_size
             block = array[start : start + chunk_size, ..., : shape[-1]]
-            for i in positions:
-                output[i] = block[offsets[i]]
+            for position in positions:
+                output[position] = block[row_offsets[position]]
+
         validate_frames(key, output)
         return output.reshape(rows.shape + shape)
 
@@ -191,6 +202,7 @@ class EpisodeStore:
         selection = np.s_[start:stop, ..., : shape[-1]]
         if out is None:
             out = np.empty((stop - start, *shape), dtype=frame_dtype(key))
+
         # Zarr 2 can decompress whole chunks as raw bytes. NumPy must handle dtype conversion.
         if array.dtype == out.dtype:
             array.get_basic_selection(selection, out=out)

@@ -43,11 +43,13 @@ def initialize_cordvip(cfg: dict[str, Any], dataset: DemoDataset) -> nn.Module:
     source = cfg["initialization"]["encoder"]
     if source is None:
         return initialize_policy(cfg, dataset)
+
     prior = load_checkpoint(source)
     dataset.check_sources(prior["task_name"], prior["episodes"])
     cfg["pretraining"] = prior["pretraining"]
     if prior["annotations"] != cfg["training_windows"].get("annotations", {}):
         raise ValueError("CordViP object annotations changed. Use the same Zarr for both stages.")
+
     processing = cfg["data_processing"]
     inherited = {}
     for key in dataset.sensor_modalities:
@@ -55,6 +57,7 @@ def initialize_cordvip(cfg: dict[str, Any], dataset: DemoDataset) -> nn.Module:
             raise ValueError(f"CordViP encoder and policy dataset differ in {key} preprocessing")
         cfg["normalization"][key] = prior["normalization"][key]
         inherited[key] = module_state(prior["normalizer_state"], key)
+
     model = initialize_policy(cfg, dataset, inherited=inherited)
     model.obs_encoder.load_state_dict(prior["encoder_state"])
     return model

@@ -9,9 +9,10 @@ from torch import nn
 def limits_affine(low: torch.Tensor, high: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     low, high = low.float(), high.float()
     span = high - low
-    constant = span < 1e-4
-    scale = 2 / span.masked_fill(constant, 2)
-    offset = torch.where(constant, -low, -1 - scale * low)
+    # Map [low, high] to [-1, 1]. For nearly fixed joints, subtract low with unit scale.
+    near_constant = span < 1e-4
+    scale = 2 / span.masked_fill(near_constant, 2)
+    offset = torch.where(near_constant, -low, -1 - scale * low)
     return scale, offset
 
 
@@ -32,14 +33,16 @@ def fit_mean_std(chunks: Iterable[torch.Tensor]) -> tuple[torch.Tensor, torch.Te
         for chunk in chunks
         for block in chunk.split(1 << 20)
     )
+
     count, (variance, mean) = next(moments)
     m2 = variance * count
-    for n, (variance, chunk_mean) in moments:
+    for block_size, (variance, block_mean) in moments:
         # Merge sums of squared deviations, including the distance between block means.
-        delta = chunk_mean - mean
-        m2 += variance * n + delta.square() * (count * n / (count + n))
-        mean += delta * (n / (count + n))
-        count += n
+        delta = block_mean - mean
+        m2 += variance * block_size + delta.square() * (count * block_size / (count + block_size))
+        mean += delta * (block_size / (count + block_size))
+        count += block_size
+
     std = (m2 / count).sqrt()
     scale = std.masked_fill(std < 1e-4, 1).reciprocal()
     return scale, -mean * scale
@@ -91,6 +94,7 @@ class LinearNormalizer(nn.ModuleDict):
                 if key == "action":
                     raise ValueError("action must use limits or mean_std")
                 continue
+
             self.fitters[key] = FITTERS[mode]
             # State, actions and clouds all share one affine transform per channel.
             width = shape[-1]

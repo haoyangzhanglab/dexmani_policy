@@ -13,6 +13,8 @@ class RTCGuidance:
         self.cap = cap
         length = prefix.shape[1]
         self.window = slice(offset, offset + length)
+
+        # Positions before delay are already committed and get full weight. Later weights taper off.
         position = torch.arange(length, device=prefix.device, dtype=torch.float32)
         decay = ((length - position) / (length - delay + 1)).clamp(max=1)
         self.weights = (decay * torch.expm1(decay) / math.expm1(1))[None, :, None]

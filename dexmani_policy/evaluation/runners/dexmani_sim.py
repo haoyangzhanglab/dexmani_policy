@@ -4,31 +4,39 @@ from __future__ import annotations
 
 import random
 from collections.abc import Generator, Sequence
+from itertools import chain
 from typing import TYPE_CHECKING, Any, ClassVar
+
+import numpy as np
+from numpy.typing import NDArray
 
 from dexmani_policy.common.actions import validate_control_dt
 from dexmani_policy.evaluation import validate_seeds
 from dexmani_policy.evaluation.runners.base import Episode, EpisodeRunner
-from dexmani_policy.evaluation.simulation import DEXMANI_SIM_PHYSICS, dexmani_sim_fps, initial_scene_state
 
 if TYPE_CHECKING:
     from dexmani_policy.deployment import PolicyRuntime
+
+
+def initial_scene_state(env: Any) -> NDArray[Any]:
+    """Record joints and rigid poses after PhysX settling for replay."""
+    objects = (
+        env.manipulated_objects + env.goal_related_objects + env.additional_stability_objects + env.clutter_objects
+    )
+    poses = (entity.get_pose() for obj in objects for entity in env.object_entities(obj))
+    return np.concatenate([env.robot.get_qpos(), *(pose.to_transformation_matrix()[:3].ravel() for pose in poses)])
 
 
 class DexManiSimRunner(EpisodeRunner):
     """Draw scenes without replacement and exclude training and validation sources."""
 
     simulator = "dexmani_sim"
-    outcome_fields = ("success", "failed")
     # Replay the joint controls applied after IK, including for end-effector policies.
     executed_action_key = "executed_joint_action"
-    physics_kwargs: ClassVar[dict[str, bool]] = DEXMANI_SIM_PHYSICS
-    video_fps = staticmethod(dexmani_sim_fps)
+    physics_kwargs: ClassVar[dict[str, bool]] = {"collect_tactile": False}
 
-    def __init__(self, policy: PolicyRuntime, *, blend_actions: bool = False, **kwargs: Any) -> None:
+    def __init__(self, policy: PolicyRuntime, **kwargs: Any) -> None:
         super().__init__(policy, **kwargs)
-        if blend_actions:
-            raise ValueError("--blend-actions requires DexJoCo")
         info = policy.info
         self.env_kwargs.setdefault("render_mode", "rgb_array")
         self.env_kwargs["control_mode"] = {"joint": "joint", "eef": "ee"}[info.action_mode]
@@ -41,24 +49,27 @@ class DexManiSimRunner(EpisodeRunner):
         """Draw disjoint groups from a single finite pool, in the requested order."""
         from dexmani_sim import DATA_DIR
 
-        path = DATA_DIR / "eval_seeds" / f"{self.policy.info.task_name}.txt"
-        pool = sorted(map(int, path.read_text().split()))
-        validate_seeds(pool, "Episode seed pool")
-        count = len(eval_seeds) * episodes_per_seed
-        if count > len(pool):
-            raise ValueError(f"Requested {count} distinct scenes from a pool of {len(pool)}")
-        cfg = self.policy.config
-        excluded = {episode[0] for episode in cfg["training_windows"]["episodes"]}
-        excluded.update(cfg["validation_ids"])
+        pool_path = DATA_DIR / "eval_seeds" / f"{self.policy.info.task_name}.txt"
+        scene_pool = sorted(map(int, pool_path.read_text().split()))
+        validate_seeds(scene_pool, "Episode seed pool")
+
+        requested_scenes = len(eval_seeds) * episodes_per_seed
+        if requested_scenes > len(scene_pool):
+            raise ValueError(f"Requested {requested_scenes} distinct scenes from a pool of {len(scene_pool)}")
+
+        # Each seed shuffles only the remaining scenes, so evaluation seed order matters.
         groups = {}
-        for seed in eval_seeds:
-            random.Random(seed).shuffle(pool)
-            groups[seed] = pool[:episodes_per_seed]
-            # Filtering the pool per policy would silently break paired comparisons.
-            if overlap := excluded.intersection(groups[seed]):
-                raise ValueError(f"DexManiSim evaluation includes training or held-out scenes: {sorted(overlap)}")
-            del pool[:episodes_per_seed]
+        for eval_seed in eval_seeds:
+            random.Random(eval_seed).shuffle(scene_pool)
+            groups[eval_seed] = scene_pool[:episodes_per_seed]
+            del scene_pool[:episodes_per_seed]
+
+        self.check_scene_seeds(chain.from_iterable(groups.values()))
         return groups
+
+    @staticmethod
+    def outcome(env: Any, info: dict[str, Any]) -> dict[str, Any]:
+        return {"success": bool(info["success"]), "failed": bool(info["failed"])}
 
     def episodes(self, _: int, episode_seeds: Sequence[int]) -> Generator[Episode, None, None]:
         from dexmani_sim import resolve_env_class
@@ -67,6 +78,7 @@ class DexManiSimRunner(EpisodeRunner):
         info = self.policy.info
         env_class = resolve_env_class(info.task_name)
         env_kwargs = {**self.env_kwargs, "record_video": self.video, "observation_keys": info.observation_fields}
+
         for episode_seed in episode_seeds:
             # PhysX settling can depend on the previous rollout even when reset succeeds.
             with open_env(env_class, **env_kwargs) as env:

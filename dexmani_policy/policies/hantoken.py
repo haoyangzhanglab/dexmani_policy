@@ -34,18 +34,20 @@ class HanTokenPolicy(BasePolicy):
 
     def predict_normalized(self, obs_dict: dict[str, torch.Tensor]) -> torch.Tensor:
         """Express the latest measured pose in the same rotation coordinates as the targets."""
+        # The wrist query uses the measured pose even when the point encoder drops its state features.
         proprio = obs_dict["proprio"][:, -1]
-        rotvec = quaternion_to_rotvec(proprio[:, 3:7])
-        normalized_current = self.encode_actions(torch.cat((proprio[:, :3], rotvec, proprio[:, 7:]), dim=-1))
-        return self.action_decoder(self.encode_obs(obs_dict), normalized_current)
+        wrist_rotvec = quaternion_to_rotvec(proprio[:, 3:7])
+        current = self.encode_actions(torch.cat((proprio[:, :3], wrist_rotvec, proprio[:, 7:]), dim=-1))
+        return self.action_decoder(self.encode_obs(obs_dict), current)
 
     def forward(self, batch: PolicyBatch) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        action_pred = self.predict_normalized(batch["obs"])
-        normalized_actions = self.encode_actions(batch["action"][:, self.action_start_index :])
-        valid = batch["action_valid"][:, self.action_start_index :]
+        pred = self.predict_normalized(batch["obs"])
+        target = self.encode_actions(batch["action"][:, self.action_start_index :])
+        valid_steps = batch["action_valid"][:, self.action_start_index :]
+
         # Weight each recorded step equally, even for short windows near an episode boundary.
-        error = (action_pred.float() - normalized_actions.float()).abs()
-        loss = (error.mean(dim=-1) * valid).sum() / valid.sum()
+        error = (pred.float() - target.float()).abs()
+        loss = (error.mean(dim=-1) * valid_steps).sum() / valid_steps.sum()
         return loss, {}
 
     @torch.no_grad()

@@ -22,10 +22,12 @@ dataloader:
 policy:
   _target_: dexmani_policy.training.pretrain.hand_codec.temporal_vae.CoLAVAEPretraining
   center_rotvec: true
+
   vae:
     segment_length: 4  # 须整除 horizon，CoLA-Flow 为每段预测一个潜向量。
     latent_dim: 48
     hidden_dim: 256
+
   kl_weight: 1.0e-4
   smooth_weight: 3.0e-3
   delta_weight: 1.0  # 监督解码动作的一阶差分，含段间过渡。
@@ -40,7 +42,7 @@ ema: null
 training:
   num_epochs: 150
   lr_warmup_steps: 150
+  lr_min_ratio: 0.0
+  max_grad_norm: 1.0
   use_bfloat16: false
   compile_mode: null
-  max_grad_norm: 1.0
-  lr_min_ratio: 0.0

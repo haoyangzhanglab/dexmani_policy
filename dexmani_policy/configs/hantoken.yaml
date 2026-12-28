@@ -22,8 +22,11 @@ normalization:
 
 policy:
   _target_: dexmani_policy.policies.hantoken.HanTokenPolicy
+
   encoder:
     state_out_dim: 64
+    state_dropout_prob: 0.0  # 仅丢弃点云中的状态特征，保留构造动作查询的当前位姿与关节。
+
     pc_dim: 6
     num_points: 256
     fps_random_start: true

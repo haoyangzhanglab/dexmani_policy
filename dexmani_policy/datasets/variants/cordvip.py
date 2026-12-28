@@ -14,22 +14,24 @@ class CordViPDataset(SequenceDataset[CordViPBatch]):
 
     sensor_modalities = CORDVIP_FIELDS
 
-    def __init__(self, zarr_path: str, data: dict[str, Any], *, min_frames: int, contact: bool) -> None:
-        keys = self.sensor_modalities + (("contact_map",) if contact else ())
-        store = EpisodeStore(zarr_path, keys=keys)
-        if contact:
+    def __init__(self, cfg: dict[str, Any]) -> None:
+        use_contact_labels = cfg["model"]["contact_loss_weight"] > 0
+        keys = self.sensor_modalities + (("contact_map",) if use_contact_labels else ())
+        store = EpisodeStore(cfg["zarr_path"], keys=keys)
+
+        if use_contact_labels:
             labels = store.data["contact_map"]
-            if labels.dtype.kind != "f" or labels.shape != store.data["object_pointcloud"].shape[:2]:
+            if labels.dtype.kind != "f" or labels.shape[1] != store.frame_shapes["object_pointcloud"][0]:
                 raise ValueError("Contact supervision needs one floating-point score per object point")
-        # Match eligible policy episodes, but supervise every frame with the pretraining history.
-        history = data["history_steps"]
-        super().__init__(store, data, horizon=history, n_obs_steps=history, min_frames=min_frames)
+
+        super().__init__(store, cfg)
 
     def __getitem__(self, index: BatchIndex) -> CordViPBatch:
         indices, _ = index
-        batch, local, _ = self.read_sequences(indices)
+        batch, packed_rows, _ = self.read_sequences(indices)
         obs = {key: torch.from_numpy(batch[key]) for key in self.sensor_modalities}
-        result: CordViPBatch = {"obs": obs, "joint_history_mask": torch.from_numpy(local < local[:, -1:])}
+
+        result: CordViPBatch = {"obs": obs, "joint_history_mask": torch.from_numpy(packed_rows < packed_rows[:, -1:])}
         if "contact_map" in batch:
             result["contact_map"] = torch.from_numpy(batch["contact_map"])
         return result

@@ -26,8 +26,11 @@ normalization:
 
 policy:
   _target_: dexmani_policy.policies.cola_flow.CoLAFlowPolicy
+
   encoder:
     state_out_dim: 64
+    state_dropout_prob: 0.0
+
     pc_dim: 6
     num_points: 256
     fps_random_start: true
@@ -44,7 +47,7 @@ policy:
     n_layers: 6
 
   decoder:
-    action_repeat: 4  # 每条潜变量轨迹独立加噪的次数，复用观测特征。
+    action_repeat: 2  # 每条潜变量轨迹独立加噪的次数，复用观测特征。
     num_inference_steps: 10
     time_sample_mode: beta
     time_shift_alpha: 3.0  # 仅用于 shifted_uniform。

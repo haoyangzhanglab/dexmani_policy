@@ -19,18 +19,21 @@ def jitter_point_colors(
     """Apply one set of color factors across the observation window."""
     if brightness:
         rgb += rng.uniform(-brightness, brightness)
+
     if contrast:
         factor = rng.uniform(max(0, 1 - contrast), 1 + contrast)
         mean = rgb.mean()
         rgb -= mean
         rgb *= factor
         rgb += mean
+
     if saturation:
         factor = rng.uniform(max(0, 1 - saturation), 1 + saturation)
         gray = rgb @ BT601_LUMA
         gray *= 1 - factor
         rgb *= factor
         rgb += gray[..., None]
+
     np.clip(rgb, 0, 1, out=rgb)
 
 
@@ -74,26 +77,33 @@ def build_augmentations(
         ("point_cloud", slice(-3, None), jitter_point_colors, pc.get("color")),
         ("joint_state", slice(None), add_noise, state.get("noise")),
     )
+
     augmentations: list[Augmentation] = []
     for field, channels, transform, options in operations:
         if not options or not options["prob"]:
             continue
-        kwargs = options.copy()
-        prob = kwargs.pop("prob")
+
+        transform_kwargs = options.copy()
+        prob = transform_kwargs.pop("prob")
         if not 0 <= prob <= 1:
             raise ValueError("Augmentation probability must be in [0,1]")
         if transform is jitter_point_colors and frame_shapes[field][-1] < 6:
             raise ValueError("Point color augmentation requires XYZRGB channels")
-        augmentations.append((field, channels, prob, partial(transform, **kwargs)))
+
+        augmentations.append((field, channels, prob, partial(transform, **transform_kwargs)))
     return augmentations
 
 
 def augment_windows(batch: dict[str, NDArray[Any]], augmentations: list[Augmentation], seeds: Sequence[int]) -> None:
     """Each gathered window is writable and has its own RNG stream, even after resume."""
     rng = np.random.RandomState(0)
-    views = [(batch[key][..., channels], p, fn) for key, channels, p, fn in augmentations]
-    for i, seed in enumerate(seeds):
+    field_views = [
+        (batch[key][..., channels], probability, transform) for key, channels, probability, transform in augmentations
+    ]
+
+    for window_index, seed in enumerate(seeds):
+        # RandomState accepts 32-bit words. Keep both halves of the window seed.
         rng.seed([seed & 0xFFFFFFFF, seed >> 32])
-        for values, probability, transform in views:
+        for values, probability, transform in field_views:
             if rng.random() < probability:
-                transform(values[i], rng)
+                transform(values[window_index], rng)

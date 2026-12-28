@@ -145,29 +145,32 @@ def load_policy(
     if path.is_dir():
         path = path / "checkpoints/latest.pt"
     path = path.resolve()
+
     checkpoint = load_checkpoint(path)
     cfg = checkpoint["effective_config"]
     step = checkpoint["global_step"]
     weights, state = select_weights(checkpoint, weights)
     del checkpoint
 
-    inference = inference_config(
+    inference_cfg = inference_config(
         cfg,
         num_inference_steps=inference_steps,
         sampler=sampler,
         timestep_spacing=timestep_spacing,
         inference_init=inference_init,
     )
+
     with torch.random.fork_rng(devices=[]):
-        model = cast("BasePolicy", build_policy(inference, state_dict=state))
+        model = cast("BasePolicy", build_policy(inference_cfg, state_dict=state))
     model.to(device=device, dtype=torch.float32).eval()
     model.prepare_for_inference()
     # RTC only differentiates the noisy action, never the deployed weights.
     model.requires_grad_(False)
     if compile_mode is not None:
         model.compile_backbone(mode=compile_mode)
+
     info = build_policy_info(
-        inference, model, path, weights=weights, action_steps=action_steps, compile_mode=compile_mode
+        inference_cfg, model, path, weights=weights, action_steps=action_steps, compile_mode=compile_mode
     )
     return PolicyRuntime(model, info, config=cfg, global_step=step, seed=seed)
 
@@ -185,6 +188,7 @@ class PolicyRuntime:
         self.policy_name = config["policy_name"]
         self.action_key = config["action_key"]
         self.training_action_steps = config["n_action_steps"]
+
         self.observation_shapes = {key: tuple(config["shape_meta"][key]) for key in info.observation_fields}
         self.rgb_config = config["policy"]["encoder"]["rgb"] if "rgb" in self.observation_shapes else None
         self.calibrated_rgb_hw = (
@@ -211,6 +215,7 @@ class PolicyRuntime:
             value = np.ascontiguousarray(value, dtype=frame_dtype(name))
             validate_frames(name, value)
             batch[name] = value[None]
+
         tensors = observation_tensors(batch, self.rgb_config)
         return {name: tensor.to(self.generator.device, non_blocking=True) for name, tensor in tensors.items()}
 
@@ -246,8 +251,10 @@ class PolicyRuntime:
             options["rtc_prefix"] = torch.from_numpy(np.ascontiguousarray(rtc_prefix)).unsqueeze(0)
         if delay_steps or rtc_guidance_cap:
             options.update(delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap)
+
         with torch.inference_mode(), torch.autocast(device_type=self.generator.device.type, enabled=False):
             prediction = self.model.predict_action(observations, **options)
+
         expected = (1, self.info.future_steps, self.info.control_action_dim)
         if prediction.shape != expected:
             raise ValueError(f"Physical policy prediction requires shape {expected}, got {tuple(prediction.shape)}")
@@ -259,6 +266,7 @@ class PolicyRuntime:
     def warmup(
         self, observation: Mapping[str, NDArray[Any]], *, rtc_delay: int = 0, rtc_guidance_cap: float | None = None
     ) -> None:
+        # Preserve the first noise draw of the episode across both warmup paths.
         generator_state = self.generator.get_state()
         try:
             prefix = self.predict(observation)

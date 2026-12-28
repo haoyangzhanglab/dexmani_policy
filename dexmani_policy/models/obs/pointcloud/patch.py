@@ -52,6 +52,7 @@ class PatchTokenizer(nn.Module):
         super().__init__()
         if not 0 <= appearance_dropout_prob <= 1:
             raise ValueError("appearance_dropout_prob must be in [0, 1]")
+
         self.out_dim = channels
         self.n_obs_steps = n_obs_steps
         self.appearance_dropout_prob = appearance_dropout_prob
@@ -91,12 +92,16 @@ class PatchTokenizer(nn.Module):
         patches, centers = self.sample_patches(pointcloud)
         xyz, rgb = patches.split(3, dim=-1)
         geometry = self.geometry_embedding(xyz, centers) + self.position_embedding(centers)
-        deviations = rgb - rgb.mean(dim=2, keepdim=True)
-        features = self.rgb_mlp(torch.cat((rgb, deviations), dim=-1))
-        residual = self.rgb_projection(pool_patch(features))
+
+        rgb_deviations = rgb - rgb.mean(dim=2, keepdim=True)
+        rgb_features = self.rgb_mlp(torch.cat((rgb, rgb_deviations), dim=-1))
+        rgb_residual = self.rgb_projection(pool_patch(rgb_features))
+
         if self.training and self.appearance_dropout_prob:
             # One decision per observation window, shared across frames, patches and channels.
-            residual = residual.unflatten(0, (-1, self.n_obs_steps))
-            keep = torch.rand((residual.shape[0], 1, 1, 1), device=residual.device) >= self.appearance_dropout_prob
-            residual = (residual * keep).flatten(0, 1)
-        return geometry + residual, centers
+            rgb_residual = rgb_residual.unflatten(0, (-1, self.n_obs_steps))
+            keep = (
+                torch.rand((rgb_residual.shape[0], 1, 1, 1), device=rgb_residual.device) >= self.appearance_dropout_prob
+            )
+            rgb_residual = (rgb_residual * keep).flatten(0, 1)
+        return geometry + rgb_residual, centers

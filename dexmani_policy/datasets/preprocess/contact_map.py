@@ -76,6 +76,7 @@ def compile_cpu_scores() -> Callable[
             frame, index = row // count, row % count
             x, y, z = points[frame, index]
             nx, ny, nz = normals[frame, index]
+
             minimum = math.inf
             for j in range(hand.shape[1]):
                 dx = hand[frame, j, 0] - x
@@ -84,6 +85,7 @@ def compile_cpu_scores() -> Callable[
                 distance = math.sqrt(dx * dx + dy * dy + dz * dz)
                 cosine = abs(dx * nx + dy * ny + dz * nz) / (distance + 1e-8)
                 minimum = min(minimum, distance * math.exp(1 - cosine))
+
             scores[frame, index] = 2 / (1 + math.exp(10 * minimum))
         return scores
 
@@ -102,26 +104,31 @@ def generate_contact_labels(
     output = source.parent / "cordvip" / source.name if output is None else Path(output).expanduser()
     if output.exists():
         raise FileExistsError(f"Contact output already exists: {output}")
-    buffer = EpisodeStore(source, keys=CORDVIP_FIELDS)
+
+    episode_store = EpisodeStore(source, keys=CORDVIP_FIELDS)
     device = torch.device(device)
     if device.type == "cuda":
         # Fuse the pairwise computation and reduction without storing a dense distance matrix.
         gpu_scores = torch.compile(compute_contact_scores, fullgraph=True)
     else:
         cpu_scores = compile_cpu_scores()
-    rows = int(buffer.episode_offsets[-1])
-    shapes = {**buffer.frame_shapes, "contact_map": buffer.frame_shapes["object_pointcloud"][:1]}
+
+    num_frames = int(episode_store.episode_offsets[-1])
+    shapes = {**episode_store.frame_shapes, "contact_map": episode_store.frame_shapes["object_pointcloud"][:1]}
     output.parent.mkdir(parents=True, exist_ok=True)
+
     with tempfile.TemporaryDirectory(prefix=".contact-", dir=output.parent) as directory:
         temporary = Path(directory) / "data.zarr"
         group = zarr.open_group(temporary, mode="w")
-        group.attrs.update(buffer.attrs, fields=list(shapes))
-        zarr.copy(buffer.meta, group)
-        data = group.create_group("data")
+        group.attrs.update(episode_store.attrs, fields=list(shapes))
+        zarr.copy(episode_store.meta, group)
+
+        fields = group.create_group("data")
         outputs = {
-            key: data.create_dataset(key, shape=(rows, *shape), chunks=(CHUNK_ROWS, *shape), dtype="float32")
+            key: fields.create_dataset(key, shape=(num_frames, *shape), chunks=(CHUNK_ROWS, *shape), dtype="float32")
             for key, shape in shapes.items()
         }
+
         # Spawn Open3D workers to avoid inheriting the parent's OpenMP runtime.
         workers = (
             nullcontext()
@@ -133,24 +140,33 @@ def generate_contact_labels(
                 initargs=(1,),
             )
         )
+
         with workers as pool:
             map_normals = pool.map if pool else map
-            for start in trange(0, rows, CHUNK_ROWS, desc="Contact maps", mininterval=5):
-                stop = min(start + CHUNK_ROWS, rows)
-                batch = {key: buffer.read_chunk(key, start, stop) for key in CORDVIP_FIELDS}
-                objects = torch.as_tensor(batch["object_pointcloud"], device=device)
+            for start in trange(0, num_frames, CHUNK_ROWS, desc="Contact maps", mininterval=5):
+                stop = min(start + CHUNK_ROWS, num_frames)
+                batch = {key: episode_store.read_chunk(key, start, stop) for key in CORDVIP_FIELDS}
+                object_points = torch.as_tensor(batch["object_pointcloud"], device=device)
+
                 if pytorch3d_normals:
-                    normals = estimate_batch_normals(objects)
+                    normals = estimate_batch_normals(object_points)
                 else:
                     estimates = map_normals(estimate_open3d_normals, batch["object_pointcloud"])
                     normals = torch.as_tensor(np.stack(list(estimates)), device=device)
-                hand = torch.as_tensor(batch["hand_pointcloud"], dtype=torch.float64, device=device)
+
+                hand_points = torch.as_tensor(batch["hand_pointcloud"], dtype=torch.float64, device=device)
                 if device.type == "cuda":
-                    batch["contact_map"] = gpu_scores(objects.double(), normals.double(), hand).cpu().numpy()
+                    batch["contact_map"] = (
+                        gpu_scores(object_points.double(), normals.double(), hand_points).cpu().numpy()
+                    )
                 else:
-                    batch["contact_map"] = cpu_scores(objects.double().numpy(), normals.double().numpy(), hand.numpy())
+                    batch["contact_map"] = cpu_scores(
+                        object_points.double().numpy(), normals.double().numpy(), hand_points.numpy()
+                    )
+
                 for key, values in batch.items():
                     outputs[key][start:stop] = values
+
         temporary.rename(output)
     print(f"Saved {output}")
 

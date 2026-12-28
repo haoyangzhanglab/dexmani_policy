@@ -27,12 +27,13 @@ class PointStateEncoder(nn.Module):
         num_points: int,
         n_obs_steps: int,
         state_out_dim: int,
+        state_dropout_prob: float,
         fps_random_start: bool,
     ) -> None:
         super().__init__()
-        pointnet = {"dp3": GlobalPointNetEncoder, "idp3": MultiStagePointNetEncoder}[encoder_type]
-        self.pc_encoder = pointnet(pc_dim, pc_out_dim)
-        self.state_encoder = StateEncoder(state_dim, state_out_dim)
+        pointnet_cls = {"dp3": GlobalPointNetEncoder, "idp3": MultiStagePointNetEncoder}[encoder_type]
+        self.pc_encoder = pointnet_cls(pc_dim, pc_out_dim)
+        self.state_encoder = StateEncoder(state_dim, state_out_dim, n_obs_steps, state_dropout_prob)
         self.state_key = state_key
         self.num_points = num_points
         self.n_obs_steps = n_obs_steps
@@ -40,10 +41,12 @@ class PointStateEncoder(nn.Module):
         self.out_dim = n_obs_steps * (self.pc_encoder.out_dim + self.state_encoder.out_dim)
 
     def forward(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-        pc = subsample_points(obs["point_cloud"], self.num_points, random_start=self.training and self.fps_random_start)
-        scene = self.pc_encoder(pc)
-        state = self.state_encoder(obs[self.state_key])
-        return rearrange(torch.cat((scene, state), dim=-1), "(b t) d -> b (t d)", t=self.n_obs_steps)
+        sampled_points = subsample_points(
+            obs["point_cloud"], self.num_points, random_start=self.training and self.fps_random_start
+        )
+        scene_features = self.pc_encoder(sampled_points)
+        state_features = self.state_encoder(obs[self.state_key])
+        return rearrange(torch.cat((scene_features, state_features), dim=-1), "(b t) d -> b (t d)", t=self.n_obs_steps)
 
 
 class DP3Policy(DenoisingPolicy):

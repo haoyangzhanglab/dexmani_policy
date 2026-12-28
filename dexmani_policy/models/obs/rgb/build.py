@@ -11,9 +11,11 @@ def resolve_rgb_architecture(rgb: dict[str, Any], source: str | None) -> None:
     """Record the backbone architecture for checkpoint loading without the original weights."""
     if source is None and rgb["tune_mode"] != "full":
         raise ValueError("Frozen and LoRA backbones require initialization.rgb")
+
     if rgb["name"] == "dinov2" and rgb["architecture"] is None:
         if source is None:
             raise ValueError("Set initialization.rgb or provide a DINOv2 architecture to train from scratch")
+
         from transformers import AutoConfig
 
         rgb["architecture"] = AutoConfig.from_pretrained(expanduser(source)).to_diff_dict()
@@ -24,10 +26,12 @@ def build_rgb_encoder(
 ) -> RGBEncoder:
     # The observation loader resizes uint8 frames before color augmentation.
     del config["interpolation"], config["antialias"]
+
     if name == "resnet":
         from .resnet import ResNetEncoder
 
         return ResNetEncoder(**architecture, **config)
+
     from .vit import ViTEncoder
 
     return ViTEncoder(name, architecture=architecture, image_size=image_size, **config)

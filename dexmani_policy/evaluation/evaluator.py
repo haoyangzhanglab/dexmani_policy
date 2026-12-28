@@ -22,25 +22,29 @@ if TYPE_CHECKING:
 
 def summarize_seed_results(seed_results: Sequence[dict[str, Any]]) -> dict[str, Any]:
     # Pool episode counts and step lengths, but give every seed equal weight for success.
-    rates = [seed["success_rate"] for seed in seed_results]
-    steps = [ep["steps"] for seed in seed_results for ep in seed["episodes"] if ep["success"]]
+    seed_rates = [seed_result["success_rate"] for seed_result in seed_results]
+    success_steps = [
+        episode["steps"] for seed_result in seed_results for episode in seed_result["episodes"] if episode["success"]
+    ]
+
     return {
-        "success_rate_mean": mean(rates),
-        "success_rate_std": stdev(rates) if len(rates) > 1 else None,
-        "n_seeds": len(rates),
-        "n_episodes": sum(len(seed["episodes"]) for seed in seed_results),
-        "n_success": len(steps),
-        "avg_steps": sum(steps) / len(steps) if steps else None,
+        "success_rate_mean": mean(seed_rates),
+        "success_rate_std": stdev(seed_rates) if len(seed_rates) > 1 else None,
+        "n_seeds": len(seed_rates),
+        "n_episodes": sum(len(seed_result["episodes"]) for seed_result in seed_results),
+        "n_success": len(success_steps),
+        "avg_steps": sum(success_steps) / len(success_steps) if success_steps else None,
     }
 
 
 def build_runner(policy: PolicyRuntime, **options: Any) -> EpisodeRunner:
-    """Combine the platform saved at training time with this evaluation's rollout options."""
+    """Apply explicit evaluation overrides to the runner selected by the checkpoint."""
     from hydra.utils import get_class
 
-    env = policy.config["env_runner"].copy()
-    runner_cls = get_class(env.pop("_target_"))
-    return runner_cls(policy, **env, **options)
+    runner_cfg = policy.config["env_runner"].copy()
+    runner_cls = get_class(runner_cfg.pop("_target_"))
+    runner_cfg.update({key: value for key, value in options.items() if value is not None})
+    return runner_cls(policy, **runner_cfg)
 
 
 def build_eval_protocol(runner: EpisodeRunner) -> dict[str, Any]:
@@ -56,6 +60,7 @@ def build_eval_protocol(runner: EpisodeRunner) -> dict[str, Any]:
         "env_kwargs": runner.env_kwargs,
         **runner.protocol_options,
     }
+
     for field in INFERENCE_FIELDS.values():
         value = getattr(info, field)
         if value is not None:
@@ -70,10 +75,11 @@ def evaluate_policy(
     checkpoint: str | Path | None = None,
     eval_seeds: Sequence[int] = DEFAULT_EVAL_SEEDS,
     episodes_per_seed: int = DEFAULT_EPISODES_PER_SEED,
-    blend_actions: bool = False,
+    blend_actions: bool | None = None,
     video: bool = False,
     save_replay: bool = False,
     output_dir: str | Path | None = None,
+    visual_randomization: bool | None = None,
     skip_intermediate_observations: bool | None = None,
     **policy_options: Any,
 ) -> tuple[dict[str, Any], Path]:
@@ -82,23 +88,22 @@ def evaluate_policy(
 
     validate_seeds(eval_seeds, "eval_seeds")
     positive_int(episodes_per_seed, "episodes_per_seed")
-    if skip_intermediate_observations is None:
-        skip_intermediate_observations = not video
-    if skip_intermediate_observations and video:
-        raise ValueError("--skip-intermediate-observations requires video=False")
 
     run_dir = Path(run_dir).expanduser().resolve()
     source = run_dir if checkpoint is None else run_dir / Path(checkpoint).expanduser()
     policy = load_policy(source, **policy_options)
     checkpoint = Path(policy.info.checkpoint_path)
+
     runner = build_runner(
         policy,
         blend_actions=blend_actions,
+        visual_randomization=visual_randomization,
         video=video,
         save_replay=save_replay,
         skip_intermediate_observations=skip_intermediate_observations,
     )
-    groups = runner.episode_plan(eval_seeds, episodes_per_seed)
+    episode_plan = runner.episode_plan(eval_seeds, episodes_per_seed)
+
     record: dict[str, Any] = {
         "config": policy.config,
         "checkpoint": str(checkpoint.relative_to(run_dir) if checkpoint.is_relative_to(run_dir) else checkpoint),
@@ -107,33 +112,40 @@ def evaluate_policy(
         "protocol": build_eval_protocol(runner),
         "seed_results": [],
     }
+
     if output_dir is None:
-        root = run_dir / "eval"
-        root.mkdir(parents=True, exist_ok=True)
-        directory = Path(tempfile.mkdtemp(prefix=strftime("%Y%m%d_%H%M%S_"), dir=root))
+        eval_root = run_dir / "eval"
+        eval_root.mkdir(parents=True, exist_ok=True)
+        eval_dir = Path(tempfile.mkdtemp(prefix=strftime("%Y%m%d_%H%M%S_"), dir=eval_root))
     else:
-        directory = output_path(output_dir)
-        directory.mkdir(exist_ok=True)
-    path = directory / "result_details.json"
-    results = record["seed_results"]
-    for eval_seed, episode_seeds in groups.items():
+        eval_dir = output_path(output_dir)
+        eval_dir.mkdir(exist_ok=True)
+    results_path = eval_dir / "result_details.json"
+
+    seed_results = record["seed_results"]
+    for eval_seed, episode_seeds in episode_plan.items():
         episodes: list[dict[str, Any]] = []
-        group: dict[str, Any] = {"eval_seed": eval_seed, "episodes": episodes}
-        results.append(group)
+        seed_result: dict[str, Any] = {"eval_seed": eval_seed, "episodes": episodes}
+        seed_results.append(seed_result)
+
         try:
-            episodes.extend(runner.run(directory, eval_seed, episode_seeds))
-            successes = sum(ep["success"] for ep in episodes)
-            rate = group["success_rate"] = successes / len(episodes)
-            if len(results) == len(groups):
-                record["statistics"] = summarize_seed_results(results)
+            episodes.extend(runner.run(eval_dir, eval_seed, episode_seeds))
+            successes = sum(episode["success"] for episode in episodes)
+            seed_result["success_rate"] = successes / len(episodes)
+
+            if len(seed_results) == len(episode_plan):
+                record["statistics"] = summarize_seed_results(seed_results)
         finally:
             # On interruption, keep completed episodes without publishing aggregate statistics.
             if episodes:
-                write_json(path, record)
-        print(f"Seed {eval_seed}: {successes}/{len(episodes)} successful ({rate:.2%})", flush=True)
+                write_json(results_path, record)
+
+        print(
+            f"Seed {eval_seed}: {successes}/{len(episodes)} successful ({seed_result['success_rate']:.2%})", flush=True
+        )
 
     stats = record["statistics"]
     if stats["n_seeds"] > 1:
         print(f"Overall: {stats['n_success']}/{stats['n_episodes']} successful ({stats['success_rate_mean']:.2%})")
-    print(path)
-    return record, path
+    print(results_path)
+    return record, results_path

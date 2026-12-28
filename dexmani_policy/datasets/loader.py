@@ -35,12 +35,14 @@ def build_dataloader(
 
     def batches() -> Iterator[BatchIndex]:
         for epoch in range(start // per_epoch, (stop - 1) // per_epoch + 1):
-            key, shuffle_seed = np.random.SeedSequence((seed, epoch)).generate_state(2, dtype=np.uint64)
+            epoch_key, shuffle_seed = np.random.SeedSequence((seed, epoch)).generate_state(2, dtype=np.uint64)
             order = np.random.default_rng(shuffle_seed).permutation(len(dataset))
-            first = max(0, start - epoch * per_epoch)
-            last = min(per_epoch, stop - epoch * per_epoch)
-            for indices in order[first * batch_size : last * batch_size].reshape(-1, batch_size):
-                yield indices, key
+
+            # Convert the global update range [start, stop) to batch indices within this epoch.
+            first_batch = max(0, start - epoch * per_epoch)
+            stop_batch = min(per_epoch, stop - epoch * per_epoch)
+            for indices in order[first_batch * batch_size : stop_batch * batch_size].reshape(-1, batch_size):
+                yield indices, epoch_key
 
     # Each index already represents a full batch. Keep worker seeds independent of the model RNG.
     generator = torch.Generator().manual_seed(seed)

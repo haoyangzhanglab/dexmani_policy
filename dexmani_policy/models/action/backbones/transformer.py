@@ -2,14 +2,13 @@
 
 from collections.abc import Callable
 
-import torch
 from einops import rearrange
-from torch import nn
+from torch import Tensor, nn
 from torch.nn import functional as F
 
 from dexmani_policy.models.layers import split_projections
 
-KeyValue = tuple[torch.Tensor, torch.Tensor]
+KeyValue = tuple[Tensor, Tensor]
 
 
 class ActionTransformer(nn.Module):
@@ -17,13 +16,13 @@ class ActionTransformer(nn.Module):
 
     def forward(
         self,
-        x: torch.Tensor,
-        timestep: torch.Tensor | None = None,
-        context: torch.Tensor | None = None,
+        x: Tensor,
+        timestep: Tensor | None = None,
+        context: Tensor | None = None,
         *,
-        cached: tuple[torch.Tensor, tuple[KeyValue, ...]] | None = None,
-        **time_kwargs: torch.Tensor,
-    ) -> torch.Tensor:
+        cached: tuple[Tensor, tuple[KeyValue, ...]] | None = None,
+        **time_kwargs: Tensor,
+    ) -> Tensor:
         """Use raw times and observations for training or a cached (modulation, K/V) pair for sampling."""
         if cached is None:
             modulation = self.compute_time_modulation(timestep, **time_kwargs)
@@ -33,13 +32,13 @@ class ActionTransformer(nn.Module):
         return self.forward_conditioned(x, modulation, context_kv)
 
     def prepare_sampling(
-        self, context: torch.Tensor, timesteps: torch.Tensor, **time_kwargs: torch.Tensor
-    ) -> Callable[[torch.Tensor, int], torch.Tensor]:
+        self, context: Tensor, timesteps: Tensor, **time_kwargs: Tensor
+    ) -> Callable[[Tensor, int], Tensor]:
         """Cache the observation and time grid for one action chunk."""
         context_kv = tuple(self.iter_context_kv(context))
         modulations = self.compute_time_modulation(timesteps, **time_kwargs)
 
-        def predict(x: torch.Tensor, step: int) -> torch.Tensor:
+        def predict(x: Tensor, step: int) -> Tensor:
             # Call the module so compile_backbone covers each denoising step.
             return self(x, cached=(modulations[step : step + 1], context_kv))
 
@@ -61,13 +60,14 @@ class CrossAttention(nn.Module):
         self.k_norm = nn.LayerNorm(head_dim) if qk_norm else nn.Identity()
         self.proj = nn.Linear(dim, dim)
 
-    def prepare_kv(self, context: torch.Tensor) -> KeyValue:
+    def prepare_kv(self, context: Tensor) -> KeyValue:
         k, v = split_projections(self.kv(context), self.num_heads, count=2)
         return self.k_norm(k), v
 
-    def forward(self, x: torch.Tensor, context_kv: KeyValue) -> torch.Tensor:
+    def forward(self, x: Tensor, context_kv: KeyValue) -> Tensor:
         k, v = context_kv
-        # The r noisy copies share observation K/V because queries never attend to one another.
+        # Fold repeats into the query axis so all r trajectories read the same observation K/V.
+        # Each query attends only to observation tokens, keeping the noisy trajectories independent.
         q = rearrange(self.q(x), "(b r) t (h d) -> b h (r t) d", b=k.size(0), h=self.num_heads)
         update = F.scaled_dot_product_attention(self.q_norm(q), k, v)
         return self.proj(rearrange(update, "b h (r t) d -> (b r) t (h d)", t=x.size(1)))

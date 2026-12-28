@@ -52,16 +52,18 @@ class MultiStagePointNetEncoder(nn.Module):
         )
 
     def forward(self, pointcloud: torch.Tensor) -> torch.Tensor:
-        point_feature = F.relu(self.input_projection(pointcloud.transpose(1, 2)))
+        point_features = F.relu(self.input_projection(pointcloud.transpose(1, 2)))
 
-        stage_feature_list = []
+        stage_features = []
         for point_layer, global_fusion_layer in zip(self.point_layers, self.global_fusion_layers):
-            point_feature = F.relu(point_layer(point_feature))
-            global_point_feature = point_feature.amax(dim=-1, keepdim=True)
-            point_weight, global_weight = global_fusion_layer.weight.chunk(2, dim=1)
-            local = F.conv1d(point_feature, point_weight)
-            global_context = F.conv1d(global_point_feature, global_weight, global_fusion_layer.bias)
-            point_feature = F.relu(local + global_context)
-            stage_feature_list.append(point_feature)
+            point_features = F.relu(point_layer(point_features))
+            pooled_features = point_features.amax(dim=-1, keepdim=True)
 
-        return self.output_projection(torch.cat(stage_feature_list, dim=1)).amax(dim=-1)
+            point_weight, global_weight = global_fusion_layer.weight.chunk(2, dim=1)
+            local_features = F.conv1d(point_features, point_weight)
+            global_context = F.conv1d(pooled_features, global_weight, global_fusion_layer.bias)
+
+            point_features = F.relu(local_features + global_context)
+            stage_features.append(point_features)
+
+        return self.output_projection(torch.cat(stage_features, dim=1)).amax(dim=-1)

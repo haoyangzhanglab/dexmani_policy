@@ -17,12 +17,14 @@ dataset:
 
 normalization:
   action: limits  # 动作始终在策略的训练示教上拟合。
+
   # 以下点云设置和平台的 joint_state 设置仅在从头训练时生效。
   hand_pointcloud: limits
   object_pointcloud: limits
 
 policy:
   _target_: dexmani_policy.policies.cordvip.CordViPPolicy
+
   backbone:
     diffusion_step_embed_dim: 64
     down_dims: [512, 1024, 2048]
@@ -53,6 +55,6 @@ training:
   total_steps: 50000
   lr_warmup_steps: 500
   lr_min_ratio: 0.0
-  max_grad_norm: 0
+  max_grad_norm: 0.0
   use_bfloat16: false
   compile_mode: null

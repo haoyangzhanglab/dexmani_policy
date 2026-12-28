@@ -1,0 +1,15 @@
+# @package _global_
+task_name: place_apple
+zarr_path: ../dexmani_twin/outputs/datasets/${task_name}.zarr
+action_key: action
+
+normalization:
+  joint_state: limits
+  finger_tactile_force: identity
+  taxel_tactile_force: identity
+
+env_runner:
+  _target_: dexmani_policy.evaluation.runners.dexmani_twin.DexManiTwinRunner
+  env_kwargs:
+    randomization: standard
+    visual_randomization: false

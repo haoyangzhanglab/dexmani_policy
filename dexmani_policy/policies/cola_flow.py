@@ -44,6 +44,7 @@ class CoLAFlowPolicy(DenoisingPolicy):
 
         self.obs_encoder = PointTokenizer(n_obs_steps=n_obs_steps, **encoder)
         action_vae = TemporalVAE(action_dim=action_dim, horizon=horizon, **vae)
+
         # Each flow token predicts one VAE segment in latent coordinates.
         model = DiTX(
             horizon=action_vae.num_segments,
@@ -124,6 +125,7 @@ def initialize_latent_flow(cfg: dict[str, Any], dataset: DemoDataset) -> CoLAFlo
     inherited = {"action": module_state(state, "normalizer.action")}
     model = cast(CoLAFlowPolicy, initialize_policy(cfg, dataset, inherited=inherited))
     model.action_vae.load_state_dict(module_state(state, "action_decoder"))
+
     model.latent_normalizer = FieldNormalizer(*fit_mean_std(iter_posterior_means(model, dataset)))
     model.latent_normalizer.validate("latent")
     return model

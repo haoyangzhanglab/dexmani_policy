@@ -5,8 +5,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 from numpy.typing import NDArray
+from torch.nn import functional as F
 from typing_extensions import NotRequired, TypedDict
 
 if TYPE_CHECKING:
@@ -53,28 +53,32 @@ def observation_tensors(
 
     assert rgb_config is not None
     rgb = obs["rgb"].movedim(-1, 2)
-    height, width = rgb_config["image_size"]
-    h, w = rgb.shape[-2:]
-    scale = min(height / h, width / w)
-    size = max(1, round(h * scale)), max(1, round(w * scale))
-    if size != (h, w):
+    target_h, target_w = rgb_config["image_size"]
+    src_h, src_w = rgb.shape[-2:]
+    scale = min(target_h / src_h, target_w / src_w)
+    resized_hw = max(1, round(src_h * scale)), max(1, round(src_w * scale))
+
+    if resized_hw != (src_h, src_w):
         rgb = F.interpolate(
             rgb.flatten(0, 1),
-            size=size,
+            size=resized_hw,
             mode=rgb_config["interpolation"],
             align_corners=False,
             antialias=rgb_config["antialias"],
         ).unflatten(0, rgb.shape[:2])
+
     if color_aug is not None:
         # Share color jitter across a window and exclude padding from color statistics.
         with torch.random.fork_rng(devices=[]):
             for window, seed in zip(rgb, seeds, strict=True):
                 torch.default_generator.manual_seed(seed)
                 window.copy_(color_aug(window))
-    dh, dw = height - size[0], width - size[1]
-    if dh or dw:
-        top, left = dh // 2, dw // 2
-        rgb = F.pad(rgb, (left, dw - left, top, dh - top))
+
+    pad_h, pad_w = target_h - resized_hw[0], target_w - resized_hw[1]
+    if pad_h or pad_w:
+        top, left = pad_h // 2, pad_w // 2
+        rgb = F.pad(rgb, (left, pad_w - left, top, pad_h - top))
+
     obs["rgb"] = rgb
     return obs
 
@@ -90,6 +94,7 @@ def validate_frame_array(name: str, array: "NDArray[Any] | zarr.Array", *, width
     """Check a Zarr array or live history without reading its frame data."""
     if array.dtype.kind not in "uif":
         raise ValueError(f"{name} requires numeric input, got {array.dtype}")
+
     shape = array.shape[1:]
     if name in POINT_CLOUD_FIELDS:
         channels = width if width is not None else 3
@@ -109,6 +114,7 @@ def validate_frames(name: str, frames: NDArray[Any]) -> None:
         return  # uint8
     if not np.isfinite(frames).all():
         raise ValueError(f"Nonfinite {name} values")
+
     if name == "camera_intrinsic":
         if not (frames[..., 6:] == (0, 0, 1)).all():
             raise ValueError("OpenCV camera_intrinsic must have last row [0, 0, 1]")

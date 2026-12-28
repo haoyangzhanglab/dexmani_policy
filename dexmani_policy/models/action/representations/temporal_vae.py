@@ -16,6 +16,7 @@ class TemporalVAE(nn.Module):
         self.num_segments, remainder = divmod(horizon, segment_length)
         if remainder:
             raise ValueError("horizon must be divisible by segment_length")
+
         self.latent_dim = latent_dim
         self.embedding = nn.Sequential(
             nn.Conv1d(action_dim, hidden_dim, kernel_size=segment_length, stride=segment_length), nn.ReLU()

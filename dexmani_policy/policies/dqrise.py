@@ -41,6 +41,7 @@ class DQRISEPolicy(DenoisingPolicy):
         super().__init__(horizon, n_obs_steps, center_rotvec=center_rotvec)
         self.arm_dim, self.hand_dim = arm_hand_dims(action_dim)
         self.obs_encoder = PointTokenizer(n_obs_steps=n_obs_steps, **encoder)
+
         # The hand rank occupies one channel after the physical arm trajectory.
         backbone = backbone.copy()
         factorized = backbone.pop("factorized")
@@ -76,17 +77,21 @@ def initialize_dqrise(cfg: dict[str, Any], dataset: DemoDataset) -> torch.nn.Mod
         cfg["pretraining"] = json.loads(data["pretraining"].item())
         if "selection_ids" in data:
             cfg["pretraining"]["selection_ids"] = sorted(data["selection_ids"].tolist())
+
         poses = torch.from_numpy(data["hand_prototypes"])
         hand = FieldNormalizer(
             torch.from_numpy(data["hand_normalizer_scale"]), torch.from_numpy(data["hand_normalizer_offset"])
         )
+
     if not len(poses) or not torch.isfinite(poses).all():
         raise ValueError("Hand prototypes must be nonempty and finite")
     hand.validate("hand")
     hand.check_width(poses)
+
     cfg["policy"]["num_codes"] = len(poses)
     model = initialize_policy(cfg, dataset)
     model.hand_codebook.load_state_dict({"hand_prototypes": poses})
+
     # Keep the arm in the policy's reference frame and the hand in the codebook's coordinates.
     action = model.normalizer["action"]
     action.scale[model.arm_dim :].copy_(hand.scale)

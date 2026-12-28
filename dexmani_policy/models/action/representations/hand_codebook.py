@@ -49,21 +49,23 @@ class VectorQuantizerEMA(nn.Module):
     @torch.no_grad()
     def update_codebook(self, samples: Tensor, indices: Tensor) -> None:
         counts = torch.zeros_like(self.cluster_size).scatter_add_(0, indices, samples.new_ones(len(samples)))
-        sums = torch.zeros_like(self.embedding_sum).index_add_(0, indices, samples)
+        embedding_sums = torch.zeros_like(self.embedding_sum).index_add_(0, indices, samples)
         self.cluster_size.lerp_(counts, 1 - self.decay)
-        self.embedding_sum.lerp_(sums, 1 - self.decay)
-        total = self.cluster_size.sum()
+        self.embedding_sum.lerp_(embedding_sums, 1 - self.decay)
+
+        total_count = self.cluster_size.sum()
         eps = 1e-5
-        smoothed = (self.cluster_size + eps) / (total + len(self.cluster_size) * eps) * total
-        self.embed.copy_(self.embedding_sum / smoothed[:, None])
+        smoothed_counts = (self.cluster_size + eps) / (total_count + len(self.cluster_size) * eps) * total_count
+        self.embed.copy_(self.embedding_sum / smoothed_counts[:, None])
 
         threshold = self.threshold_ema_dead_code
         if not threshold:
             return
+
         expired = self.cluster_size < threshold
-        count = int(expired.sum())
-        if count:
-            replacements = sample_vectors(samples, count)
+        num_expired = int(expired.sum())
+        if num_expired:
+            replacements = sample_vectors(samples, num_expired)
             self.embed[expired] = replacements
             self.cluster_size[expired] = threshold
             self.embedding_sum[expired] = replacements * threshold
@@ -73,6 +75,7 @@ class VectorQuantizerEMA(nn.Module):
         indices = codebook_distances(samples, self.embed).argmin(-1)
         quantized = F.embedding(indices, self.embed).reshape_as(x)
         commitment = F.mse_loss(quantized.detach().float(), x.float())
+
         if self.training:
             self.update_codebook(samples, indices)
             # Use the prototype in the forward pass and the identity gradient for the encoder.
@@ -97,11 +100,13 @@ class ResidualVQ(nn.Module):
         output = torch.zeros_like(x)
         losses = []
         weights = self.layer_weights.softmax(0)
+
         for weight, layer in zip(weights, self.layers):
             quantized, loss = layer(residual)
             residual = residual - quantized.detach()
             output = output + weight * quantized
             losses.append(loss)
+
         return output, torch.stack(losses).sum()
 
 
@@ -134,9 +139,9 @@ class HandStateVQVAE(nn.Module):
 
     def forward(self, hand: Tensor) -> tuple[Tensor, Tensor]:
         quantized, commitment = self.quantizer(self.encoder(hand))
-        reconstruction = self.decoder(quantized)
-        reconstruction_loss = ((hand - reconstruction).abs() * self.loss_weight).mean()
-        return reconstruction_loss, commitment
+        recon = self.decoder(quantized)
+        recon_loss = ((hand - recon).abs() * self.loss_weight).mean()
+        return recon_loss, commitment
 
 
 @torch.no_grad()
@@ -149,6 +154,7 @@ def reindex_hand_states(
     codes = torch.arange(codebook_size)
     indices = torch.cartesian_prod(*([codes] * num_groups)).reshape(-1, num_groups)
     combinations = embeddings[torch.arange(num_groups), indices]
+
     if use_learned_weights:
         weights = model.quantizer.layer_weights.cpu().softmax(0)
         latents = (combinations * weights[:, None]).sum(dim=1)
@@ -156,8 +162,8 @@ def reindex_hand_states(
         latents = combinations.mean(dim=1)
 
     # Score snapshots with the same CPU decoder arithmetic used by export.
-    state = {name: tensor.cpu() for name, tensor in model.decoder.state_dict().items()}
-    poses = torch.func.functional_call(model.decoder, state, (latents,)).float()
+    decoder_state = {name: tensor.cpu() for name, tensor in model.decoder.state_dict().items()}
+    poses = torch.func.functional_call(model.decoder, decoder_state, (latents,)).float()
     if not torch.isfinite(poses).all():
         raise ValueError("VQ decoder produced non-finite hand states")
     poses.clamp_(min=hand_bounds[0], max=hand_bounds[1])
@@ -166,12 +172,13 @@ def reindex_hand_states(
     angles = normalizer.unnormalize(poses if use_learned_weights else poses.double())
     centered = angles.double().numpy()
     centered = centered - centered.mean(axis=0)
-    axis = np.linalg.svd(centered, full_matrices=False)[2][0]
+    principal_axis = np.linalg.svd(centered, full_matrices=False)[2][0]
+
     # Fix the arbitrary sign of PC1 so the same pose keeps its rank across exports.
-    if axis[np.abs(axis).argmax()] < 0:
-        axis = -axis
-    order = np.argsort(centered @ axis, kind="stable")
-    return (angles if use_learned_weights else poses)[order]
+    if principal_axis[np.abs(principal_axis).argmax()] < 0:
+        principal_axis = -principal_axis
+    pose_order = np.argsort(centered @ principal_axis, kind="stable")
+    return (angles if use_learned_weights else poses)[pose_order]
 
 
 class HandStateCodebook(nn.Module):

@@ -47,6 +47,7 @@ def log_camera(
             mat3x3=extrinsic[:, :3], translation=extrinsic[:, 3], relation=rr.TransformRelation.ChildFromParent
         ),
     )
+
     if "rgb" in fields:
         rr.log(f"{path}/rgb", rr.Image(data["rgb"]))
     if "depth" in fields:

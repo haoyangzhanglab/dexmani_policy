@@ -1,8 +1,8 @@
 """Spatial attention over point patches with metric 3D rotary embeddings."""
 
 import torch
-import torch.nn.functional as F
 from torch import nn
+from torch.nn import functional as F
 
 from dexmani_policy.models.embeddings import RotaryPosEmb3D, apply_rotary_pos_emb
 from dexmani_policy.models.layers import build_mlp, merge_heads, split_projections
@@ -20,6 +20,7 @@ class SpatialBlock(nn.Module):
         self.q_norm = nn.LayerNorm(head_dim)
         self.k_norm = nn.LayerNorm(head_dim)
         self.projection = nn.Linear(channels, channels)
+
         self.norm2 = nn.LayerNorm(channels)
         hidden_dim = int(channels * mlp_ratio)
         if hidden_dim < 1:
@@ -32,8 +33,11 @@ class SpatialBlock(nn.Module):
         q, k, v = split_projections(self.qkv(self.norm1(tokens)), self.num_heads, count=3)
         q = apply_rotary_pos_emb(self.q_norm(q), phase)
         k = apply_rotary_pos_emb(self.k_norm(k), phase)
-        update = F.scaled_dot_product_attention(q, k, v)
-        tokens = torch.addcmul(tokens, self.attention_gain.to(tokens.dtype), self.projection(merge_heads(update)))
+        attention_output = F.scaled_dot_product_attention(q, k, v)
+
+        tokens = torch.addcmul(
+            tokens, self.attention_gain.to(tokens.dtype), self.projection(merge_heads(attention_output))
+        )
         return torch.addcmul(tokens, self.ffn_gain.to(tokens.dtype), self.ffn(self.norm2(tokens)))
 
 

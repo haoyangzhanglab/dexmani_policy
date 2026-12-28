@@ -1,5 +1,5 @@
 # @package _global_
-# XHand 基线使用最后一轮等权 RVQ 码本。
+# 等权 RVQ 使用最后一轮码本，导出 codebook.npz 供 DQ-RISE 读取。
 defaults:
   - /common/run
   - _self_
@@ -29,7 +29,13 @@ model:
   threshold_ema_dead_code: 0  # 正数启用替换，阈值作用于 EMA cluster_size。
 
   # 关节顺序：拇指×3、食指×3、中指×2、无名指×2、小指×2。
-  loss_weight: [1.0, 1.0, 1.0,  1.0, 1.0, 1.0,  1.0, 1.0,  0.5, 0.5,  0.5, 0.5]
+  loss_weight: [
+    1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0,
+    1.0, 1.0,
+    0.5, 0.5,
+    0.5, 0.5
+  ]
 
 optimizer:
   lr: 3.0e-4
@@ -43,5 +49,6 @@ training:
   lr_warmup_steps: 150
   lr_min_ratio: 0.0
   max_grad_norm: 0.0
+
   enc_loss_weight: 3.0  # L1 重建损失权重。
-  vq_loss_weight: 5.0  # commitment loss 权重。
+  vq_loss_weight: 5.0   # commitment loss 权重。

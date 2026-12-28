@@ -16,16 +16,19 @@ vision_options:
     weights: null
     tune_mode: full
     architecture: {model_name: resnet18, norm_mode: group_norm, num_keypoints: 32}
+
   resnet18_imagenet:
     name: resnet
     weights: DEFAULT
     tune_mode: freeze
     architecture: {model_name: resnet18, norm_mode: frozen_bn, num_keypoints: 32}
+
   dinov2:
     name: dinov2
     weights: data/pretrained/dinov2-small
     tune_mode: freeze
     architecture: null  # 从权重目录的 config.json 读取。
+
   dinov3:
     name: dinov3
     weights: data/pretrained/dinov3-small
@@ -37,12 +40,14 @@ initialization:
   rgb: ${vision_options.${vision}.weights}
 
 dataset:
-  stream_fields: [rgb]  # 图像按需解压。
   sensor_modalities: ["${policy.encoder.state_key}", rgb]
+  stream_fields: [rgb]  # 只按需解压图像。设为 [] 将训练集图像也加载到内存。
+
   augmentation_cfg:
     state:
       noise: {noise_std: 0.0002, prob: 1.0}
-  rgb_color_aug:
+
+  rgb_color_aug:  # 同一观测窗口的各帧共用一次颜色变换。
     brightness: 0.15
     contrast: 0.1
     saturation: 0.1
@@ -55,19 +60,24 @@ normalization:
 
 policy:
   _target_: dexmani_policy.policies.dp.DiffusionPolicy
+
   encoder:
     state_key: joint_state  # DexJoCo 使用 proprio，并关闭关节噪声。
     state_out_dim: 64
+    state_dropout_prob: 0.0
+
     rgb:
       name: ${vision_options.${vision}.name}
       architecture: ${vision_options.${vision}.architecture}
       tune_mode: ${vision_options.${vision}.tune_mode}
+
       image_size: [224, 224]
       image_mean: [0.485, 0.456, 0.406]
       image_std: [0.229, 0.224, 0.225]
       interpolation: bilinear
       antialias: true  # 整帧缩放后再做颜色增强和填充。
-      readout: avg  # ResNet 还可选 spatial_softmax，DINO 可选 cls。
+
+      readout: avg     # ResNet 还可选 spatial_softmax，DINO 可选 cls。
       out_dim: 512
 
   backbone:

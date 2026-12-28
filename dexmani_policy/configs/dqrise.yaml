@@ -27,9 +27,12 @@ normalization:
 
 policy:
   _target_: dexmani_policy.policies.dqrise.DQRISEPolicy
+
   encoder:
     state_key: joint_state  # DexJoCo 使用 proprio，并关闭关节噪声。
     state_out_dim: 64
+    state_dropout_prob: 0.0
+
     pc_dim: 6
     num_points: 256
     fps_random_start: true
@@ -47,7 +50,7 @@ policy:
     factorized: false  # 分开编码手臂与手部动作。
 
   decoder:
-    action_repeat: 4  # 每条动作轨迹独立加噪的次数，复用观测特征。
+    action_repeat: 2  # 每条动作轨迹独立加噪的次数，复用观测特征。
     num_inference_steps: 10
     time_sample_mode: beta
     time_shift_alpha: 3.0  # 仅用于 shifted_uniform。

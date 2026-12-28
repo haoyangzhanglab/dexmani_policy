@@ -19,7 +19,6 @@ policy:
 env_runner:
   _target_: dexmani_policy.evaluation.runners.dexjoco.DexJoCoRunner
   env_kwargs:
-    # rand_obj 只随机化场景布局。回放沿用评测时的渲染和随机化设置。
-    randomize: false
+    randomize: null  # 默认跟随示教组（rand_obj 关闭，rand_full 开启），可显式指定 true 或 false。
     randomize_dynamics: false
     offsamples: 0

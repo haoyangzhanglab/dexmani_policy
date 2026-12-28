@@ -14,8 +14,8 @@ from dexmani_policy.policies.base import DenoisingPolicy
 def hand_as_one_mse(prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     """Match the weight of DQ-RISE's single hand rank while retaining every joint."""
     arm_dim, hand_dim = arm_hand_dims(target.shape[-1])
-    arm, hand = (prediction - target).square().split((arm_dim, hand_dim), dim=-1)
-    return (arm.sum(dim=-1) + hand.mean(dim=-1)).mean() / (arm_dim + 1)
+    arm_sq, hand_sq = (prediction - target).square().split((arm_dim, hand_dim), dim=-1)
+    return (arm_sq.sum(dim=-1) + hand_sq.mean(dim=-1)).mean() / (arm_dim + 1)
 
 
 class FlowMatchPolicy(DenoisingPolicy):
@@ -42,6 +42,7 @@ class FlowMatchPolicy(DenoisingPolicy):
         self.obs_encoder = PointTokenizer(n_obs_steps=n_obs_steps, **encoder)
         if hand_loss_as_one:
             decoder = dict(decoder, loss_fn=hand_as_one_mse)
+
         backbone = backbone.copy()
         factorized = backbone.pop("factorized")
         model = DiTX(

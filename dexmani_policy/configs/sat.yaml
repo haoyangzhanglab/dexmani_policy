@@ -23,9 +23,12 @@ normalization:
 
 policy:
   _target_: dexmani_policy.policies.sat.SATPolicy
+
   encoder:
     state_key: joint_state  # DexJoCo 使用 proprio，并关闭关节噪声。
     state_out_dim: 64
+    state_dropout_prob: 0.0
+
     pc_dim: 6
     num_points: 256
     fps_random_start: true

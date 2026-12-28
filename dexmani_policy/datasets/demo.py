@@ -17,57 +17,44 @@ class DemoDataset(SequenceDataset[PolicyBatch]):
 
     action_key: str
 
-    def __init__(
-        self,
-        zarr_path: str,
-        data: dict[str, Any],
-        *,
-        action_key: str,
-        horizon: int,
-        n_obs_steps: int,
-        min_frames: int,
-        pc_dim: int | None,
-        rgb_config: dict[str, Any] | None,
-        mask_action_padding: bool,
-    ) -> None:
-        self.action_key = action_key
+    def __init__(self, cfg: dict[str, Any], *, mask_action_padding: bool = False) -> None:
+        data = cfg["dataset"]
+        encoder = cfg["policy"].get("encoder", {})
+        self.action_key = cfg["action_key"]
         self.sensor_modalities = data["sensor_modalities"]
-        self.rgb_config = rgb_config
+        self.rgb_config = encoder.get("rgb")
+
         store = EpisodeStore(
-            zarr_path,
-            keys=(*self.sensor_modalities, action_key),
-            pc_dim=pc_dim,
+            cfg["zarr_path"],
+            keys=(*self.sensor_modalities, self.action_key),
+            pc_dim=encoder.get("pc_dim"),
             point_cloud_key=data.get("point_cloud_key"),
         )
+
         action_space = "eef_rotvec" if self.action_key == "action_rotvec" else "joint"
         if store.attrs["action_space"] != action_space:
             raise ValueError(f"Dataset action_space must be {action_space} for {self.action_key}")
-        # Only DexManiSim has implicit pre-action timing. Real and DexJoCo exports declare it.
-        dexmani_sim = action_space == "joint" and store.source_ranges is None
-        if not dexmani_sim or "observation_timing" in store.attrs:
-            if store.attrs["observation_timing"] != "before_action":
-                raise ValueError("Demonstrations must record observations before each action")
 
-        super().__init__(
-            store,
-            data,
-            horizon=horizon,
-            n_obs_steps=n_obs_steps,
-            min_frames=min_frames,
-            mask_action_padding=mask_action_padding,
-        )
-        color = data.get("rgb_color_aug")
-        self.rgb_color_aug = build_rgb_augmentation(**color) if color else None
+        # DexManiSim pairs frames before each action without a timing attribute.
+        default_timing = "before_action" if action_space == "joint" and not store.is_real else None
+        if store.attrs.get("observation_timing", default_timing) != "before_action":
+            raise ValueError("Demonstrations must record observations before each action")
+
+        super().__init__(store, cfg, mask_action_padding=mask_action_padding)
+
+        rgb_aug_cfg = data.get("rgb_color_aug")
+        self.rgb_color_aug = build_rgb_augmentation(**rgb_aug_cfg) if rgb_aug_cfg else None
         self.augmentations = build_augmentations(store.frame_shapes, **(data.get("augmentation_cfg") or {}))
 
     def check_sources(self, task_name: str, episodes: Sequence[Sequence[str | int]]) -> None:
         """Simulator seeds identify scenes. Real demonstrations can contain disjoint Raw segments."""
         store = self.episode_store
         store.validate_task(task_name)
-        if store.source_ranges is None:
+        if not store.is_real:
             if {row[0] for row in episodes} != set(self.train_ids):
                 raise ValueError("Pretraining and policy must use the same demonstrations")
             return
+
         # NumPy stores the mixed UUID and row indices in a single string array.
         spans = sorted([uid, int(start), int(stop)] for uid, start, stop in episodes)
         if spans != sorted(store.episode_ranges(self.episode_mask)):
@@ -75,14 +62,19 @@ class DemoDataset(SequenceDataset[PolicyBatch]):
 
     def __getitem__(self, index: BatchIndex) -> PolicyBatch:
         indices, epoch_key = index
-        batch, _, valid = self.read_sequences(indices)
+        batch, _, action_valid = self.read_sequences(indices)
         actions = torch.from_numpy(batch.pop(self.action_key))
+
         # Tie augmentation to the window, independent of batching and worker assignment.
-        seeds = (indices.astype(np.uint64) ^ epoch_key).tolist() if self.augmentations or self.rgb_color_aug else ()
+        window_seeds = (
+            (indices.astype(np.uint64) ^ epoch_key).tolist() if self.augmentations or self.rgb_color_aug else ()
+        )
         if self.augmentations:
-            augment_windows(batch, self.augmentations, seeds)
-        obs = observation_tensors(batch, self.rgb_config, color_aug=self.rgb_color_aug, seeds=seeds)
+            augment_windows(batch, self.augmentations, window_seeds)
+
+        obs = observation_tensors(batch, self.rgb_config, color_aug=self.rgb_color_aug, seeds=window_seeds)
+
         result: PolicyBatch = {"obs": obs, "action": actions}
-        if valid is not None:
-            result["action_valid"] = torch.from_numpy(valid)
+        if action_valid is not None:
+            result["action_valid"] = torch.from_numpy(action_valid)
         return result

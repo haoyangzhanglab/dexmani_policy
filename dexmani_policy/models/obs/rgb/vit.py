@@ -25,8 +25,11 @@ def apply_lora(backbone: nn.Module, kind: str) -> nn.Module:
             for name, module in backbone.named_modules()
             if name.startswith("blocks.") and isinstance(module, nn.Linear)
         ]
-    config = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, target_modules=targets, bias="none", use_rslora=True)
-    return get_peft_model(backbone, config)
+
+    lora_config = LoraConfig(
+        r=16, lora_alpha=32, lora_dropout=0.05, target_modules=targets, bias="none", use_rslora=True
+    )
+    return get_peft_model(backbone, lora_config)
 
 
 class ViTEncoder(RGBEncoder):
@@ -50,6 +53,7 @@ class ViTEncoder(RGBEncoder):
 
         self.kind = kind
         self.readout = readout
+
         if kind == "dinov3":
             import timm
 
@@ -64,9 +68,11 @@ class ViTEncoder(RGBEncoder):
             hidden_dim = int(config.hidden_size)
         else:
             raise ValueError(f"Unsupported ViT backbone: {kind}")
+
         height, width = image_size
         if height % patch_h or width % patch_w:
             raise ValueError(f"RGB image_size {image_size} must be divisible by patch size {(patch_h, patch_w)}")
+
         # Patch tokens follow the class token and any register tokens in both DINO encoders.
         self.num_patches = (height // patch_h) * (width // patch_w)
         self.out_dim = hidden_dim if out_dim is None else out_dim
@@ -76,6 +82,7 @@ class ViTEncoder(RGBEncoder):
         if weights is not None:
             path = cached_file(expanduser(weights), SAFE_WEIGHTS_NAME)
             load_model(self.backbone, path, strict=True)
+
         if tune_mode == "lora":
             self.tune_mode = tune_mode
             self.backbone = apply_lora(self.backbone, kind).train()
@@ -88,7 +95,9 @@ class ViTEncoder(RGBEncoder):
             tokens = self.backbone.forward_features(rgb)
         else:
             tokens = self.backbone(pixel_values=rgb, return_dict=True).last_hidden_state
+
         if self.readout == "cls":
             return self.proj(tokens[:, 0])
+
         patches = tokens[:, -self.num_patches :]
         return self.proj(patches.mean(dim=1) if self.readout == "avg" else patches)

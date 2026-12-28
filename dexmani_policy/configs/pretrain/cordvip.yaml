@@ -23,8 +23,8 @@ model:
   hand_loss_weight: 1.0
 
 dataset:
-  stream_fields: []
   history_steps: 4  # 编码器预训练的历史长度，独立于策略窗口。
+  stream_fields: []  # 内存受限时可设为 [hand_pointcloud, object_pointcloud, contact_map]。
 
 dataloader:
   batch_size: 128

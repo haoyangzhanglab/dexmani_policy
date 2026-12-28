@@ -10,13 +10,12 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from dexmani_policy.common.io import save_checkpoint
+from dexmani_policy.common.io import module_state, save_checkpoint
 from dexmani_policy.common.normalizer import LinearNormalizer
 from dexmani_policy.common.observations import CordViPBatch
 from dexmani_policy.datasets.variants.cordvip import CordViPDataset
 from dexmani_policy.models.layers import build_mlp
 from dexmani_policy.models.obs.cordvip import ARM_DIM, HAND_DIM, CordViPEncoder
-from dexmani_policy.training.data import bind_dataset, min_episode_len
 from dexmani_policy.training.pretrain import pretraining_config
 from dexmani_policy.training.trainer import train_precision, train_steps
 
@@ -52,6 +51,7 @@ class CordViPPretraining(nn.Module):
         weights = (contact_loss_weight, arm_loss_weight, hand_loss_weight)
         if not all(0 <= weight < inf for weight in weights) or not any(weights):
             raise ValueError("Loss weights must be finite, nonnegative, and at least one positive")
+
         self.encoder = CordViPEncoder(n_obs_steps)
         self.normalizer = LinearNormalizer(shape_meta, normalization)
 
@@ -69,44 +69,55 @@ class CordViPPretraining(nn.Module):
             self.hand_head = joint_head(arm_dim, HAND_DIM)
         if contact_loss_weight:
             self.contact_head = ContactHead(visual_dim)
+
         self.contact_loss_weight = contact_loss_weight
         self.arm_loss_weight = arm_loss_weight
         self.hand_loss_weight = hand_loss_weight
 
     def forward(self, batch: CordViPBatch) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         obs = self.normalizer.normalize(batch["obs"])
-        robot_pc, object_pc = self.encoder.encode_points(obs)
-        loss = robot_pc.new_zeros(())
+        robot_embedding, object_embedding = self.encoder.encode_points(obs)
+        loss = robot_embedding.new_zeros(())
         losses = {}
+
         if self.arm_loss_weight or self.hand_loss_weight:
             joints = obs["joint_state"]
-            hand, arm = self.encoder.encode_joints(joints, joint_history_mask=batch["joint_history_mask"])
+            hand_embedding, arm_embedding = self.encoder.encode_joints(
+                joints, joint_history_mask=batch["joint_history_mask"]
+            )
             arm_target, hand_target = joints[:, -1].split((ARM_DIM, HAND_DIM), dim=-1)
 
             def joint_context(other_limb: torch.Tensor) -> torch.Tensor:
-                return torch.cat((robot_pc.flatten(1), object_pc.flatten(1), other_limb.flatten(1)), dim=1)
+                return torch.cat(
+                    (robot_embedding.flatten(1), object_embedding.flatten(1), other_limb.flatten(1)), dim=1
+                )
 
             if self.arm_loss_weight:
-                losses["arm"] = F.mse_loss(self.arm_head(joint_context(hand)), arm_target)
+                losses["arm"] = F.mse_loss(self.arm_head(joint_context(hand_embedding)), arm_target)
                 loss = loss + self.arm_loss_weight * losses["arm"]
+
             if self.hand_loss_weight:
-                losses["hand"] = F.mse_loss(self.hand_head(joint_context(arm)), hand_target)
+                losses["hand"] = F.mse_loss(self.hand_head(joint_context(arm_embedding)), hand_target)
                 loss = loss + self.hand_loss_weight * losses["hand"]
+
         if self.contact_loss_weight:
-            contact = self.contact_head(obs["object_pointcloud"], torch.cat((robot_pc, object_pc), dim=-1))
-            losses["contact"] = F.mse_loss(contact, batch["contact_map"])
+            contact_pred = self.contact_head(
+                obs["object_pointcloud"], torch.cat((robot_embedding, object_embedding), dim=-1)
+            )
+            losses["contact"] = F.mse_loss(contact_pred, batch["contact_map"])
             loss = loss + self.contact_loss_weight * losses["contact"]
+
         return loss, losses
 
 
-def export_encoder(model: CordViPPretraining, cfg: dict[str, Any]) -> None:
+def export_encoder(path: Path, state: dict[str, torch.Tensor], cfg: dict[str, Any]) -> None:
     windows = cfg["training_windows"]
     save_checkpoint(
-        Path(cfg["output_dir"]) / "encoder.pt",
+        path,
         {
-            "encoder_state": model.encoder.state_dict(),
+            "encoder_state": module_state(state, "encoder"),
             "pretraining": pretraining_config(cfg, model=cfg["model"], history_steps=cfg["dataset"]["history_steps"]),
-            "normalizer_state": model.normalizer.state_dict(),
+            "normalizer_state": module_state(state, "normalizer"),
             "normalization": cfg["normalization"],
             "data_processing": cfg["data_processing"],
             "task_name": cfg["task_name"],
@@ -114,32 +125,34 @@ def export_encoder(model: CordViPPretraining, cfg: dict[str, Any]) -> None:
             "annotations": windows.get("annotations", {}),
         },
     )
+    print(f"Saved {path}")
 
 
 def train_cordvip(cfg: dict[str, Any], *, checkpoint: dict[str, Any] | None = None) -> None:
-    dataset = CordViPDataset(
-        cfg["zarr_path"],
-        cfg["dataset"],
-        min_frames=min_episode_len(cfg),
-        contact=cfg["model"]["contact_loss_weight"] > 0,
-    )
-    bind_dataset(cfg, dataset, resume=checkpoint is not None)
     training = cfg["training"]
+    path = Path(cfg["output_dir"]) / "encoder.pt"
+    if checkpoint is not None and checkpoint["global_step"] == training["total_steps"]:
+        if not path.exists():
+            export_encoder(path, checkpoint["model_state"], checkpoint["effective_config"])
+        return
+
+    dataset = CordViPDataset(cfg)
+    dataset.bind_config(cfg, resume=checkpoint is not None)
 
     with train_precision(training):
         model = CordViPPretraining(
             dataset.shape_meta, cfg["normalization"], n_obs_steps=dataset.n_obs_steps, **cfg["model"]
         )
+
         if checkpoint is None:
             dataset.fit_normalizer(model.normalizer)
         else:
             model.load_state_dict(checkpoint["model_state"], assign=True)
             model.normalizer.validate()
+
         model.to(device=training["device"], dtype=torch.float32)
-
-        names, parameters = zip(*model.named_parameters())
-        optimizer = torch.optim.AdamW([{"params": parameters, "param_names": list(names)}], **cfg["optimizer"])
-
+        optimizer = torch.optim.AdamW(model.parameters(), **cfg["optimizer"])
         step = train_steps(cfg, dataset, model, optimizer, checkpoint=checkpoint)
+
         if step == training["total_steps"]:
-            export_encoder(model, cfg)
+            export_encoder(path, model.state_dict(), cfg)

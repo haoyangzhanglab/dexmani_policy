@@ -9,6 +9,7 @@ def subsample_points(pc: torch.Tensor, num_points: int, *, random_start: bool) -
         raise ValueError("FPS requires a positive point count")
     if pc.shape[1] <= num_points:
         return pc
+
     from pytorch3d.ops import sample_farthest_points
 
     xyz, indices = sample_farthest_points(pc[..., :3], K=num_points, random_start_point=random_start)

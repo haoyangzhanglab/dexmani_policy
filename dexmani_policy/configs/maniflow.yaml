@@ -23,9 +23,12 @@ normalization:
 
 policy:
   _target_: dexmani_policy.policies.maniflow.ManiFlowPolicy
+
   encoder:
     state_key: joint_state  # DexJoCo 使用 proprio，并关闭关节噪声。
     state_out_dim: 64
+    state_dropout_prob: 0.0
+
     pc_dim: 6
     num_points: 256
     fps_random_start: true
@@ -46,6 +49,7 @@ policy:
     action_repeat: 1  # 每条动作轨迹独立加噪的次数，复用观测特征。
     denoise_timesteps: 10
     num_inference_steps: 10
+
     flow_batch_ratio: 0.75  # 流匹配样本占比。两组 MSE 各自取均值后等权相加。
     t_sample_mode_for_flow: beta
     t_sample_mode_for_consistency: discrete

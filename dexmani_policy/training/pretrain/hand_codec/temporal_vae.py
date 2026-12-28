@@ -39,20 +39,22 @@ class CoLAVAEPretraining(ActionModel):
         self.compile(mode=mode)
 
     def forward(self, batch: PolicyBatch) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        normalized_actions = self.encode_actions(batch["action"])
-        mu, logvar = self.action_decoder.encode(normalized_actions)
-        latents = mu + (0.5 * logvar).exp() * torch.randn_like(mu)
-        reconstruction = self.action_decoder.decode(latents)
+        x = self.encode_actions(batch["action"])
+        mu, logvar = self.action_decoder.encode(x)
+        z = mu + (0.5 * logvar).exp() * torch.randn_like(mu)
+        x_recon = self.action_decoder.decode(z)
 
         logvar = logvar.float()
         kl = 0.5 * (logvar.expm1() - logvar + mu.float().square()).mean()
-        losses = {"recon": F.mse_loss(reconstruction, normalized_actions), "kl": kl}
+        losses = {"recon": F.mse_loss(x_recon, x), "kl": kl}
         loss = losses["recon"] + self.kl_weight * losses["kl"]
+
         if self.smooth_weight:
             losses["smooth"] = mu.diff(dim=1).square().mean()
             loss = loss + self.smooth_weight * losses["smooth"]
         if self.delta_weight:
             # Match demonstrated changes across the whole window, including segment boundaries.
-            losses["delta"] = F.mse_loss(reconstruction.diff(dim=1), normalized_actions.diff(dim=1))
+            losses["delta"] = F.mse_loss(x_recon.diff(dim=1), x.diff(dim=1))
             loss = loss + self.delta_weight * losses["delta"]
+
         return loss, losses

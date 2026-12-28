@@ -16,6 +16,7 @@ class BasePolicy(ActionModel):
     """The last observation and current action share index n_obs_steps - 1."""
 
     obs_encoder: nn.Module
+    state_fields: tuple[str, ...] = ()
     supports_rtc = False
     decay_all_encoder_params = False
 
@@ -48,6 +49,10 @@ class BasePolicy(ActionModel):
             if value.shape[:2] != expected:
                 raise ValueError(f"{key} requires [B,T]={expected}, got {tuple(value.shape[:2])}")
             frames[key] = value.flatten(0, 1)
+
+        if len(self.state_fields) > 1:
+            # Fuse same-frame tactile readings with normalized joints before the state MLP.
+            frames[self.state_fields[0]] = torch.cat([frames[k] for k in self.state_fields], dim=-1)
         return self.obs_encoder(frames)
 
     def decode_actions(self, actions: torch.Tensor) -> torch.Tensor:
@@ -101,6 +106,7 @@ class DenoisingPolicy(BasePolicy):
         nonnegative_float(cap, "rtc_guidance_cap")
         if length == 0 or cap == 0:
             return None
+
         if prefix.is_complex() or prefix.dtype == torch.bool:
             raise ValueError("Physical RTC prefix requires real actions")
         prefix = prefix.float()
@@ -121,13 +127,16 @@ class DenoisingPolicy(BasePolicy):
         """Return physical actions starting at the last observation, before execution truncation."""
         batch_size = next(iter(obs_dict.values())).shape[0]
         prefix = self.prepare_rtc_prefix(rtc_prefix, delay_steps, rtc_guidance_cap, batch_size)
+
         # CUDA graphs captured with inference tensors cannot switch to RTC gradients on PyTorch 2.4.
         inference = torch.is_inference_mode_enabled() and prefix is None and not self.compiled
         with torch.inference_mode(inference), torch.no_grad():
             rtc = None
             if prefix is not None:
+                # The prefix starts at the current command. The denoiser also predicts the history.
                 prefix = self.encode_actions(prefix)
                 rtc = RTCGuidance(prefix, self.action_start_index, delay_steps, rtc_guidance_cap)
-            cond = self.encode_obs(obs_dict)
-            prediction = self.action_decoder.conditional_sample(cond, noise=noise, generator=generator, rtc=rtc)
+
+            condition = self.encode_obs(obs_dict)
+            prediction = self.action_decoder.conditional_sample(condition, noise=noise, generator=generator, rtc=rtc)
             return self.decode_actions(prediction)[:, self.action_start_index :]

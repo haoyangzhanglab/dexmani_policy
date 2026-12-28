@@ -44,6 +44,7 @@ launch() {
     session=${session//[^a-zA-Z0-9_-]/_}
     printf -v command '%q ' env "TMPDIR=$REMOTE_TMPDIR" "CUDA_VISIBLE_DEVICES=$GPU" "RUN=$run" "$PYTHON" -u -m "$@"
     printf -v logfile '%q' "$run/train.log"
+
     remote "$run" tmux -L dexmani_policy new-session -d -s "$session" -c "$REPO" \
         bash -c "exec $command $redirect $logfile 2>&1"
     printf 'HOST=%q\nGPU=%q\nRUN=%q\nSESSION=%q\n' "$HOST" "$GPU" "$run" "$session"
@@ -56,10 +57,12 @@ train() {
         printf 'Policy config not found: %s\n' "$policy" >&2
         exit 2
     fi
+
     local name=${NAME:-$(date +%Y-%m-%d_%H-%M-%S)_gpu$GPU}
     local run="experiments/$policy/$task/$name"
     [[ /$run/ != */../* ]] || usage
     shift 2
+
     sync_code
     # A fresh run gets its own directory before stdout is opened for writing.
     remote . bash -c 'mkdir -p -- "${1%/*}" && mkdir -- "$1"' bash "$run"
@@ -72,39 +75,50 @@ if [[ ${1:-} == sync ]]; then
     sync_code
     exit
 fi
+
 (( $# >= 2 )) || usage
 cmd=$1
 path=${2#./}
 path=${path%/}
 [[ -n $path && $path != /* && /$path/ != */../* ]] || usage
 shift 2
+
 case "$cmd" in
     train) train "$path" "$@" ;;
+
     resume)
         sync_code
         launch "$path" '>>' dexmani_policy.resume "$@" --run "$path" --device cuda:0
         ;;
+
     data)
         [[ $# == 0 && -d $path ]] || usage
         remote . mkdir -p -- "$path"
         rsync -as --modify-window=-1 --partial-dir=.rsync-partial --info=progress2 -- "./$path/" "$HOST:$REPO/$path/"
         ;;
+
     pull)
         if (( $# == 0 )); then
-            filters=(--include='/config.yaml' --include='/metrics.jsonl' --include='/train.log'
+            filters=(
+                --include='/config.yaml' --include='/metrics.jsonl' --include='/train.log'
                 --include='/codebook.npz' --include='/encoder.pt'
-                --include='/checkpoints/' --include='/checkpoints/latest.pt' --exclude='*')
+                --include='/checkpoints/' --include='/checkpoints/latest.pt'
+                --exclude='*'
+            )
         elif [[ $# == 1 && $1 == --all ]]; then
             filters=(--exclude='.dexmani-publish-*')
         else
             usage
         fi
+
         mkdir -p -- "$path"
         rsync -as --modify-window=-1 --partial-dir=.rsync-partial --info=progress2 "${filters[@]}" -- "$HOST:$REPO/$path/" "./$path/"
         ;;
+
     log)
         (( $# == 0 )) || usage
         remote "$path" tail -n 50 -F -- train.log
         ;;
+
     *) usage ;;
 esac

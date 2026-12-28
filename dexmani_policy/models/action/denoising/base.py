@@ -39,6 +39,7 @@ class ActionDenoiser(nn.Module):
                 raise ValueError("Noise must be finite in float32")
             # RTC enables gradients on the sample. Leave the caller's noise untouched.
             return sample.to(cond.device, non_blocking=True, copy=True)
+
         if self.inference_init == "zeros":
             return torch.zeros(shape, device=cond.device, dtype=torch.float32)
         return torch.randn(shape, device=cond.device, dtype=torch.float32, generator=generator)

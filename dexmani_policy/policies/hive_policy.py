@@ -6,6 +6,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any, cast
 
 import torch
+from torch import Tensor
 from torch.nn import functional as F
 
 from dexmani_policy.common.observations import PolicyBatch
@@ -21,7 +22,7 @@ if TYPE_CHECKING:
     from dexmani_policy.datasets.demo import DemoDataset
 
 
-def sample_time(actions: torch.Tensor) -> torch.Tensor:
+def sample_time(actions: Tensor) -> Tensor:
     """Reverse the capped Beta(1.5, 1) draw in HIVE-Bench Eq. 3, with noise at t=0."""
     # Use (0, 1] for the inverse CDF so the last time bucket stays below t=1.
     cap = 0.999
@@ -38,41 +39,43 @@ class FlowMatchingActionHead(ActionDenoiser):
         super().__init__(model, num_inference_steps, action_repeat)
         self.num_timestep_buckets = positive_int(num_timestep_buckets, "num_timestep_buckets")
 
-    def forward(
-        self, visual_tokens: torch.Tensor, state: torch.Tensor | None, actions: torch.Tensor
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    def forward(self, visual_tokens: Tensor, state: Tensor | None, actions: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
         actions = self.repeat_actions(visual_tokens, actions)
-        condition = self.model.prepare_condition(visual_tokens, state, self.action_repeat)
-        time = sample_time(actions)
-        noisy_actions, velocity = flow_matching_pair(actions, torch.randn_like(actions), time)
-        timestep = (time * self.num_timestep_buckets).long()
-        prediction = self.model(noisy_actions, timestep, *condition)
-        return F.mse_loss(prediction.float(), velocity.float()), {}
+        cond = self.model.prepare_condition(visual_tokens, state, self.action_repeat)
+
+        # Interpolate at continuous flow time. Only the DiT input uses integer buckets.
+        t = sample_time(actions)
+        x_t, v_target = flow_matching_pair(actions, torch.randn_like(actions), t)
+        bucket = (t * self.num_timestep_buckets).long()
+
+        v_pred = self.model(x_t, bucket, *cond)
+        return F.mse_loss(v_pred.float(), v_target.float()), {}
 
     @torch.no_grad()
     def conditional_sample(
         self,
-        visual_tokens: torch.Tensor,
-        state: torch.Tensor | None,
+        visual_tokens: Tensor,
+        state: Tensor | None,
         *,
-        noise: torch.Tensor | None = None,
+        noise: Tensor | None = None,
         generator: torch.Generator | None = None,
-    ) -> torch.Tensor:
-        condition = self.model.prepare_condition(visual_tokens, state)
-        actions = self.initial_sample(visual_tokens, noise, generator)
+    ) -> Tensor:
+        cond = self.model.prepare_condition(visual_tokens, state)
+        x_t = self.initial_sample(visual_tokens, noise, generator)
         steps = self.num_inference_steps
-        timesteps = torch.arange(steps, device=actions.device) * self.num_timestep_buckets // steps
-        for timestep in timesteps:
-            velocity = self.model(actions, timestep.expand(len(actions)), *condition)
-            actions = torch.add(actions, velocity, alpha=1 / steps)
-        return actions
+        buckets = torch.arange(steps, device=x_t.device) * self.num_timestep_buckets // steps
+
+        for bucket in buckets:
+            v_pred = self.model(x_t, bucket.expand(len(x_t)), *cond)
+            x_t = torch.add(x_t, v_pred, alpha=1 / steps)
+        return x_t
 
 
 class HivePolicy(BasePolicy):
     """Predict a physical action chunk from one RGB frame and an optional state token."""
 
     supported_action_keys = ("action", "action_rotvec")
-    action_bounds: torch.Tensor
+    action_bounds: Tensor
 
     def __init__(
         self,
@@ -88,9 +91,11 @@ class HivePolicy(BasePolicy):
         if n_obs_steps != 1 or encoder["rgb"]["readout"] != "patch":
             raise ValueError("HivePolicy requires one observation frame and RGB patch tokens")
         self.state_key = encoder.get("state_key")
+
         # Changing the pretrained backbone should not change the action network's initialization.
         with torch.random.fork_rng(devices=[]):
             self.obs_encoder = build_rgb_encoder(**encoder["rgb"])
+
         model = GR00TDiT(
             horizon=horizon,
             action_dim=action_dim,
@@ -111,10 +116,10 @@ class HivePolicy(BasePolicy):
     def prepare_for_inference(self) -> None:
         self.obs_encoder.prepare_for_inference()
 
-    def encode_obs(self, obs_dict: dict[str, torch.Tensor]) -> torch.Tensor:
+    def encode_obs(self, obs_dict: dict[str, Tensor]) -> Tensor:
         return self.obs_encoder(obs_dict["rgb"].squeeze(1))
 
-    def normalize_state(self, obs_dict: dict[str, torch.Tensor]) -> torch.Tensor | None:
+    def normalize_state(self, obs_dict: dict[str, Tensor]) -> Tensor | None:
         if self.state_key is None:
             return None
         state = self.normalizer.normalize(obs_dict)[self.state_key]
@@ -122,22 +127,19 @@ class HivePolicy(BasePolicy):
             raise ValueError("State and RGB must share the same batch and observation steps")
         return state
 
-    def forward(self, batch: PolicyBatch) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    def forward(self, batch: PolicyBatch) -> tuple[Tensor, dict[str, Tensor]]:
         obs = batch["obs"]
         actions = self.encode_actions(batch["action"])
         return self.action_decoder(self.encode_obs(obs), self.normalize_state(obs), actions)
 
     @torch.no_grad()
     def predict_action(
-        self,
-        obs_dict: dict[str, torch.Tensor],
-        *,
-        generator: torch.Generator | None = None,
-        noise: torch.Tensor | None = None,
-    ) -> torch.Tensor:
+        self, obs_dict: dict[str, Tensor], *, generator: torch.Generator | None = None, noise: Tensor | None = None
+    ) -> Tensor:
         actions = self.action_decoder.conditional_sample(
             self.encode_obs(obs_dict), self.normalize_state(obs_dict), noise=noise, generator=generator
         )
+
         # Preserve nonfinite values for the runtime's physical action check.
         bounded = actions.clamp(*self.action_bounds.unbind())
         return self.decode_actions(torch.where(actions.isfinite(), bounded, actions))
@@ -145,10 +147,14 @@ class HivePolicy(BasePolicy):
 
 def initialize_hive_policy(cfg: dict[str, Any], dataset: DemoDataset) -> HivePolicy:
     """Resolve DINO for offline restore and bound predictions in training coordinates."""
-    del cfg["vision_architectures"]
     encoder = cfg["policy"]["encoder"]
-    if cfg["dataset"]["sensor_modalities"] == ["rgb"]:
+    sensors = set(dataset.sensor_modalities)
+    if sensors == {"rgb"}:
         del encoder["state_key"]
+    elif sensors not in ({"rgb", "joint_state"}, {"rgb", "proprio"}):
+        raise ValueError("HivePolicy accepts RGB alone or with joint_state or proprio")
+
+    del cfg["vision_architectures"]
     source = cfg["initialization"]["rgb"]
     resolve_rgb_architecture(encoder["rgb"], source)
     policy = deepcopy(cfg["policy"])

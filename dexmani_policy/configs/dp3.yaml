@@ -17,9 +17,12 @@ normalization:
 
 policy:
   _target_: dexmani_policy.policies.dp3.DP3Policy
+
   encoder:
     state_key: joint_state  # DexJoCo 使用 proprio，并关闭关节噪声。
     state_out_dim: 64
+    state_dropout_prob: 0.0
+
     encoder_type: dp3  # dp3 使用 MLP，idp3 使用卷积。
     pc_dim: 3
     pc_out_dim: 64
