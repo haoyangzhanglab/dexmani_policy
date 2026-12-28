@@ -3,29 +3,20 @@
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import torch
 import zarr
-from numpy.typing import NDArray
 from torch import Tensor
 
 from dexmani_policy.common.observations import PolicyBatch
 from dexmani_policy.datasets.demo import DemoDataset
 from dexmani_policy.datasets.sequence import BatchIndex
+from dexmani_policy.datasets.zarr_io import check_chunks, read_features
 
 
 class GAPBatch(PolicyBatch):
     """The future geometry is a training target, never an observation."""
 
     future_pi3_features: Tensor
-
-
-def read_features(features: zarr.Array, rows: NDArray[np.int64]) -> Tensor:
-    """Decompress each one-frame chunk directly into its slot in the batch."""
-    batch = np.empty((len(rows), *features.shape[1:]), dtype=features.dtype)
-    for row, out in zip(rows, batch):
-        features.get_basic_selection(row, out=out)
-    return torch.from_numpy(batch)
 
 
 class GAPDataset(DemoDataset):
@@ -62,13 +53,8 @@ class GAPDataset(DemoDataset):
         self.dinov3_features = group["dinov3_features"]
         self.pi3_features = group["pi3_features"]
 
-        # Zarr silently reads missing frame chunks as zeros.
         for features in (self.dinov3_features, self.pi3_features):
-            count = features.nchunks_initialized
-            if count != features.nchunks:
-                raise ValueError(
-                    f"Incomplete GAP cache {self.feature_path / features.path}: {count}/{features.nchunks} chunks"
-                )
+            check_chunks(features, self.feature_path)
 
     def cache_episodes(self) -> None:
         if not self.feature_path.exists():

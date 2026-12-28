@@ -1,8 +1,6 @@
 """Extract frozen DINOv3 and temporal Pi3 tokens for the selected GAP demonstrations."""
 
 from math import prod
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any, cast
 
 import cv2
@@ -16,6 +14,7 @@ from torch import Tensor
 from tqdm import tqdm
 
 from dexmani_policy.datasets.variants.gap import GAPDataset
+from dexmani_policy.datasets.zarr_io import atomic_zarr
 from dexmani_policy.models.obs.rgb.gap import GAPFeatureExtractor, patch_grids
 
 
@@ -84,12 +83,8 @@ def main(cfg: DictConfig) -> None:
     encoder = config["policy"]["encoder"]
     rgb = encoder["rgb"]
     extractor = GAPFeatureExtractor(rgb, torch.device(config["training"]["device"]))
-    output.parent.mkdir(parents=True, exist_ok=True)
 
-    # Publish only complete features. One chunk per frame keeps shuffled reads local.
-    with TemporaryDirectory(dir=output.parent) as temp:
-        path = Path(temp) / "features.zarr"
-        group = zarr.open_group(path, mode="w")
+    with atomic_zarr(output) as group:
         group.attrs.update(dataset.feature_metadata)
         feature_keys = ("dinov3_features", "pi3_features")
         for key, grid in zip(feature_keys, patch_grids(rgb["image_size"]), strict=True):
@@ -111,7 +106,6 @@ def main(cfg: DictConfig) -> None:
                     raise ValueError(f"Non-finite {key} at episode starting at frame {start}")
                 group[key][packed_start : packed_start + length] = values
 
-        path.rename(output)
     print(f"Saved GAP features to {output}")
 
 

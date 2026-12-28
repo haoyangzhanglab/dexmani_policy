@@ -37,6 +37,7 @@ DexMani Policy 是面向机械臂与灵巧手协同操作的模仿学习研究�
 | 策略 | 核心设计 | 参考 |
 | --- | --- | --- |
 | [Diffusion Policy](dexmani_policy/policies/dp.py) | 融合 RGB 图像与机器人状态，用时序 U-Net 对动作序列逐步去噪 | [论文](https://arxiv.org/abs/2303.04137) · [代码](https://github.com/real-stanford/diffusion_policy) |
+| [VO-DP](dexmani_policy/policies/vodp.py) | 用单帧 VGGT 几何特征查询语义特征，结合关节状态生成动作。默认任务为 `pour`，训练前需[提取特征](data/README.md#vo-dp) | [论文](https://arxiv.org/abs/2510.15530v4) · [代码](https://github.com/D-Robotics-AI-Lab/DRRM/tree/vodp) |
 | [HivePolicy](dexmani_policy/policies/hive_policy.py) | 用 GR00T DiT 读取单帧 DINOv2 或 DINOv3 图像块特征和可选的状态 token，通过流匹配生成动作序列 | [论文](https://arxiv.org/abs/2611.30813) · [代码](https://github.com/KolaKivy/HIVE-Bench) |
 | [GAP](dexmani_policy/policies/gap.py) | 融合 DINOv3、Pi3 和关节状态，联合预测动作序列与未来几何特征。训练前需[提取特征](data/README.md#gap) | [论文](https://arxiv.org/abs/2602.23814) · [代码](https://github.com/Chongyang-99/GAP) |
 | [DP3](dexmani_policy/policies/dp3.py) | 将每帧点云汇聚为全局特征，与机器人状态共同引导动作去噪 | [论文](https://arxiv.org/abs/2403.03954) · [代码](https://github.com/YanjieZe/3D-Diffusion-Policy) |

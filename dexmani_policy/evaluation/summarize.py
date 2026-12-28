@@ -47,9 +47,8 @@ def variant_value(config: dict[str, Any], path: Sequence[str]) -> str:
 def remove_run_settings(cfg: dict[str, Any]) -> None:
     """Reduce the parsed record in place after --by has read the original values."""
     # The rollout protocol records the actual environment.
-    for key in ("output_dir", "zarr_path", "env_runner"):
-        cfg.pop(key, None)
-    cfg["dataset"].pop("stream_fields", None)
+    del cfg["output_dir"], cfg["zarr_path"], cfg["env_runner"]
+    del cfg["dataset"]["stream_fields"]
     cfg["dataloader"] = {"batch_size": cfg["dataloader"]["batch_size"]}
 
     stages = [cfg["training"]]
@@ -60,14 +59,19 @@ def remove_run_settings(cfg: dict[str, Any]) -> None:
             cfg["initialization"].pop(key, None)
 
     for training in stages:
-        for key in ("seed", "device", "log_interval_steps", "save_interval_steps"):
-            training.pop(key, None)
+        del training["seed"], training["device"]
+        # Epoch-based VQ-VAE pretraining has no step intervals.
+        training.pop("log_interval_steps", None)
+        training.pop("save_interval_steps", None)
 
-    decoder = cfg["policy"].get("decoder", {})
+    if "decoder" not in cfg["policy"]:
+        return
+
+    decoder = cfg["policy"]["decoder"]
     # Compare actual sampling settings once. Keep n_action_steps because it also sets training windows.
     for key, field in INFERENCE_FIELDS.items():
         if field in cfg["protocol"]:
-            decoder.pop(key, None)
+            del decoder[key]
     if decoder.get("time_sample_mode") != "shifted_uniform":
         decoder.pop("time_shift_alpha", None)
 

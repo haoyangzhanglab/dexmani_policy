@@ -28,6 +28,7 @@ dependencies = [
 
 [project.optional-dependencies]
 gap = ["pi3 @ git+https://github.com/yyfz/Pi3.git@a65e87ee9fb84ee4fd7a15ff8d8a26d16119da99", "opencv-python~=4.11.0"]
+vodp = ["vggt @ git+https://github.com/facebookresearch/vggt.git@a288dd0f14786c93483e45524328726ab7b1b4ce"]
 preprocess = ["open3d", "numba"]
 replay = ["rerun-sdk==0.23.1"]
 dev = ["ruff", "mypy"]
@@ -67,6 +68,6 @@ warn_unused_ignores = true
 # Optional simulator packages and dependencies without type information.
 module = [
     "accelerate.*", "dexjoco.*", "dexmani_sim.*", "mujoco.*", "numba.*", "open3d.*",
-    "pi3.*", "pytorch3d.*", "rerun.*", "scipy.*", "torchvision.*", "tqdm.*", "transformers.*", "zarr.*",
+    "pi3.*", "pytorch3d.*", "rerun.*", "scipy.*", "torchvision.*", "tqdm.*", "transformers.*", "vggt.*", "zarr.*",
 ]
 ignore_missing_imports = true

@@ -2,10 +2,9 @@
 
 import argparse
 import math
-import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from functools import cache
 from multiprocessing import get_context
 from pathlib import Path
@@ -19,6 +18,7 @@ from tqdm import trange
 
 from dexmani_policy.common.observations import CORDVIP_FIELDS
 from dexmani_policy.datasets.episodes import EpisodeStore
+from dexmani_policy.datasets.zarr_io import atomic_zarr
 
 CHUNK_ROWS = 16
 NORMAL_NEIGHBORS = 30
@@ -97,24 +97,16 @@ def compile_cpu_scores() -> Callable[
     return cpu_scores
 
 
-@contextmanager
-def contact_arrays(store: EpisodeStore, output: Path, num_frames: int) -> Iterator[dict[str, zarr.Array]]:
-    """Publish the Zarr only after all frames and their contact labels have been written."""
+def contact_arrays(store: EpisodeStore, group: zarr.Group, num_frames: int) -> dict[str, zarr.Array]:
     shapes = {**store.frame_shapes, "contact_map": store.frame_shapes["object_pointcloud"][:1]}
-    output.parent.mkdir(parents=True, exist_ok=True)
+    group.attrs.update(store.attrs, fields=list(shapes))
+    zarr.copy(store.meta, group)
 
-    with tempfile.TemporaryDirectory(prefix=".contact-", dir=output.parent) as directory:
-        temporary = Path(directory) / "data.zarr"
-        group = zarr.open_group(temporary, mode="w")
-        group.attrs.update(store.attrs, fields=list(shapes))
-        zarr.copy(store.meta, group)
-
-        fields = group.create_group("data")
-        yield {
-            key: fields.create_dataset(key, shape=(num_frames, *shape), chunks=(CHUNK_ROWS, *shape), dtype="float32")
-            for key, shape in shapes.items()
-        }
-        temporary.rename(output)
+    fields = group.create_group("data")
+    return {
+        key: fields.create_dataset(key, shape=(num_frames, *shape), chunks=(CHUNK_ROWS, *shape), dtype="float32")
+        for key, shape in shapes.items()
+    }
 
 
 def normal_workers(num_workers: int, *, pytorch3d_normals: bool) -> ProcessPoolExecutor | nullcontext[None]:
@@ -149,10 +141,8 @@ def generate_contact_labels(
         cpu_scores = compile_cpu_scores()
 
     num_frames = int(store.episode_offsets[-1])
-    with (
-        contact_arrays(store, output, num_frames) as outputs,
-        normal_workers(num_workers, pytorch3d_normals=pytorch3d_normals) as pool,
-    ):
+    with atomic_zarr(output) as group, normal_workers(num_workers, pytorch3d_normals=pytorch3d_normals) as pool:
+        outputs = contact_arrays(store, group, num_frames)
         map_normals = pool.map if pool else map
         for start in trange(0, num_frames, CHUNK_ROWS, desc="Contact maps", mininterval=5):
             stop = min(start + CHUNK_ROWS, num_frames)

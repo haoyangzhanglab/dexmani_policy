@@ -1,0 +1,65 @@
+defaults:
+  - common/train
+  - platform: dexmani_sim
+  - _self_  # 用本策略的默认任务覆盖平台设置。
+
+policy_name: vodp
+task_name: pour
+
+horizon: 16
+n_obs_steps: 1
+n_action_steps: 8
+
+dataset:
+  _target_: dexmani_policy.datasets.variants.vodp.VODPDataset
+  sensor_modalities: ["${policy.encoder.state_key}", rgb]
+  stream_fields: [rgb]  # 训练只读缓存特征，无需预载原图。
+
+normalization:
+  action: limits
+
+policy:
+  _target_: dexmani_policy.policies.vodp.VODPPolicy
+
+  encoder:
+    state_key: joint_state
+    rgb:
+      weights_path: data/pretrained/vggt-1b/model.pt
+      image_size: [240, 320]
+      interpolation: bilinear
+      antialias: true
+
+  backbone:
+    diffusion_step_embed_dim: 128
+    down_dims: [256, 512, 1024]
+    kernel_size: 5
+    n_groups: 8
+    cond_predict_scale: true
+
+  decoder:
+    action_repeat: 1
+    clip_sample: true
+    num_training_steps: 100
+    num_inference_steps: 10
+    prediction_type: sample
+
+    sampler: ddim
+    timestep_spacing: leading
+
+dataloader:
+  batch_size: 128
+
+optimizer:
+  lr: 1.0e-4
+  weight_decay: 1.0e-6
+  betas: [0.95, 0.999]
+  obs_lr: ${.lr}
+  obs_weight_decay: ${.weight_decay}
+
+training:
+  total_steps: 50000
+  lr_warmup_steps: 500
+  lr_min_ratio: 0.0
+  max_grad_norm: 1.0
+  use_bfloat16: false
+  compile_mode: null

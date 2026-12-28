@@ -2,14 +2,14 @@
 set -eu
 
 usage() {
-    echo "Usage: ${0##*/} [dinov3|dinov2|gap] (default: dinov3)"
+    echo "Usage: ${0##*/} [dinov3|dinov2|gap|vodp] (default: dinov3)"
     exit "$1"
 }
 
 (( $# <= 1 )) || usage 2 >&2
 vision=${1-dinov3}
 case "$vision" in
-    dinov2|dinov3|gap) ;;
+    dinov2|dinov3|gap|vodp) ;;
     -h|--help) usage 0 ;;
     *) usage 2 >&2 ;;
 esac
@@ -20,19 +20,23 @@ CDPATH= cd -- "$(dirname -- "$0")/.."
 python - "$vision" <<'PY'
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import hf_hub_download
 from omegaconf import OmegaConf
 
 
 def download(repo: str, directory: Path, *files: str) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
     for name in files:
         path = directory / name
         if path.is_file() and path.stat().st_size:
             continue
 
-        # An empty file may still have cached download metadata.
-        hf_hub_download(repo, name, local_dir=directory, force_download=path.exists())
+        # Publish complete files without keeping Hub metadata in the weights directory.
+        with TemporaryDirectory(dir=directory) as temp:
+            downloaded = hf_hub_download(repo, name, local_dir=temp)
+            Path(downloaded).replace(path)
     print(directory.resolve())
 
 
@@ -40,7 +44,11 @@ configs = Path("dexmani_policy/configs")
 vision = sys.argv[1]
 model_files = ("config.json", "model.safetensors")
 
-if vision == "gap":
+if vision == "vodp":
+    rgb = OmegaConf.load(configs / "vodp.yaml").policy.encoder.rgb
+    weights = Path(rgb.weights_path)
+    download("facebook/VGGT-1B", weights.parent, weights.name)
+elif vision == "gap":
     rgb = OmegaConf.load(configs / "gap.yaml").policy.encoder.rgb
     weights = Path(rgb.dinov3_weights_path)
 

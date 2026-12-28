@@ -89,17 +89,19 @@ def dexjoco_observation_processing(data_processing: dict[str, Any], sensor_modal
 
 def validate_frame_array(name: str, array: "NDArray[Any] | zarr.Array", *, width: int | None = None) -> None:
     """Check a Zarr array or live history without reading its frame data."""
+    shape = array.shape[1:]
+    if name == "rgb":
+        if array.dtype != np.uint8 or len(shape) != 3 or shape[2] != 3:
+            raise ValueError(f"Expected uint8 RGB frames (H, W, 3), got {array.dtype} {shape}")
+        return
+
     if array.dtype.kind not in "uif":
         raise ValueError(f"{name} requires numeric input, got {array.dtype}")
 
-    shape = array.shape[1:]
     if name in POINT_CLOUD_FIELDS:
         channels = width if width is not None else 3
         if len(shape) != 2 or not shape[0] or shape[1] < channels:
             raise ValueError(f"{name} requires frame shape (N>0, C>={channels}), got {shape}")
-    elif name == "rgb":
-        if array.dtype != np.uint8 or len(shape) != 3 or shape[2] != 3:
-            raise ValueError(f"Expected uint8 RGB frames (H, W, 3), got {array.dtype} {shape}")
     else:
         width = FIXED_VECTOR_WIDTHS.get(name, width)
         if len(shape) != 1 or not shape[0] or (width is not None and shape[0] != width):
