@@ -6,10 +6,12 @@ from collections.abc import Mapping
 from contextlib import nullcontext
 from typing import Any
 
+from hydra.utils import instantiate
 from torch import Tensor, nn
 
 from dexmani_policy.common.actions import DEXJOCO_ACTION_DIM
 from dexmani_policy.common.normalizer import LinearNormalizer
+from dexmani_policy.common.observations import resolve_pc_dim, uses_adaptive_pc_dim
 
 
 def build_policy(cfg: dict[str, Any], *, state_dict: Mapping[str, Tensor] | None = None) -> nn.Module:
@@ -17,23 +19,25 @@ def build_policy(cfg: dict[str, Any], *, state_dict: Mapping[str, Tensor] | None
 
     A checkpoint supplies normalization buffers. Fit them on the training split for a new run.
     """
-    from hydra.utils import instantiate
-
     shape_meta = cfg["shape_meta"]
     action_dim = shape_meta["action"][-1]
     policy_cfg = dict(cfg["policy"], horizon=cfg["horizon"], action_dim=action_dim)
     if cfg["dataset"]["sensor_modalities"]:
         policy_cfg["n_obs_steps"] = cfg["n_obs_steps"]
 
-    encoder_cfg = policy_cfg.get("encoder", {})
+    encoder = policy_cfg.get("encoder", {})
     state_fields: tuple[str, ...] = ()
-    if "state_key" in encoder_cfg:
+    if "state_key" in encoder:
         # Match the state MLP's input order even if the dataset lists sensors differently.
         tactile_fields = ("finger_tactile_force", "taxel_tactile_force")
         tactile = (field for field in tactile_fields if field in shape_meta)
-        state_fields = (encoder_cfg["state_key"], *tactile)
+        state_fields = (encoder["state_key"], *tactile)
         state_dim = sum(shape_meta[field][-1] for field in state_fields)
-        policy_cfg["encoder"] = dict(encoder_cfg, state_dim=state_dim)
+        policy_cfg["encoder"] = dict(encoder, state_dim=state_dim)
+
+    if "point_cloud" in shape_meta and uses_adaptive_pc_dim(policy_cfg):
+        channels = shape_meta["point_cloud"][-1]
+        policy_cfg["encoder"]["pc_dim"] = resolve_pc_dim(channels, encoder.get("pc_dim"))
 
     if policy_cfg.get("center_rotvec"):
         valid_dims = (DEXJOCO_ACTION_DIM, 2 * DEXJOCO_ACTION_DIM)

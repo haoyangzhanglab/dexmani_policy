@@ -10,7 +10,13 @@ import numpy as np
 import zarr
 from numpy.typing import NDArray
 
-from dexmani_policy.common.observations import POINT_CLOUD_FIELDS, frame_dtype, validate_frame_array, validate_frames
+from dexmani_policy.common.observations import (
+    POINT_CLOUD_FIELDS,
+    frame_dtype,
+    resolve_pc_dim,
+    validate_frame_array,
+    validate_frames,
+)
 
 
 class EpisodeStore:
@@ -23,10 +29,8 @@ class EpisodeStore:
         keys: Iterable[str],
         pc_dim: int | None = None,
         point_cloud_key: str | None = None,
+        xyz_only: bool = False,
     ) -> None:
-        if pc_dim not in (None, 3, 6):
-            raise ValueError("Point clouds require XYZ or XYZRGB")
-
         self.path = str(Path(zarr_path).expanduser().resolve())
         group = zarr.open_group(self.path, mode="r")
         self.attrs = group.attrs.asdict()
@@ -38,7 +42,8 @@ class EpisodeStore:
 
         self.is_real = self.attrs.get("format") == "dexmani.real.canonical"
         self.episode_ids = self.read_sources()
-        self.select_fields(group["data"], keys, pc_dim=pc_dim, point_cloud_key=point_cloud_key)
+
+        self.select_fields(group["data"], keys, point_cloud_key=point_cloud_key, pc_dim=pc_dim, xyz_only=xyz_only)
 
     def read_sources(self) -> list[str | int]:
         """Identify each source before splitting. Multiple real segments can share one Raw episode."""
@@ -70,7 +75,13 @@ class EpisodeStore:
         return seeds.tolist()
 
     def select_fields(
-        self, fields: zarr.Group, keys: Iterable[str], *, pc_dim: int | None, point_cloud_key: str | None
+        self,
+        fields: zarr.Group,
+        keys: Iterable[str],
+        *,
+        pc_dim: int | None,
+        point_cloud_key: str | None,
+        xyz_only: bool = False,
     ) -> None:
         """Resolve logical sensor names and channel widths without loading frame data."""
         num_frames = self.episode_offsets[-1]
@@ -85,14 +96,17 @@ class EpisodeStore:
 
             array = fields[source]
             self.data[key] = array
-            width = None
-            if key in POINT_CLOUD_FIELDS:
-                # Hand and object geometry always uses XYZ, including contact pretraining.
-                width = pc_dim if key == "point_cloud" else 3
-            validate_frame_array(key, array, width=width)
+            validate_frame_array(key, array)
             if array.shape[0] != num_frames:
                 raise ValueError(f"{key} must have {num_frames} frames, got {array.shape[0]}")
-            self.frame_shapes[key] = array.shape[1:] if width is None else (array.shape[1], width)
+
+            shape = array.shape[1:]
+            if key == "point_cloud":
+                channels = resolve_pc_dim(shape[-1], pc_dim)
+                shape = (shape[0], 3 if xyz_only else channels)
+            elif key in POINT_CLOUD_FIELDS:
+                shape = (shape[0], 3)
+            self.frame_shapes[key] = shape
 
         if "rgb" in self.data and (self.is_real or "rgb" in self.processing):
             rgb = self.processing["rgb"]

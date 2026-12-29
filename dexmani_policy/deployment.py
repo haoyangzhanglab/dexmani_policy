@@ -18,6 +18,7 @@ from dexmani_policy.common.observations import (
     POINT_CLOUD_FIELDS,
     frame_dtype,
     observation_tensors,
+    resolve_pc_dim,
     validate_frame_array,
     validate_frames,
 )
@@ -227,7 +228,9 @@ class PolicyRuntime:
             frames = np.asarray(observation[name])[-self.info.n_obs_steps :]
             validate_frame_array(name, frames, width=width)
 
-            if name in POINT_CLOUD_FIELDS:
+            if name == "point_cloud" and self.model.adaptive_pc_dim:
+                resolve_pc_dim(frames.shape[-1], pc_dim=width)
+            elif name in POINT_CLOUD_FIELDS:
                 frames = frames[..., :width]
             elif name == "rgb" and self.calibrated_rgb_hw is not None and frames.shape[1:3] != self.calibrated_rgb_hw:
                 raise ValueError(f"Calibrated RGB requires resolution {self.calibrated_rgb_hw}")

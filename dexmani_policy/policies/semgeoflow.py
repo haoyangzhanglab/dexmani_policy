@@ -1,4 +1,4 @@
-"""SemGeoFlow with spatial XYZRGB patches and per-frame robot state."""
+"""SemGeoFlow with shared XYZ or XYZRGB patch encoding."""
 
 from typing import Any
 
@@ -9,9 +9,10 @@ from dexmani_policy.policies.base import DenoisingPolicy
 
 
 class SemGeoFlowPolicy(DenoisingPolicy):
-    """Learn a two-time velocity field from local geometry and color residuals."""
+    """Condition a two-time velocity field on early-fused patches and robot state."""
 
     supported_action_keys = ("action", "action_ee", "action_rotvec")
+    adaptive_pc_dim = True
     supports_rtc = True
 
     def __init__(

@@ -19,6 +19,8 @@ class BasePolicy(ActionModel):
     obs_encoder: nn.Module
     episode_state: object | None = None
     state_fields: tuple[str, ...] = ()
+
+    adaptive_pc_dim = False
     supports_rtc = False
     decay_all_encoder_params = False
 

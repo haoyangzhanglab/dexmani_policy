@@ -1,4 +1,4 @@
-"""Encode local XYZ geometry, patch centers and a learned RGB residual."""
+"""Local point-cloud tokens with XYZ or XYZRGB early fusion."""
 
 import torch
 from torch import Tensor, nn
@@ -8,64 +8,38 @@ from dexmani_policy.models.layers import build_mlp
 from dexmani_policy.models.obs.pointcloud.sampling import gather_points, subsample_points
 
 
-def pool_patch(features: Tensor) -> Tensor:
-    return torch.cat((features.mean(dim=2), features.amax(dim=2)), dim=-1)
-
-
-class GeometryEmbedding(nn.Module):
-    """Encode relative XYZ with a shared point MLP and patch-wise mean and max pooling."""
-
-    def __init__(self, channels: int, geometry_scale: float, local_hidden_dim: int) -> None:
-        super().__init__()
-        self.geometry_scale = positive_float(geometry_scale, "geometry_scale")
-        self.point_mlp = build_mlp([3, local_hidden_dim, local_hidden_dim], activate_last=True)
-        self.projection = nn.Linear(2 * local_hidden_dim, channels)
-
-    def forward(self, xyz: Tensor, centers: Tensor) -> Tensor:
-        relative_xyz = (xyz - centers.unsqueeze(2)) / self.geometry_scale
-        return self.projection(pool_patch(self.point_mlp(relative_xyz)))
-
-
-class PatchTokenizer(nn.Module):
-    """Tokenize XYZRGB neighborhoods as local geometry + position + color residual.
-
-    Zero-initializing the RGB projection starts training with geometry alone.
-    The patch centers stay in metric XYZ for 3D RoPE.
-    """
+class AdaptivePatchTokenizer(nn.Module):
+    """Encode relative XYZ and optional RGB in one MLP before pooling each patch."""
 
     def __init__(
         self,
-        n_obs_steps: int,
-        appearance_dropout_prob: float,
+        pc_dim: int,
         *,
-        channels: int,
-        num_points: int,
-        num_patches: int,
-        group_size: int,
-        fps_random_start: bool,
-        geometry_scale: float,
-        local_hidden_dim: int,
-        rgb_hidden_dim: int,
-        rgb_feature_dim: int,
+        num_points: int = 1024,
+        num_patches: int = 128,
+        group_size: int = 32,
+        fps_random_start: bool = True,
+        geometry_scale: float = 0.10,
+        local_hidden_dim: int | None = None,
+        channels: int = 192,
     ) -> None:
         super().__init__()
-        if not 0 <= appearance_dropout_prob <= 1:
-            raise ValueError("appearance_dropout_prob must be in [0, 1]")
+        if pc_dim not in (3, 6):
+            raise ValueError("pc_dim must be 3 or 6")
 
+        self.pc_dim = pc_dim
         self.out_dim = channels
-        self.n_obs_steps = n_obs_steps
-        self.appearance_dropout_prob = appearance_dropout_prob
+
+        self.num_points = num_points
         self.num_patches = num_patches
         self.group_size = group_size
-        self.num_points = num_points
         self.fps_random_start = fps_random_start
+        self.geometry_scale = positive_float(geometry_scale, "geometry_scale")
 
-        self.geometry_embedding = GeometryEmbedding(channels, geometry_scale, local_hidden_dim)
+        width = {3: 32, 6: 64}[pc_dim] if local_hidden_dim is None else local_hidden_dim
+        self.point_mlp = build_mlp([pc_dim, width, width], activate_last=True)
+        self.projection = nn.Linear(2 * width, channels)
         self.position_embedding = build_mlp([3, 128, channels], normalize=False)
-        self.rgb_mlp = build_mlp([6, rgb_hidden_dim, rgb_feature_dim], activate_last=True)
-        self.rgb_projection = nn.Linear(2 * rgb_feature_dim, channels)
-        nn.init.zeros_(self.rgb_projection.weight)
-        nn.init.zeros_(self.rgb_projection.bias)
 
     def check_point_count(self, available: int) -> None:
         """Reject undersized clouds before PyTorch3D pads FPS or KNN indices."""
@@ -74,35 +48,38 @@ class PatchTokenizer(nn.Module):
             raise ValueError(f"Cannot sample {self.num_patches} patches of {self.group_size} from {candidates} points")
 
     def sample_patches(self, pointcloud: Tensor) -> tuple[Tensor, Tensor]:
-        """Select FPS centers and KNN neighborhoods in XYZ, retaining all point features."""
+        """Return neighborhoods [BT, P, K, C] and centers [BT, P, 3] in meters."""
         from pytorch3d.ops import knn_points, sample_farthest_points
 
         self.check_point_count(pointcloud.shape[1])
         random_start = self.training and self.fps_random_start
+
         with torch.autocast(device_type=pointcloud.device.type, enabled=False):
             points = subsample_points(pointcloud, self.num_points, random_start=random_start)
             xyz = points[..., :3]
 
             with torch.no_grad():
                 centers, _ = sample_farthest_points(xyz, K=self.num_patches, random_start_point=random_start)
-                neighbors = knn_points(centers, xyz, K=self.group_size, return_sorted=False).idx
+                knn_idx = knn_points(centers, xyz, K=self.group_size, return_sorted=False).idx
 
-            return gather_points(points, neighbors), centers
+            return gather_points(points, knn_idx), centers
 
     def forward(self, pointcloud: Tensor) -> tuple[Tensor, Tensor]:
+        if pointcloud.shape[-1] != self.pc_dim:
+            raise ValueError(f"Expected {self.pc_dim} point cloud channels, got {pointcloud.shape[-1]}")
+
         patches, centers = self.sample_patches(pointcloud)
-        xyz, rgb = patches.split(3, dim=-1)
-        geometry = self.geometry_embedding(xyz, centers) + self.position_embedding(centers)
 
-        rgb_deviations = rgb - rgb.mean(dim=2, keepdim=True)
-        rgb_features = self.rgb_mlp(torch.cat((rgb, rgb_deviations), dim=-1))
-        rgb_residual = self.rgb_projection(pool_patch(rgb_features))
+        # The position MLP and 3D RoPE both need centers in meters.
+        relative_xyz = (patches[..., :3] - centers.unsqueeze(2)) / self.geometry_scale
+        if self.pc_dim == 6:
+            rgb = 2.0 * patches[..., 3:6] - 1.0
+            features = torch.cat((relative_xyz, rgb), dim=-1)
+        else:
+            features = relative_xyz
 
-        if self.training and self.appearance_dropout_prob:
-            # Share the mask across frames so dropout cannot introduce artificial color changes.
-            rgb_residual = rgb_residual.unflatten(0, (-1, self.n_obs_steps))
-            mask_shape = (rgb_residual.shape[0], 1, 1, 1)
-            keep_rgb = torch.rand(mask_shape, device=rgb_residual.device) >= self.appearance_dropout_prob
-            rgb_residual = (rgb_residual * keep_rgb).flatten(0, 1)
+        local = self.point_mlp(features)
+        pooled = torch.cat((local.mean(dim=2), local.amax(dim=2)), dim=-1)
 
-        return geometry + rgb_residual, centers
+        tokens = self.projection(pooled) + self.position_embedding(centers)
+        return tokens, centers

@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from dexmani_policy.common.observations import PolicyBatch, observation_tensors
+from dexmani_policy.common.observations import PolicyBatch, observation_tensors, uses_adaptive_pc_dim
 from dexmani_policy.datasets.augmentation import augment_windows, build_augmentations, build_rgb_augmentation
 from dexmani_policy.datasets.episodes import EpisodeStore
 from dexmani_policy.datasets.sequence import BatchIndex, SequenceDataset
@@ -20,16 +20,22 @@ class DemoDataset(SequenceDataset[PolicyBatch]):
 
     def __init__(self, cfg: dict[str, Any], *, mask_action_padding: bool = False) -> None:
         data = cfg["dataset"]
-        encoder = cfg["policy"].get("encoder", {})
+        policy = cfg["policy"]
+        encoder = policy.get("encoder", {})
+
         self.action_key = cfg["action_key"]
         self.sensor_modalities = data["sensor_modalities"]
         self.rgb_config = encoder.get("rgb")
 
+        # For DP3, pc_dim=3 selects XYZ even from XYZRGB demonstrations.
+        pc_dim = encoder.get("pc_dim")
+        xyz_only = pc_dim == 3 and not uses_adaptive_pc_dim(policy)
         store = EpisodeStore(
             cfg["zarr_path"],
             keys=(*self.sensor_modalities, self.action_key),
-            pc_dim=encoder.get("pc_dim"),
             point_cloud_key=data.get("point_cloud_key"),
+            pc_dim=None if xyz_only else pc_dim,
+            xyz_only=xyz_only,
         )
 
         action_space = "eef_rotvec" if self.action_key == "action_rotvec" else "joint"

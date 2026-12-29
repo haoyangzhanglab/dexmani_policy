@@ -40,6 +40,9 @@ class DexManiSimRunner(EpisodeRunner):
         info = policy.info
         self.env_kwargs.setdefault("render_mode", "rgb_array")
         self.env_kwargs["control_mode"] = {"joint": "joint", "eef": "ee"}[info.action_mode]
+
+        if "point_cloud" in info.observation_fields:
+            self.env_kwargs["pc_dim"] = policy.observation_shapes["point_cloud"][-1]
         if "rgb" in info.observation_fields:
             height, width = policy.observation_shapes["rgb"][:2]
             self.env_kwargs.setdefault("camera_height", height)

@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
+from hydra.utils import get_class
 from numpy.typing import NDArray
 from torch import Tensor, nn
 from torch.nn import functional as F
@@ -12,6 +13,8 @@ from typing_extensions import NotRequired, TypedDict
 
 if TYPE_CHECKING:
     import zarr
+
+    from dexmani_policy.policies.base import BasePolicy
 
 
 class PolicyBatch(TypedDict):
@@ -85,6 +88,21 @@ def dexjoco_observation_processing(data_processing: dict[str, Any], sensor_modal
     if "point_cloud" in fields:
         fields.add("rgb")  # The render size also determines the sampled point cloud.
     return {key: data_processing[key] for key in sorted(fields)}
+
+
+def uses_adaptive_pc_dim(policy: dict[str, Any]) -> bool:
+    # Experiment names can change independently of the policy class.
+    policy_cls: type[BasePolicy] = get_class(policy["_target_"])
+    return policy_cls.adaptive_pc_dim
+
+
+def resolve_pc_dim(actual_dim: int, pc_dim: int | None) -> int:
+    """An explicit width must match the full XYZ or XYZRGB layout."""
+    if actual_dim not in (3, 6):
+        raise ValueError(f"Expected XYZ or XYZRGB, got {actual_dim} point cloud channels")
+    if pc_dim is not None and pc_dim != actual_dim:
+        raise ValueError(f"Configured pc_dim={pc_dim} does not match {actual_dim} point cloud channels")
+    return actual_dim
 
 
 def validate_frame_array(name: str, array: "NDArray[Any] | zarr.Array", *, width: int | None = None) -> None:
