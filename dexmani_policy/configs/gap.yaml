@@ -71,7 +71,7 @@ optimizer:
 training:
   seed: 0
 
-  total_steps: 80000
+  total_steps: 60000
   lr_warmup_steps: 500
   lr_min_ratio: 0.0
   max_grad_norm: 0.0

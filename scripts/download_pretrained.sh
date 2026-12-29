@@ -46,13 +46,13 @@ vision = sys.argv[1]
 model_files = ("config.json", "model.safetensors")
 
 if vision in ("vodp", "r3dp"):
-    config = "vodp.yaml" if vision == "vodp" else "common/r3dp.yaml"
-    rgb = OmegaConf.load(configs / config).policy.encoder.rgb
-    weights = Path(rgb.weights_path)
+    config = "vodp.yaml" if vision == "vodp" else "pretrain/r3dp.yaml"
+    cfg = OmegaConf.load(configs / config)
+    weights = Path(cfg.policy.encoder.rgb.weights_path)
     download("facebook/VGGT-1B", weights.parent, weights.name)
 
     if vision == "r3dp":
-        path = Path(OmegaConf.load(configs / "pretrain/r3dp.yaml").initialization.dinov2)
+        path = Path(cfg.initialization.dinov2)
         if not path.is_file() or not path.stat().st_size:
             path.parent.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(dir=path.parent) as temp:

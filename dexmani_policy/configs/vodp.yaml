@@ -58,7 +58,7 @@ optimizer:
 
 training:
   total_steps: 50000
-  lr_warmup_steps: 500
+  lr_warmup_steps: 2500
   lr_min_ratio: 0.0
   max_grad_norm: 1.0
   use_bfloat16: false

@@ -1,11 +1,16 @@
 # @package _global_
 defaults:
   - /common/run
-  - /common/r3dp
+  - /platform: dexmani_sim
   - _self_
 
 _target_: dexmani_policy.training.pretrain.obs.r3dp.train_tfpnet
 policy_name: pretrain/r3dp
+task_name: pour
+
+horizon: 8
+n_obs_steps: 1
+n_action_steps: 8  # 最大采样间隔，须与策略训练的窗口间隔一致。
 
 initialization:
   dinov2: data/pretrained/dinov2-vits14-reg4/dinov2_vits14_reg4_pretrain.pth
@@ -17,7 +22,16 @@ dataset:
   history_steps: 4  # 相邻帧间隔从 1 到 n_action_steps 均匀采样。
   stream_fields: []  # 内存受限时设为 [rgb]。VGGT 特征始终按需读取。
 
+policy:
+  encoder:
+    rgb:
+      weights_path: data/pretrained/vggt-1b/model.pt
+      image_size: [224, 308]
+      interpolation: bilinear
+      antialias: true
+
 dataloader:
+  batch_size: 4  # 按轨迹计数。
   num_workers: 8
   pin_memory: true
 
@@ -27,6 +41,11 @@ optimizer:
   betas: [0.9, 0.999]
 
 training:
+  total_steps: 50000
+  lr_warmup_steps: 500
+  lr_min_ratio: 0.0
+  max_grad_norm: 1.0
+  use_bfloat16: false
   cudnn_benchmark: true
   cudnn_deterministic: false
   log_interval_steps: 100
