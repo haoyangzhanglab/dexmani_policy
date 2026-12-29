@@ -1,4 +1,4 @@
-"""Single-task HIVE policy with DINO patch tokens and current robot state."""
+"""Single-task HIVE policy with DINO patch tokens and optional robot state."""
 
 from __future__ import annotations
 

@@ -60,7 +60,7 @@ def build_eval_protocol(runner: EpisodeRunner) -> dict[str, Any]:
         **runner.protocol_options,
     }
 
-    for field in INFERENCE_FIELDS.values():
+    for field in (*INFERENCE_FIELDS.values(), "refresh_interval"):
         value = getattr(info, field)
         if value is not None:
             protocol[field] = value

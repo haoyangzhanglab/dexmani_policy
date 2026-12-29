@@ -54,6 +54,7 @@ class PolicyInfo:
     inference_init: str | None
     noise_shape: tuple[int, int] | None
     compile_mode: str | None
+    refresh_interval: int | None
 
 
 def select_weights(checkpoint: dict[str, Any], weights: str | None) -> tuple[str, Mapping[str, Tensor]]:
@@ -68,18 +69,24 @@ def select_weights(checkpoint: dict[str, Any], weights: str | None) -> tuple[str
 
 
 def inference_config(cfg: dict[str, Any], **options: str | int | None) -> dict[str, Any]:
-    """Apply sampler overrides while preserving the checkpoint recipe for the runtime."""
+    """Apply inference overrides while preserving the checkpoint recipe for the runtime."""
     overrides = {key: value for key, value in options.items() if value is not None}
     if not overrides:
         return cfg
 
-    policy_cfg = cfg["policy"]
-    decoder = policy_cfg.get("decoder", {})
-    for key in overrides:
-        if key not in decoder:
-            raise ValueError(f"{cfg['policy_name']} does not support overriding {key}")
+    policy_cfg = cfg["policy"].copy()
+    if "refresh_interval" in overrides:
+        encoder = policy_cfg.get("encoder", {})
+        if "refresh_interval" not in encoder:
+            raise ValueError(f"{cfg['policy_name']} does not support overriding refresh_interval")
+        policy_cfg["encoder"] = dict(encoder, refresh_interval=overrides.pop("refresh_interval"))
 
-    policy_cfg = dict(policy_cfg, decoder=decoder | overrides)
+    if overrides:
+        decoder = policy_cfg.get("decoder", {})
+        for key in overrides:
+            if key not in decoder:
+                raise ValueError(f"{cfg['policy_name']} does not support overriding {key}")
+        policy_cfg["decoder"] = decoder | overrides
     return dict(cfg, policy=policy_cfg)
 
 
@@ -104,6 +111,7 @@ def build_policy_info(
         sampler=decoder.get("sampler"),
         timestep_spacing=decoder.get("timestep_spacing"),
         inference_init=decoder.get("inference_init"),
+        refresh_interval=cfg["policy"].get("encoder", {}).get("refresh_interval"),
         compile_mode=compile_mode,
         noise_shape=model.noise_shape,
         task_name=cfg["task_name"],
@@ -129,6 +137,7 @@ def load_policy(
     sampler: str | None = None,
     timestep_spacing: str | None = None,
     inference_init: str | None = None,
+    refresh_interval: int | None = None,
     action_steps: int | None = None,
     device: str | torch.device = "cuda:0",
     seed: int = 0,
@@ -156,6 +165,7 @@ def load_policy(
         sampler=sampler,
         timestep_spacing=timestep_spacing,
         inference_init=inference_init,
+        refresh_interval=refresh_interval,
     )
 
     # Model initialization must leave the caller's CPU random stream unchanged.
@@ -204,6 +214,7 @@ class PolicyRuntime:
         self.model.check_point_count(available)
 
     def reset_episode(self, *, seed: int | None = None) -> None:
+        self.model.episode_state = None
         if seed is None:
             seed = self.generator.initial_seed()
         self.generator.manual_seed(seed)
@@ -257,7 +268,7 @@ class PolicyRuntime:
             sampling.update(delay_steps=delay_steps, rtc_guidance_cap=rtc_guidance_cap)
 
         with torch.inference_mode(), torch.autocast(device_type=self.generator.device.type, enabled=False):
-            prediction = self.model.predict_action(observations, **sampling)
+            prediction, next_state = self.model.predict_step(observations, **sampling)
 
         expected_shape = (1, self.info.future_steps, self.info.control_action_dim)
         if prediction.shape != expected_shape:
@@ -268,16 +279,20 @@ class PolicyRuntime:
         actions = prediction[0].to(device="cpu", dtype=torch.float32).contiguous().numpy()
         if not np.isfinite(actions).all():
             raise ValueError("Nonfinite physical policy prediction")
+        if next_state is not None:
+            self.model.episode_state = next_state
         return actions
 
     def warmup(
         self, observation: Mapping[str, NDArray[Any]], *, rtc_delay: int = 0, rtc_guidance_cap: float | None = None
     ) -> None:
-        # Preserve the first noise draw of the episode across both warmup paths.
+        # Warmup must not advance the sampling generator or recurrent observations.
         generator_state = self.generator.get_state()
+        episode_state = self.model.episode_state
         try:
             prefix = self.predict(observation)
             if rtc_guidance_cap is not None:
                 self.predict(observation, rtc_prefix=prefix, delay_steps=rtc_delay, rtc_guidance_cap=rtc_guidance_cap)
         finally:
+            self.model.episode_state = episode_state
             self.generator.set_state(generator_state)

@@ -31,7 +31,7 @@ def load_dinov3(path: str, image_size: list[int], device: torch.device) -> nn.Mo
     model.load_state_dict(checkpoint_filter_fn(weights, model))
     model.to(device)
 
-    # Recomputing RoPE in FP32 would lose the checkpoint's BF16 rounding.
+    # Rebuild the grid using the rounded periods stored in the checkpoint.
     rope = model.rope
     rope.periods.copy_(weights["rope_embed.periods"])
     coords = make_coords_dinov3(*model.patch_embed.grid_size, device=device)
@@ -56,7 +56,6 @@ class GAPFeatureExtractor(nn.Module):
         _, (rows, cols) = patch_grids(rgb["image_size"])
         self.pi3_size = (PI3_PATCH_SIZE * rows, PI3_PATCH_SIZE * cols)
 
-        # Match the reference's FP32 division before interpolation and BF16 rounding.
         self.register_buffer("pixel_max", torch.tensor(255.0, device=device), persistent=False)
         self.eval().requires_grad_(False)
 
@@ -83,7 +82,7 @@ class GAPFeatureExtractor(nn.Module):
         return view_tokens[:, -1, self.pi3.patch_start_idx :].float()
 
     def forward(self, rgb: Tensor) -> tuple[Tensor, Tensor]:
-        """Online inference has one view per sample, even when training used multi-view features."""
+        """Online Pi3 sees only the current frame. Cached training features can include past frames."""
         images = rgb.float() / self.pixel_max
         pi3_rgb = F.interpolate(images, self.pi3_size, mode="bilinear", align_corners=False)
 

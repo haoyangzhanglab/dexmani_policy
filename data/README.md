@@ -1,54 +1,59 @@
-# 第三方模型权重
+# 视觉权重与特征缓存
 
-`data/pretrained/` 仅存放第三方模型权重、配套配置和许可文件。[下载脚本](../scripts/download_pretrained.sh)从[各策略配置](../dexmani_policy/configs/)读取目标路径，跳过本地已有的非空文件。
-
-| 权重来源 | 使用方式 | 本地目录 |
-| --- | --- | --- |
-| [DINOv3 ViT-S/16](https://huggingface.co/timm/vit_small_patch16_dinov3.lvd1689m) | `vision=dinov3` | `data/pretrained/dinov3-small/` |
-| [DINOv2 ViT-S/14](https://huggingface.co/facebook/dinov2-small) | `vision=dinov2` | `data/pretrained/dinov2-small/` |
-| [DINOv3 ViT-L/16](https://huggingface.co/PIA-SPACE-LAB/dinov3-vitl-pretrain-lvd1689m) | GAP 语义特征 | `data/pretrained/dinov3-large/` |
-| [Pi3](https://huggingface.co/yyfz233/Pi3) | GAP 几何特征 | `data/pretrained/pi3/` |
-| [VGGT-1B](https://huggingface.co/facebook/VGGT-1B) | VO-DP 语义与几何特征 | `data/pretrained/vggt-1b/model.pt` |
+按[环境说明](../UPGRADE.md)安装所需依赖，在仓库根目录运行下列命令。[下载脚本](../scripts/download_pretrained.sh)将权重保存到 `data/pretrained/`。使用和分发权重时请遵循各模型的许可条款。
 
 ## DP 和 HivePolicy
 
-安装[项目依赖](../requirements.txt)后，在仓库根目录按需下载。
+[DP](../dexmani_policy/configs/dp.yaml) 默认使用 ResNet-18，无需下载权重。[HivePolicy](../dexmani_policy/configs/hive_policy.yaml) 默认使用 DINOv2。选择 DINO 时只需下载对应权重，无需预先提取特征。
+
+| 训练参数 | 预训练模型 | 下载命令 |
+| --- | --- | --- |
+| `vision=dinov2` | [DINOv2 ViT-S/14](https://huggingface.co/facebook/dinov2-small) | `./scripts/download_pretrained.sh dinov2` |
+| `vision=dinov3` | [DINOv3 ViT-S/16](https://huggingface.co/timm/vit_small_patch16_dinov3.lvd1689m) | `./scripts/download_pretrained.sh dinov3` |
+
+## 离线特征缓存
+
+以下示例使用 `robot_data/dexmani_sim/pour.zarr`。换任务时，给特征提取和各阶段训练命令传入相同的 `task_name`。
+
+| 策略 | 所需权重 | 缓存路径（相对示教所在目录） | 更换训练划分后 |
+| --- | --- | --- | --- |
+| [VO-DP](#vo-dp) | [VGGT-1B](https://huggingface.co/facebook/VGGT-1B) | `vodp/pour.zarr` | 可复用 |
+| [R3DP](#r3dp) | [VGGT-1B](https://huggingface.co/facebook/VGGT-1B)、[DINOv2 ViT-S/14 reg4](https://github.com/facebookresearch/dinov2) | `r3dp/pour.zarr` | 可复用 |
+| [GAP](#gap) | [DINOv3 ViT-L/16](https://huggingface.co/PIA-SPACE-LAB/dinov3-vitl-pretrain-lvd1689m)、[Pi3](https://huggingface.co/yyfz233/Pi3) | `gap/pour_s42_n100.zarr` | 需重新提取 |
+
+VO-DP 和 R3DP 共用 VGGT 权重，各自缓存整份示教。GAP 只缓存训练集。更换原图、特征提取权重或提取参数后，移走对应的旧缓存再提取。
+
+### VO-DP
 
 ```bash
-./scripts/download_pretrained.sh dinov3  # 配合 dp vision=dinov3
-./scripts/download_pretrained.sh dinov2  # 配合 dp vision=dinov2
-```
-
-已有权重时，选择对应的 `vision`，用 `initialization.rgb=/path/to/model` 指向包含 `config.json` 和 `model.safetensors` 的目录。
-
-## VO-DP
-
-[VO-DP 配置](../dexmani_policy/configs/vodp.yaml)默认使用 `pour`。首次提取和在线推理需要 VGGT，已有权重可通过 `policy.encoder.rgb.weights_path` 指定。
-
-```bash
-python -m pip install -e '.[vodp]'
 ./scripts/download_pretrained.sh vodp
 python -m dexmani_policy.datasets.preprocess.vodp
 python -m dexmani_policy.train --config-name vodp
 ```
 
-预处理逐帧提取整份示教的特征，默认写入 `robot_data/dexmani_sim/vodp/pour.zarr`。更换任务时，在提取和训练命令中指定相同的 `task_name`。训练和续训只需基础依赖、示教和缓存，改变示教数量或划分种子可复用缓存。
+### R3DP
 
-缓存以 FP16 存储，模型使用 FP32 计算。更新图像或权重后，应移走对应的旧缓存再提取。提取命令会复用匹配的缓存，遇到不完整或配置不符的缓存会报错。
-
-## GAP
-
-离线特征提取和在线推理使用 `timm` 与独立的 [Pi3 Python 包](https://github.com/yyfz/Pi3)。无需克隆 GAP 仓库。首次使用时在仓库根目录运行以下命令。
+先提取 VGGT 特征，再[预训练 TFPNet](../dexmani_policy/configs/pretrain/r3dp.yaml)。图像骨干用 DINOv2 reg4 初始化。
 
 ```bash
-python -m pip install -e '.[gap]'
-./scripts/download_pretrained.sh gap
-python -m dexmani_policy.datasets.preprocess.gap task_name=pour
-python -m dexmani_policy.train --config-name gap task_name=pour
+./scripts/download_pretrained.sh r3dp
+python -m dexmani_policy.datasets.preprocess.r3dp
+python -m dexmani_policy.train --config-name pretrain/r3dp
 ```
 
-使用已有权重时，`policy.encoder.rgb.dinov3_weights_path` 指向原始 ViT-L/16 的 `.pth` 文件，`policy.encoder.rgb.pi3_model_name_or_path` 指向包含 `config.json` 和 `model.safetensors` 的目录。
+预训练完成后，将 `PRETRAIN_DIR` 替换为该次预训练的输出目录，启动[动作策略训练](../dexmani_policy/configs/r3dp.yaml)。两阶段共用缓存，须保持训练示教、控制周期、RGB 设置和 `n_action_steps` 一致。
 
-训练和续训从示范 Zarr 旁的 `gap/` 读取特征缓存，训练机只需基础依赖、示范和缓存。提取与训练时的示范划分、权重路径和提取参数须一致。
+```bash
+python -m dexmani_policy.train --config-name r3dp \
+    initialization.encoder=PRETRAIN_DIR/checkpoints/latest.pt
+```
 
-使用与分发权重时请遵循各模型发布方的许可条款。
+### GAP
+
+提取和训练时使用相同的示教划分。[默认配置](../dexmani_policy/configs/gap.yaml)选取 100 条训练示教。
+
+```bash
+./scripts/download_pretrained.sh gap
+python -m dexmani_policy.datasets.preprocess.gap
+python -m dexmani_policy.train --config-name gap
+```

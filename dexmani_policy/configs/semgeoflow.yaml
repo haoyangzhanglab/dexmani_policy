@@ -7,7 +7,7 @@ policy_name: semgeoflow
 
 horizon: 16
 n_obs_steps: 2
-n_action_steps: 8  # 训练窗口末尾最多补 n_action_steps - 1 帧。
+n_action_steps: 8
 
 dataset:
   sensor_modalities: ["${policy.encoder.state_key}", point_cloud]
@@ -27,7 +27,7 @@ policy:
   _target_: dexmani_policy.policies.semgeoflow.SemGeoFlowPolicy
 
   encoder:
-    state_key: joint_state  # DexJoCo 使用 proprio，并关闭关节噪声。
+    state_key: joint_state
     state_out_dim: 64
     state_dropout_prob: 0.0
 
@@ -58,14 +58,14 @@ policy:
     n_head: 8
     mlp_ratio: 4.0
     p_drop_attn: 0.1
-    qkv_bias: false  # qkv_bias 和 qk_norm 仅作用于交叉注意力。
+    qkv_bias: false
     qk_norm: true
     timestep_embed_dim: 128
     n_layers: 12
     target_t_embed_dim: 128
 
   decoder:
-    action_repeat: 1  # 各副本独立加噪，共享观测特征。
+    action_repeat: 1
     denoise_timesteps: 10
     num_inference_steps: 10
 
@@ -83,7 +83,7 @@ optimizer:
   weight_decay: 1.0e-3
   betas: [0.9, 0.95]
 
-  obs_lr: 1.0e-4  # 设为 0 冻结整个观测编码器。
+  obs_lr: 1.0e-4
   obs_weight_decay: 1.0e-6
 
 training:

@@ -36,6 +36,7 @@ def main() -> None:
     parser.add_argument("--sampler", choices=("ddim", "ddpm"), help="Override the diffusion sampler in the checkpoint")
     parser.add_argument("--timestep-spacing", choices=("leading", "trailing"), help="Diffusion inference grid")
     parser.add_argument("--inference-init", choices=("zeros", "gaussian"), help="SAT initial action sample")
+    parser.add_argument("--refresh-interval", type=int, help="Policy calls between R3DP geometry refreshes")
 
     parser.add_argument("--output-dir", help="Empty result directory (default: run_dir/eval/<eval_id>)")
     parser.add_argument("--video", action="store_true", help="Save episode videos")
@@ -56,7 +57,7 @@ def main() -> None:
     parser.add_argument_group("DexMani Twin").add_argument(
         "--visual-randomization",
         action=argparse.BooleanOptionalAction,
-        help="Vary the table and lighting while keeping the same episode layouts",
+        help="Override the Twin environment's visual_randomization setting",
     )
     args = parser.parse_args()
 

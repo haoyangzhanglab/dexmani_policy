@@ -13,7 +13,7 @@ FEATURE_DIM = 1024
 
 
 def patch_grid(image_size: list[int]) -> tuple[int, int]:
-    """Preserve the aspect ratio after rounding the width to whole patches."""
+    """Round the width to whole patches, then choose the nearest height at the input aspect ratio."""
     height, width = image_size
     cols = round(width / PATCH_SIZE)
     rows = round(height * cols / width)
@@ -43,14 +43,16 @@ class PatchRoPE(nn.Module):
         return (axes * self.cos + rotated * self.sin).flatten(-2)
 
 
-def load_aggregator(path: str, grid: tuple[int, int], device: torch.device) -> nn.Module:
+def load_aggregator(
+    path: str, grid: tuple[int, int], device: torch.device, *, cached_layer_indices: tuple[int, ...] = (23,)
+) -> nn.Module:
     """Load only the VGGT backbone. Cached training skips these imports."""
     from accelerate import init_empty_weights
     from vggt.models.aggregator import Aggregator
 
     # VGGT's RGB statistics are nonpersistent buffers, absent from the checkpoint.
     with torch.random.fork_rng(devices=[]), init_empty_weights(include_buffers=False):
-        aggregator = Aggregator(cached_layer_indices=(23,))
+        aggregator = Aggregator(cached_layer_indices=cached_layer_indices)
 
     weights = module_state(load_checkpoint(path), "aggregator")
     aggregator.load_state_dict(weights, assign=True)
@@ -95,7 +97,7 @@ class VODPFeatureExtractor(nn.Module):
         ):
             layers, patch_start = self.aggregator(images[:, None])
 
-        # Adjacent pairs keep the frame and global channels separate.
+        # Average adjacent channels within each half of the concatenated frame and global features.
         geometry = layers[-1][:, 0, patch_start:]
         geometry = geometry.unflatten(-1, (FEATURE_DIM, 2)).mean(-1)
         return semantic[0], geometry

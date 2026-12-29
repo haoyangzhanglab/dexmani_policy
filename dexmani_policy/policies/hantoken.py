@@ -1,4 +1,4 @@
-"""Single-pass HanToken prediction from the current wrist and hand state."""
+"""HanToken trajectory prediction from point-cloud history and proprioception."""
 
 from typing import Any
 
@@ -42,7 +42,7 @@ class HanTokenPolicy(BasePolicy):
         wrist_rotvec = quaternion_to_rotvec(proprio[:, 3:7])
         pose = torch.cat((proprio[:, :3], wrist_rotvec, proprio[:, 7:]), dim=-1)
 
-        # The wrist query uses the measured pose even when the point encoder drops its state features.
+        # Action queries keep the measured pose even when the point encoder drops state features.
         current = self.encode_actions(pose)
         obs_tokens = self.encode_obs(obs_dict)
         return self.action_decoder(obs_tokens, current)

@@ -37,7 +37,7 @@ def extract_episode(
     num_frames = len(images)
     max_views = min(num_frames, history_span // interval + 1)
 
-    # BF16 rounding depends on batch shape. Reuse only full batches of per-frame features.
+    # Pi3 rounding can depend on batch shape. Reuse only full batches of per-frame features.
     cache_stop = num_frames // max_views * max_views
     cache_input = pi3_rgb[:cache_stop]
     cached_pi3 = torch.cat([extractor.encode_pi3(batch) for batch in cache_input.split(max_views)])

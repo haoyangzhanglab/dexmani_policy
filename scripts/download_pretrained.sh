@@ -2,14 +2,14 @@
 set -eu
 
 usage() {
-    echo "Usage: ${0##*/} [dinov3|dinov2|gap|vodp] (default: dinov3)"
+    echo "Usage: ${0##*/} [dinov3|dinov2|gap|vodp|r3dp] (default: dinov3)"
     exit "$1"
 }
 
 (( $# <= 1 )) || usage 2 >&2
 vision=${1-dinov3}
 case "$vision" in
-    dinov2|dinov3|gap|vodp) ;;
+    dinov2|dinov3|gap|vodp|r3dp) ;;
     -h|--help) usage 0 ;;
     *) usage 2 >&2 ;;
 esac
@@ -21,6 +21,7 @@ python - "$vision" <<'PY'
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.request import urlretrieve
 
 from huggingface_hub import hf_hub_download
 from omegaconf import OmegaConf
@@ -44,10 +45,21 @@ configs = Path("dexmani_policy/configs")
 vision = sys.argv[1]
 model_files = ("config.json", "model.safetensors")
 
-if vision == "vodp":
-    rgb = OmegaConf.load(configs / "vodp.yaml").policy.encoder.rgb
+if vision in ("vodp", "r3dp"):
+    config = "vodp.yaml" if vision == "vodp" else "common/r3dp.yaml"
+    rgb = OmegaConf.load(configs / config).policy.encoder.rgb
     weights = Path(rgb.weights_path)
     download("facebook/VGGT-1B", weights.parent, weights.name)
+
+    if vision == "r3dp":
+        path = Path(OmegaConf.load(configs / "pretrain/r3dp.yaml").initialization.dinov2)
+        if not path.is_file() or not path.stat().st_size:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=path.parent) as temp:
+                target = Path(temp) / path.name
+                urlretrieve(f"https://dl.fbaipublicfiles.com/dinov2/dinov2_vits14/{path.name}", target)
+                target.replace(path)
+        print(path.resolve())
 elif vision == "gap":
     rgb = OmegaConf.load(configs / "gap.yaml").policy.encoder.rgb
     weights = Path(rgb.dinov3_weights_path)

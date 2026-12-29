@@ -1,0 +1,27 @@
+# @package _global_
+defaults:
+  - /platform: dexmani_sim
+  - _self_
+
+task_name: pour
+horizon: 16
+n_obs_steps: 1
+n_action_steps: 8
+
+policy:
+  encoder:
+    rgb:
+      weights_path: data/pretrained/vggt-1b/model.pt
+      image_size: [224, 308]  # 等比缩放并补边到 16 × 22 个 patch。
+      interpolation: bilinear
+      antialias: true
+
+dataloader:
+  batch_size: 4  # 预训练按轨迹计数，策略训练按窗口组计数。
+
+training:
+  total_steps: 50000
+  lr_warmup_steps: 500
+  lr_min_ratio: 0.0
+  max_grad_norm: 1.0
+  use_bfloat16: false

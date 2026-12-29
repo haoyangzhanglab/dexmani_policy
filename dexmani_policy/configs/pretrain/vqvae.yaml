@@ -9,7 +9,7 @@ task_name: pick_apple_messy
 zarr_path: robot_data/dexmani_sim/${task_name}.zarr
 action_key: action
 
-# 等权 RVQ 导出最后一轮的码本供 DQ-RISE 使用。
+# 导出时对最后一轮的各级 RVQ 原型等权组合。
 codebook_export: equal_weight_pc1_radians
 
 # 与下游策略使用相同的窗口筛选示教。

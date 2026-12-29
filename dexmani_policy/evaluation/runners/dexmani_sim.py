@@ -28,7 +28,7 @@ def initial_scene_state(env: Any) -> NDArray[Any]:
 
 
 class DexManiSimRunner(EpisodeRunner):
-    """Draw scenes without replacement and exclude training and validation sources."""
+    """Sample scenes without replacement across all evaluation seeds."""
 
     simulator = "dexmani_sim"
     # Replay the joint controls applied after IK, including for end-effector policies.

@@ -7,7 +7,7 @@ policy_name: hive_policy
 
 horizon: 16
 n_obs_steps: 1
-n_action_steps: 8  # 训练窗口末尾最多补 n_action_steps - 1 帧。
+n_action_steps: 8
 
 vision: dinov2
 vision_architectures:
@@ -28,7 +28,7 @@ policy:
   _target_: dexmani_policy.policies.hive_policy.HivePolicy
 
   encoder:
-    state_key: joint_state  # DexJoCo 使用 proprio。
+    state_key: joint_state
 
     rgb:
       name: ${vision}
@@ -54,7 +54,7 @@ policy:
     state_dropout_prob: 0.0  # 同一观测的动作副本共享状态 token 的丢弃掩码。
 
   decoder:
-    action_repeat: 2  # 各副本独立加噪，共享观测特征。
+    action_repeat: 2
     num_timestep_buckets: 1000
     num_inference_steps: 10
 
@@ -66,7 +66,7 @@ optimizer:
   weight_decay: 1.0e-3
   betas: [0.9, 0.95]
 
-  obs_lr: 1.0e-5  # 设为 0 冻结整个观测编码器。
+  obs_lr: 1.0e-5  # 仅用于视觉编码器。状态分支在动作模型中。
   obs_weight_decay: 1.0e-6
 
 training:

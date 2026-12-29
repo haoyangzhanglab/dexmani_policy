@@ -26,8 +26,10 @@ def train_policy(cfg: dict[str, Any], *, checkpoint: dict[str, Any] | None = Non
         raise ValueError(f"{policy_cls.__name__} does not support {action_key=}")
 
     dataset_target = cfg["dataset"].get("_target_")
-    dataset_cls = get_class(dataset_target) if dataset_target else DemoDataset
-    dataset = dataset_cls(cfg, mask_action_padding=policy_cls.mask_action_padding)
+    if dataset_target:
+        dataset = get_class(dataset_target)(cfg)
+    else:
+        dataset = DemoDataset(cfg, mask_action_padding=policy_cls.mask_action_padding)
     dataset.bind_config(cfg, resume=checkpoint is not None)
 
     with train_precision(training):

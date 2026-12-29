@@ -67,7 +67,7 @@ class EpisodeRunner:
         }
 
     def check_scene_seeds(self, seeds: Iterable[int]) -> None:
-        """Reject training scenes without resampling a different plan for each policy."""
+        """Reject training or validation scenes without resampling the evaluation plan."""
         cfg = self.policy.config
         training_ids = {row[0] for row in cfg["training_windows"]["episodes"]}
         excluded = training_ids | set(cfg["validation_ids"])

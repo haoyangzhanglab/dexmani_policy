@@ -8,7 +8,7 @@ policy_name: cola_flow
 # 三个窗口参数须与时序 VAE 的训练配置一致。
 horizon: 16
 n_obs_steps: 2
-n_action_steps: 8  # 训练窗口末尾最多补 n_action_steps - 1 帧。
+n_action_steps: 8
 
 initialization:
   _target_: dexmani_policy.policies.cola_flow.initialize_latent_flow
@@ -43,7 +43,7 @@ policy:
     n_head: 8
     mlp_ratio: 4.0
     p_drop_attn: 0.1
-    qkv_bias: false  # qkv_bias 和 qk_norm 仅作用于交叉注意力。
+    qkv_bias: false
     qk_norm: true
     timestep_embed_dim: 128
     n_layers: 6
@@ -63,7 +63,7 @@ optimizer:
   weight_decay: 1.0e-3
   betas: [0.9, 0.95]
 
-  obs_lr: 1.0e-4  # 设为 0 冻结整个观测编码器。
+  obs_lr: 1.0e-4
   obs_weight_decay: 1.0e-6
 
 training:

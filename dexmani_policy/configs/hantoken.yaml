@@ -49,7 +49,7 @@ optimizer:
   weight_decay: 1.0e-3
   betas: [0.9, 0.95]
 
-  obs_lr: 1.0e-4  # 设为 0 冻结整个观测编码器。
+  obs_lr: 1.0e-4
   obs_weight_decay: 1.0e-6
 
 training:

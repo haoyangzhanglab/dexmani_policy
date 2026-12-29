@@ -110,9 +110,9 @@ class EpisodeStore:
     def dexjoco_group(self) -> str:
         return "rand_full" if self.attrs["randomize"] else "rand_obj"
 
-    def episode_ranges(self, mask: NDArray[np.bool_]) -> list[list[str | int]]:
+    def episode_ranges(self, mask: NDArray[np.bool_] | None = None) -> list[list[str | int]]:
         """Keep each selected segment in storage order, including repeated source IDs."""
-        selected = np.flatnonzero(mask).tolist()
+        selected = range(len(self.episode_ids)) if mask is None else np.flatnonzero(mask).tolist()
         if self.is_real:
             ranges = self.attrs["source_row_ranges"]
             return [[self.episode_ids[i], *ranges[i]] for i in selected]

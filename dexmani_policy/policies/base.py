@@ -1,5 +1,7 @@
 """Observation history and denoising-based action prediction."""
 
+from typing import Any
+
 import torch
 from torch import Tensor, nn
 
@@ -15,6 +17,7 @@ class BasePolicy(ActionModel):
     """The last observation and current action share index n_obs_steps - 1."""
 
     obs_encoder: nn.Module
+    episode_state: object | None = None
     state_fields: tuple[str, ...] = ()
     supports_rtc = False
     decay_all_encoder_params = False
@@ -30,7 +33,11 @@ class BasePolicy(ActionModel):
         return None
 
     def prepare_for_inference(self) -> None:
-        """Apply model-specific optimizations after restoring evaluation weights."""
+        """Load live feature extractors or finalize the encoder after restoring weights."""
+
+    def predict_step(self, obs_dict: dict[str, Tensor], **sampling: Any) -> tuple[Tensor, object | None]:
+        """Return actions and the state to commit once the runtime accepts the plan."""
+        return self.predict_action(obs_dict, **sampling), None
 
     def check_point_count(self, available: int) -> None:
         """Check the acquisition budget for policies that require a minimum point count."""

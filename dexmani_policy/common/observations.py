@@ -110,7 +110,7 @@ def validate_frame_array(name: str, array: "NDArray[Any] | zarr.Array", *, width
 
 def validate_frames(name: str, frames: NDArray[Any]) -> None:
     if name == "rgb":
-        return  # uint8
+        return
     if not np.isfinite(frames).all():
         raise ValueError(f"Nonfinite {name} values")
 

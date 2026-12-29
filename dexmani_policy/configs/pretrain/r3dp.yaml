@@ -1,0 +1,33 @@
+# @package _global_
+defaults:
+  - /common/run
+  - /common/r3dp
+  - _self_
+
+_target_: dexmani_policy.training.pretrain.obs.r3dp.train_tfpnet
+policy_name: pretrain/r3dp
+
+initialization:
+  dinov2: data/pretrained/dinov2-vits14-reg4/dinov2_vits14_reg4_pretrain.pth
+
+model:
+  mlp_ratio: 2.0  # 帧内、全局和历史交叉注意力模块共用的 FFN 扩展比。
+
+dataset:
+  history_steps: 4  # 相邻帧间隔从 1 到 n_action_steps 均匀采样。
+  stream_fields: []  # 内存受限时设为 [rgb]。VGGT 特征始终按需读取。
+
+dataloader:
+  num_workers: 8
+  pin_memory: true
+
+optimizer:
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  betas: [0.9, 0.999]
+
+training:
+  cudnn_benchmark: true
+  cudnn_deterministic: false
+  log_interval_steps: 100
+  save_interval_steps: 20000

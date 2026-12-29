@@ -16,6 +16,7 @@ class DemoDataset(SequenceDataset[PolicyBatch]):
     """Assemble policy windows or action-only windows for temporal VAE training."""
 
     action_key: str
+    uses_control_dt = True
 
     def __init__(self, cfg: dict[str, Any], *, mask_action_padding: bool = False) -> None:
         data = cfg["dataset"]
@@ -47,7 +48,7 @@ class DemoDataset(SequenceDataset[PolicyBatch]):
         self.augmentations = build_augmentations(store.frame_shapes, **(data.get("augmentation_cfg") or {}))
 
     def check_sources(self, task_name: str, episodes: Sequence[Sequence[str | int]]) -> None:
-        """Simulator seeds identify scenes. Real demonstrations can contain disjoint Raw segments."""
+        """Compare simulator episode IDs or the exact Raw segments used for real demonstrations."""
         store = self.episode_store
         store.validate_task(task_name)
         if not store.is_real:
@@ -55,7 +56,7 @@ class DemoDataset(SequenceDataset[PolicyBatch]):
                 raise ValueError("Pretraining and policy must use the same demonstrations")
             return
 
-        # NumPy stores the mixed UUID and row indices in a single string array.
+        # A NumPy codebook stores UUIDs and row indices together as strings.
         spans = sorted([uid, int(start), int(stop)] for uid, start, stop in episodes)
         if spans != sorted(store.episode_ranges(self.episode_mask)):
             raise ValueError("Pretraining and policy must use the same Raw rows")

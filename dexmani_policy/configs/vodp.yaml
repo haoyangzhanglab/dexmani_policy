@@ -13,7 +13,7 @@ n_action_steps: 8
 dataset:
   _target_: dexmani_policy.datasets.variants.vodp.VODPDataset
   sensor_modalities: ["${policy.encoder.state_key}", rgb]
-  stream_fields: [rgb]  # 训练只读缓存特征，无需预载原图。
+  stream_fields: [rgb]  # 训练从缓存读取视觉特征，跳过 RGB 预加载。
 
 normalization:
   action: limits

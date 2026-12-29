@@ -52,7 +52,7 @@ class PointStateEncoder(nn.Module):
 
 
 class DP3Policy(DenoisingPolicy):
-    """Condition action diffusion on pooled XYZ features and proprioception."""
+    """Condition action diffusion on pooled XYZ or XYZRGB features and proprioception."""
 
     supported_action_keys = ("action", "action_ee", "action_rotvec")
     supports_rtc = True

@@ -101,7 +101,6 @@ class LinearNormalizer(nn.ModuleDict):
                 continue
 
             self.fitters[key] = FITTERS[mode]
-            # State, actions and clouds all share one affine transform per channel.
             width = shape[-1]
             self[key] = FieldNormalizer(torch.ones(width), torch.zeros(width))
 

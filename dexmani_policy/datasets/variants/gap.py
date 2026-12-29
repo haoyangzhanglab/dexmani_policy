@@ -14,7 +14,7 @@ from dexmani_policy.datasets.zarr_io import check_chunks, read_features
 
 
 class GAPBatch(PolicyBatch):
-    """The future geometry is a training target, never an observation."""
+    """Use geometry at the last action index as a target, including boundary padding."""
 
     future_pi3_features: Tensor
 
@@ -22,8 +22,8 @@ class GAPBatch(PolicyBatch):
 class GAPDataset(DemoDataset):
     """Keep the RGB sensor layout for deployment but train from frozen features."""
 
-    def __init__(self, cfg: dict[str, Any], *, mask_action_padding: bool = False) -> None:
-        super().__init__(cfg, mask_action_padding=mask_action_padding)
+    def __init__(self, cfg: dict[str, Any]) -> None:
+        super().__init__(cfg)
         self.uncached_fields.add("rgb")  # Training reads tokens, never the source images.
 
         data = cfg["dataset"]

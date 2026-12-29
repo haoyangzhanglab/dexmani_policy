@@ -1,4 +1,4 @@
-"""DexJoCo reset sequences and optional blending of overlapping wrist plans."""
+"""DexJoCo reset sequences and optional blending of overlapping wrist and finger plans."""
 
 from __future__ import annotations
 
